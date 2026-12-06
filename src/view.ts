@@ -1,0 +1,223 @@
+import * as crypto from 'crypto';
+import * as vscode from 'vscode';
+import { Account, formatTime, health, Health, isLimited, limitLabel, limitWindowMs, usageLabel, UsageWindow } from './core';
+
+export interface SignInState {
+  title: string;
+  /** starting: setup-token is starting up. waiting: the link is out and the user is signing in. */
+  stage: 'starting' | 'waiting';
+  url?: string;
+}
+
+/** What the last usage checks of one account found. Kept in globalState, so it shows at once after a reload. */
+export interface UsageEntry {
+  windows?: UsageWindow[];
+  /** When windows was read. */
+  fetchedAt?: number;
+  /** When the last check ran, whether it worked or not. */
+  checkedAt?: number;
+  /** Why the last check failed; windows then still holds the last good reading. */
+  error?: string;
+  /** Do not ask again before this (from a 429). */
+  retryAt?: number;
+}
+
+export interface ViewState {
+  accounts: Account[];
+  currentId: string | undefined;
+  now: number;
+  autoSwitch: boolean;
+  signIn?: SignInState;
+  usage: Record<string, UsageEntry>;
+  usageLoading: boolean;
+  /** Accounts whose usage check is queued or running. */
+  usageChecking: string[];
+}
+
+/** The usage windows still current: a window whose reset time has passed is back at 0%. */
+export function liveWindows(e: UsageEntry | undefined, now: number): UsageWindow[] {
+  return (e?.windows ?? []).map((w) => (w.resetsAt !== undefined && w.resetsAt <= now ? { key: w.key, percent: 0 } : w));
+}
+
+/** "5-hour 62% · Weekly 24%" */
+export function usageSummary(e: UsageEntry | undefined, now: number): string {
+  return liveWindows(e, now)
+    .map((w) => `${usageLabel(w.key)} ${Math.round(w.percent)}%`)
+    .join(' · ');
+}
+
+/** Short status shown next to an account in quick picks and the status bar tooltip. */
+export function describe(a: Account, s: { currentId?: string; now: number }): string {
+  const parts: string[] = [];
+  if (a.id === s.currentId) parts.push('active');
+  const h = health(a, s.now);
+  if (h === 'rejected') parts.push('token rejected');
+  else if (h === 'disabled') parts.push('disabled');
+  if (isLimited(a, s.now)) parts.push(`${limitLabel(a.limitType)} · resets ${formatTime(a.limitedUntil!, s.now)}`);
+  if (parts.length === 0 || (parts.length === 1 && a.id === s.currentId)) parts.push(a.tokenHint);
+  return parts.join(' · ');
+}
+
+/** What the webview gets for one account. Times are epoch ms; the webview formats them and counts down. */
+interface Card {
+  id: string;
+  label: string;
+  tokenHint: string;
+  enabled: boolean;
+  current: boolean;
+  health: Health;
+  limitLabel?: string;
+  limitedUntil?: number;
+  windowMs?: number;
+  authError?: string;
+  /** Its usage check is queued or running. */
+  checking: boolean;
+  usage?: {
+    windows: Array<{ key: string; label: string; percent: number; resetsAt?: number }>;
+    fetchedAt?: number;
+    error?: string;
+    retryAt?: number;
+  };
+}
+
+function card(a: Account, s: ViewState): Card {
+  const limited = isLimited(a, s.now);
+  const u = s.usage[a.id];
+  return {
+    id: a.id,
+    label: a.label,
+    tokenHint: a.tokenHint,
+    enabled: a.enabled,
+    current: a.id === s.currentId,
+    health: health(a, s.now),
+    limitLabel: limited ? limitLabel(a.limitType) : undefined,
+    limitedUntil: limited ? a.limitedUntil : undefined,
+    windowMs: limited ? limitWindowMs(a.limitType) : undefined,
+    authError: a.authError,
+    checking: s.usageChecking.includes(a.id),
+    usage: u
+      ? {
+          windows: liveWindows(u, s.now).map((w) => ({ ...w, label: usageLabel(w.key) })),
+          fetchedAt: u.fetchedAt,
+          error: u.error,
+          retryAt: u.retryAt && u.retryAt > s.now ? u.retryAt : undefined,
+        }
+      : undefined,
+  };
+}
+
+export type ViewMessage =
+  | { type: 'ready' }
+  | { type: 'command'; command: string; id?: string }
+  | { type: 'move'; id: string; to: number }
+  | { type: 'signIn'; action: 'open' | 'copy' | 'cancel' };
+
+/** The commands the webview may run, by the short name it uses. */
+const COMMANDS: Record<string, string> = {
+  use: 'claudeAccounts.setCurrent',
+  enable: 'claudeAccounts.enable',
+  disable: 'claudeAccounts.disable',
+  rename: 'claudeAccounts.rename',
+  updateToken: 'claudeAccounts.updateToken',
+  clearStatus: 'claudeAccounts.clearStatus',
+  moveUp: 'claudeAccounts.moveUp',
+  moveDown: 'claudeAccounts.moveDown',
+  remove: 'claudeAccounts.remove',
+  add: 'claudeAccounts.add',
+  signIn: 'claudeAccounts.signIn',
+  addWithToken: 'claudeAccounts.addWithToken',
+  importCurrent: 'claudeAccounts.importCurrent',
+  autoSwitchOn: 'claudeAccounts.enableAutoSwitch',
+  autoSwitchOff: 'claudeAccounts.disableAutoSwitch',
+  showLog: 'claudeAccounts.showLog',
+  refreshUsage: 'claudeAccounts.refreshUsage',
+};
+
+/** The account list in the side bar, drawn by media/view.js. */
+export class AccountsView implements vscode.WebviewViewProvider {
+  static readonly id = 'claudeAccounts.list';
+  private view?: vscode.WebviewView;
+  private lastSent = '';
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly state: () => ViewState,
+    /** Messages that are not plain commands: reordering and the sign-in banner. */
+    private readonly onMessage: (m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' }>) => void,
+  ) {}
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    this.lastSent = '';
+    const media = vscode.Uri.joinPath(this.extensionUri, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    view.webview.html = this.html(view.webview, media);
+    view.webview.onDidReceiveMessage((m: ViewMessage) => this.receive(m));
+    view.onDidChangeVisibility(() => {
+      if (view.visible) this.update(true);
+    });
+    view.onDidDispose(() => {
+      if (this.view === view) this.view = undefined;
+    });
+  }
+
+  /** Sends the state to the webview if it changed since the last time (or always, when forced). */
+  update(force = false): void {
+    if (!this.view) return;
+    const s = this.state();
+    const payload = {
+      accounts: s.accounts.map((a) => card(a, s)),
+      autoSwitch: s.autoSwitch,
+      signIn: s.signIn ?? null,
+      usageLoading: s.usageLoading,
+    };
+    const json = JSON.stringify(payload);
+    if (!force && json === this.lastSent) return;
+    this.lastSent = json;
+    void this.view.webview.postMessage({ type: 'state', state: payload });
+  }
+
+  private receive(m: ViewMessage): void {
+    if (!m || typeof m !== 'object') return;
+    switch (m.type) {
+      case 'ready':
+        this.update(true);
+        return;
+      case 'command': {
+        if (m.command === 'settings') {
+          void vscode.commands.executeCommand('workbench.action.openSettings', 'claudeAccounts');
+          return;
+        }
+        const command = COMMANDS[m.command];
+        if (command) void vscode.commands.executeCommand(command, typeof m.id === 'string' ? { id: m.id } : undefined);
+        return;
+      }
+      case 'move':
+        if (typeof m.id === 'string' && Number.isInteger(m.to)) this.onMessage(m);
+        return;
+      case 'signIn':
+        if (m.action === 'open' || m.action === 'copy' || m.action === 'cancel') this.onMessage(m);
+        return;
+    }
+  }
+
+  private html(webview: vscode.Webview, media: vscode.Uri): string {
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'view.css'));
+    const js = webview.asWebviewUri(vscode.Uri.joinPath(media, 'view.js'));
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; img-src ${webview.cspSource} data:; script-src 'nonce-${nonce}';">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${css}">
+<title>Claude Accounts</title>
+</head>
+<body data-vscode-context='{"preventDefaultContextMenuItems": true}'>
+<main id="app"></main>
+<script nonce="${nonce}" src="${js}"></script>
+</body>
+</html>`;
+  }
+}

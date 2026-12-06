@@ -1,0 +1,341 @@
+import { strict as assert } from 'assert';
+import { test } from 'node:test';
+import {
+  Account,
+  briefUsage,
+  earliestReset,
+  findSetupToken,
+  formatDuration,
+  formatTime,
+  health,
+  isPlausibleToken,
+  lastErrorLine,
+  limitLabel,
+  limitWindowMs,
+  normalizeToken,
+  parseSignInUrl,
+  parseTranscriptLine,
+  parseProbeOutput,
+  pickNext,
+  readTokenFromEnvVars,
+  redactTokens,
+  TOKEN_VAR,
+  withToken,
+} from '../core';
+
+const TOKEN = 'sk-ant-oat01-' + 'a'.repeat(95);
+const acc = (id: string, extra: Partial<Account> = {}): Account => ({ id, label: id, enabled: true, tokenHint: '…' + id, addedAt: 0, ...extra });
+
+test('normalizeToken removes wrapped-line whitespace and quotes', () => {
+  assert.equal(normalizeToken(`  "sk-ant-oat01-abc\r\n  def"  `), 'sk-ant-oat01-abcdef');
+  assert.ok(isPlausibleToken(TOKEN));
+  assert.ok(!isPlausibleToken('hello'));
+  assert.ok(!isPlausibleToken('sk-ant-short'));
+});
+
+test('readTokenFromEnvVars reads the last token entry', () => {
+  assert.equal(readTokenFromEnvVars(undefined), undefined);
+  assert.equal(readTokenFromEnvVars('x'), undefined);
+  assert.equal(
+    readTokenFromEnvVars([
+      { name: TOKEN_VAR, value: 'first' },
+      { name: 'OTHER', value: 'x' },
+      { name: TOKEN_VAR, value: 'second' },
+    ]),
+    'second',
+  );
+});
+
+test('withToken replaces the token and keeps other variables', () => {
+  const before = [
+    { name: 'A', value: '1' },
+    { name: TOKEN_VAR, value: 'old' },
+    { name: 'B', value: '2' },
+    { name: TOKEN_VAR, value: 'dup' },
+  ];
+  assert.deepEqual(withToken(before, 'new'), [
+    { name: 'A', value: '1' },
+    { name: TOKEN_VAR, value: 'new' },
+    { name: 'B', value: '2' },
+  ]);
+  assert.deepEqual(withToken(undefined, 'new'), [{ name: TOKEN_VAR, value: 'new' }]);
+  assert.deepEqual(withToken([{ name: 'A', value: '1' }], 'new'), [
+    { name: 'A', value: '1' },
+    { name: TOKEN_VAR, value: 'new' },
+  ]);
+  assert.equal(before[1].value, 'old', 'input is not mutated');
+});
+
+test('pickNext goes forward in list order, wraps, and skips unusable accounts', () => {
+  const now = 1_000_000;
+  const list = [
+    acc('a'),
+    acc('b', { enabled: false }),
+    acc('c', { limitedUntil: now + 1 }),
+    acc('d', { authFailedAt: 1 }),
+    acc('e', { limitedUntil: now - 1 }), // limit already over
+    acc('f'),
+  ];
+  assert.equal(pickNext(list, 'a', now)?.id, 'e');
+  assert.equal(pickNext(list, 'e', now)?.id, 'f');
+  assert.equal(pickNext(list, 'f', now)?.id, 'a');
+  assert.equal(pickNext(list, undefined, now)?.id, 'a');
+  assert.equal(pickNext([acc('a')], 'a', now), undefined, 'never returns the current account');
+  assert.equal(pickNext([], undefined, now), undefined);
+});
+
+test('pickNext with step -1 goes backward, wraps, and skips unusable accounts', () => {
+  const now = 1_000_000;
+  const list = [acc('a'), acc('b', { enabled: false }), acc('c'), acc('d', { limitedUntil: now + 1 })];
+  assert.equal(pickNext(list, 'c', now, -1)?.id, 'a');
+  assert.equal(pickNext(list, 'a', now, -1)?.id, 'c', 'wraps to the end and skips the limited account');
+  assert.equal(pickNext(list, undefined, now, -1)?.id, 'c', 'starts from the last account');
+  assert.equal(pickNext(list, 'unknown', now, -1)?.id, 'c');
+  assert.equal(pickNext([acc('a')], 'a', now, -1), undefined, 'never returns the current account');
+  assert.equal(pickNext([], undefined, now, -1), undefined);
+});
+
+test('earliestReset finds the enabled limited account that resets first', () => {
+  const now = 1000;
+  const list = [acc('a', { limitedUntil: 5000 }), acc('b', { limitedUntil: 3000 }), acc('c', { limitedUntil: 2000, enabled: false })];
+  assert.equal(earliestReset(list, now)?.id, 'b');
+  assert.equal(earliestReset([acc('x')], now), undefined);
+});
+
+// Shapes copied from real Claude Code 2.1.x transcripts.
+const rateLimitLine = JSON.stringify({
+  type: 'assistant',
+  uuid: 'u1',
+  cwd: 'd:\\Projects\\demo',
+  timestamp: '2026-11-15T03:03:35.321Z',
+  isApiErrorMessage: true,
+  error: 'rate_limit',
+  apiError: 'usage_limit_reached',
+  apiErrorStatus: 429,
+  message: { role: 'assistant', content: [{ type: 'text', text: "You've hit your 5-hour limit · resets 12:10pm (Asia/Ho_Chi_Minh)" }] },
+  apiErrorParams: { rate_limit_info: { status: 'rejected', resetsAt: 1794719400, rateLimitType: 'five_hour' } },
+  quotaLimits: { status: 'rejected', resetsAt: 1794719400, rateLimitType: 'five_hour' },
+});
+
+test('parseTranscriptLine reads a usage-limit error', () => {
+  const ev = parseTranscriptLine(rateLimitLine);
+  assert.ok(ev && ev.kind === 'rate_limit');
+  assert.equal(ev.resetsAt, 1794719400 * 1000);
+  assert.equal(ev.limitType, 'five_hour');
+  assert.equal(ev.uuid, 'u1');
+  assert.equal(ev.cwd, 'd:\\Projects\\demo');
+  assert.equal(ev.timestamp, Date.parse('2026-11-15T03:03:35.321Z'));
+});
+
+test('parseTranscriptLine falls back to the message text when quota fields are missing', () => {
+  const line = JSON.stringify({
+    timestamp: '2026-11-15T03:03:35.321Z',
+    isApiErrorMessage: true,
+    error: 'rate_limit',
+    message: { content: [{ type: 'text', text: "You've hit your weekly limit · resets 7am" }] },
+  });
+  const ev = parseTranscriptLine(line);
+  assert.ok(ev && ev.kind === 'rate_limit');
+  assert.equal(ev.resetsAt, undefined);
+  assert.equal(limitLabel(ev.limitType, ev.text), 'weekly limit');
+});
+
+test('parseTranscriptLine ignores short 429s, normal lines and broken JSON', () => {
+  const brief429 = JSON.stringify({ timestamp: '2026-11-15T03:03:35Z', isApiErrorMessage: true, error: 'rate_limit', message: { content: 'API Error: 429' } });
+  assert.equal(parseTranscriptLine(brief429), undefined);
+  assert.equal(parseTranscriptLine(JSON.stringify({ type: 'user', message: { content: 'talk about rate_limit' } })), undefined);
+  assert.equal(parseTranscriptLine('{"error":"rate_limit", broken'), undefined);
+  assert.equal(parseTranscriptLine(''), undefined);
+});
+
+test('parseTranscriptLine reads an auth failure', () => {
+  const line = JSON.stringify({
+    timestamp: '2026-11-15T03:03:35Z',
+    isApiErrorMessage: true,
+    error: 'authentication_failed',
+    message: { content: [{ type: 'text', text: 'Failed to authenticate. API Error: 401 Invalid bearer token' }] },
+  });
+  const ev = parseTranscriptLine(line);
+  assert.ok(ev && ev.kind === 'auth');
+  assert.match(ev.text, /401/);
+
+  const notLoggedIn = JSON.stringify({
+    timestamp: '2026-11-15T03:03:35Z',
+    isApiErrorMessage: true,
+    error: 'authentication_failed',
+    message: { content: [{ type: 'text', text: 'Not logged in · Please run /login' }] },
+  });
+  assert.equal(parseTranscriptLine(notLoggedIn), undefined, 'no token at all is not a rejected token');
+});
+
+test('findSetupToken reads the token between the two setup-token lines, wrapped or not', () => {
+  const screen = [
+    ' ✓ Long-lived authentication token created successfully!',
+    '',
+    ' Your OAuth token (valid for 1 year):',
+    '',
+    ` ${TOKEN}`,
+    '',
+    " Store this token securely. You won't be able to see it again.",
+    '',
+    ' Use this token by setting: export CLAUDE_CODE_OAUTH_TOKEN=<token>',
+  ];
+  assert.equal(findSetupToken(screen), TOKEN);
+  const wrapped = [' Your OAuth token (valid for 1 year):', '', ` ${TOKEN.slice(0, 50)}`, ` ${TOKEN.slice(50)}`, '', ' Store this token securely.'];
+  assert.equal(findSetupToken(wrapped), TOKEN);
+  assert.equal(findSetupToken(screen.slice(0, 5)), undefined, 'not drawn to the end yet');
+  assert.equal(findSetupToken([' Your OAuth token (valid for 1 year):', ' some other text', ' Store this token securely.']), undefined);
+  assert.equal(findSetupToken(['Paste code here if prompted >']), undefined);
+});
+
+test('parseSignInUrl accepts the quoted address from the BROWSER program and rejects cut-off ones', () => {
+  const url = 'https://claude.com/cai/oauth/authorize?code=true&client_id=x&redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback&state=abc';
+  assert.equal(parseSignInUrl(`"${url}"\r\n`), url);
+  assert.equal(parseSignInUrl(`${url}\n`), url);
+  assert.equal(parseSignInUrl('"https://claude.com/cai/oauth/authorize?code=true'), undefined);
+  assert.equal(parseSignInUrl(''), undefined);
+  assert.equal(parseSignInUrl('http://example.com/?state=1'), undefined);
+});
+
+test('redactTokens and lastErrorLine', () => {
+  assert.equal(redactTokens(`token ${TOKEN} here`), 'token sk-ant-… here');
+  const screen = "Welcome\n\n'claude' is not recognized as an internal or external command,\noperable program or batch file.\n";
+  assert.equal(lastErrorLine(screen), "'claude' is not recognized as an internal or external command,");
+  assert.equal(lastErrorLine('all good\n'), undefined);
+});
+
+test('limitLabel and formatTime', () => {
+  assert.equal(limitLabel('five_hour'), '5-hour limit');
+  assert.equal(limitLabel('seven_day_opus'), 'weekly Opus limit');
+  assert.equal(limitLabel(undefined, "You've hit your session limit"), 'session limit');
+  assert.equal(limitLabel('something_new'), 'usage limit');
+  const now = new Date(2026, 11, 5, 9, 0).getTime();
+  assert.equal(formatTime(new Date(2026, 11, 5, 12, 10).getTime(), now), '12:10');
+  assert.equal(formatTime(new Date(2026, 11, 7, 7, 5).getTime(), now), 'Dec 7, 07:05');
+});
+
+test('health puts a rejected token before disabled, and disabled before a usage limit', () => {
+  const now = 1000;
+  assert.equal(health(acc('a'), now), 'ready');
+  assert.equal(health(acc('a', { limitedUntil: now + 1 }), now), 'limited');
+  assert.equal(health(acc('a', { limitedUntil: now - 1 }), now), 'ready', 'a limit that is over does not count');
+  assert.equal(health(acc('a', { enabled: false, limitedUntil: now + 1 }), now), 'disabled');
+  assert.equal(health(acc('a', { enabled: false, authFailedAt: 1 }), now), 'rejected');
+});
+
+test('limitWindowMs knows the 5-hour and weekly windows', () => {
+  assert.equal(limitWindowMs('five_hour'), 5 * 3600_000);
+  assert.equal(limitWindowMs('seven_day'), 7 * 24 * 3600_000);
+  assert.equal(limitWindowMs('seven_day_sonnet'), 7 * 24 * 3600_000);
+  assert.equal(limitWindowMs(undefined), undefined);
+  assert.equal(limitWindowMs('session'), undefined);
+});
+
+const line = (o: object) => JSON.stringify(o);
+
+test('parseProbeOutput reads both windows from rate_limit_event (fractions, epoch seconds)', () => {
+  const out = [
+    line({ type: 'system', subtype: 'init', model: 'claude-haiku-5-5' }),
+    'not json',
+    line({
+      type: 'rate_limit_event',
+      rate_limit_info: {
+        status: 'allowed',
+        resetsAt: 1796500000,
+        rateLimitType: 'five_hour',
+        unifiedWindows: {
+          five_hour: { utilization: 0.624, resetsAt: 1796500000 },
+          seven_day: { utilization: 1.3, resetsAt: 1797000000, status: 'allowed_warning' },
+          seven_day_overage_included: { utilization: 0.1, resetsAt: 1797000000 },
+        },
+      },
+    }),
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'OK' }] } }),
+    line({ type: 'result', subtype: 'success', is_error: false, result: 'OK' }),
+  ].join('\n');
+  const r = parseProbeOutput(out);
+  assert.ok(r && r.ok);
+  assert.equal(r.windows.length, 2);
+  assert.equal(r.windows[0].key, 'five_hour');
+  assert.ok(Math.abs(r.windows[0].percent - 62.4) < 1e-9);
+  assert.equal(r.windows[0].resetsAt, 1796500000_000);
+  assert.deepEqual(r.windows[1], { key: 'seven_day', percent: 100, resetsAt: 1797000000_000 });
+});
+
+test('parseProbeOutput falls back to the one window rate_limit_info describes, and a refusal means 100%', () => {
+  const r = parseProbeOutput(
+    [
+      line({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1796500000, rateLimitType: 'seven_day' } }),
+      line({ type: 'assistant', error: 'rate_limit', message: { content: [{ type: 'text', text: "You've hit your weekly limit" }] } }),
+      line({ type: 'result', is_error: true, api_error_status: 429, result: "You've hit your weekly limit" }),
+    ].join('\n'),
+  );
+  assert.deepEqual(r, { ok: true, windows: [{ key: 'seven_day', percent: 100, resetsAt: 1796500000_000 }] });
+});
+
+test('parseProbeOutput explains failures', () => {
+  const rejected = [
+    line({ type: 'assistant', error: 'authentication_failed', message: { content: [] } }),
+    line({ type: 'result', is_error: true, api_error_status: 401, result: 'Invalid bearer token' }),
+  ].join('\n');
+  assert.deepEqual(parseProbeOutput(rejected), { ok: false, error: 'Anthropic rejected this token' });
+
+  const notLoggedIn = [
+    line({ type: 'assistant', error: 'authentication_failed', message: { content: [] } }),
+    line({ type: 'result', is_error: true, api_error_status: null, result: 'Not logged in · Please run /login' }),
+  ].join('\n');
+  assert.deepEqual(parseProbeOutput(notLoggedIn), { ok: false, error: 'Claude Code: Not logged in · Please run /login' });
+
+  const other = line({ type: 'result', is_error: true, result: `API Error: 500 for ${TOKEN}` });
+  assert.deepEqual(parseProbeOutput(other), { ok: false, error: 'Claude Code: API Error: 500 for sk-ant-…' });
+
+  assert.deepEqual(parseProbeOutput(line({ type: 'result', is_error: false, result: 'OK' })), {
+    ok: false,
+    error: 'Claude Code reported no usage for this account',
+  });
+  assert.equal(parseProbeOutput(''), undefined);
+  assert.equal(parseProbeOutput("'claude' is not recognized as an internal or external command"), undefined);
+});
+
+test('formatDuration counts down like the view: minutes, hours and minutes, days and hours', () => {
+  const min = 60_000;
+  assert.equal(formatDuration(0), '1m');
+  assert.equal(formatDuration(45 * min), '45m');
+  assert.equal(formatDuration(60 * min), '1h');
+  assert.equal(formatDuration(130 * min), '2h 10m');
+  assert.equal(formatDuration(24 * 60 * min), '1d');
+  assert.equal(formatDuration((3 * 24 + 4) * 60 * min), '3d 4h');
+});
+
+test('briefUsage shows the window closest to its limit, with the time to its reset', () => {
+  const now = 1_000_000_000_000;
+  const h = 3600_000;
+  assert.equal(briefUsage([], now), undefined);
+  assert.deepEqual(
+    briefUsage(
+      [
+        { key: 'five_hour', percent: 38.4, resetsAt: now + 2 * h + 10 * 60_000 },
+        { key: 'seven_day', percent: 21, resetsAt: now + 50 * h },
+      ],
+      now,
+    ),
+    { text: '38% 2h 10m', percent: 38.4, key: 'five_hour', left: '2h 10m' },
+  );
+  assert.deepEqual(
+    briefUsage(
+      [
+        { key: 'five_hour', percent: 10, resetsAt: now + h },
+        { key: 'seven_day', percent: 91, resetsAt: now + 76 * h },
+      ],
+      now,
+    ),
+    { text: '91% 3d 4h', percent: 91, key: 'seven_day', left: '3d 4h' },
+  );
+  // A tie goes to the 5-hour window; no countdown without a reset time.
+  assert.deepEqual(briefUsage([{ key: 'five_hour', percent: 50 }, { key: 'seven_day', percent: 50, resetsAt: now + h }], now), {
+    text: '50%',
+    percent: 50,
+    key: 'five_hour',
+    left: undefined,
+  });
+});

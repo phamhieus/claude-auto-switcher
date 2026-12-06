@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luồng logic Claude Account Switcher</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: tài liệu kỹ thuật điềm tĩnh, chính xác, cho người đọc và sửa mã.
+   IDEA: một tờ sơ đồ mạch: vòng phản hồi khép kín là trung tâm, các mục sau là chú giải từng khối.
+   PICTURE: sơ đồ vòng lớn Claude Code → transcript → watcher → controller → settings → Claude Code.
+   COLOUR and TYPE: nền trắng, mực đen, terracotta của side bar extension cho đường nóng; Barlow Condensed + Be Vietnam Pro.
+   LAYOUT: tiêu đề và sơ đồ chiếm màn hình đầu, dải tối tóm tắt, rồi các mục theo thứ tự xử lý. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#14110f);--ink:light-dark(#171412,#efe9e4);--mut:light-dark(#5e5650,#a99e96);
+  --line:light-dark(#e6dfda,#352e2a);--card:light-dark(#ffffff,#1b1714);--soft:light-dark(#f8f3ef,#1c1815);
+  --acc:light-dark(#b4502b,#e68c66);--accbg:light-dark(#fcefe9,#2b1d17);
+  --band:light-dark(#191512,#241a14);--bink:#f3ede8;--bmut:#b9aea6}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "Be Vietnam Pro",system-ui,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5.2vw,52px);max-width:30ch}
+h2{font-size:clamp(28px,3.6vw,38px);margin-bottom:14px}
+h3{font-size:18px;margin:28px 0 8px}
+p{margin:0 0 12px;max-width:70ch}
+.lede{font-size:18px;color:var(--mut);max-width:68ch;margin-top:16px}
+code,pre{font-family:"JetBrains Mono",Consolas,monospace;font-size:.86em}
+code{background:var(--soft);border:1px solid var(--line);border-radius:5px;padding:0 4px;overflow-wrap:anywhere}
+a{color:var(--acc)}
+.mut{color:var(--mut)}.small{font-size:14px}
+/* figures */
+.dia{margin:28px 0 0;overflow-x:auto}
+.dia svg{display:block;width:100%;height:auto;color:var(--ink)}
+.dia.w1 svg{min-width:720px}.dia.w2 svg{min-width:760px}.dia.w3 svg{min-width:620px}
+figcaption{font-size:14px;color:var(--mut);margin-top:10px;max-width:80ch}
+.n{fill:var(--card);stroke:currentColor;stroke-opacity:.35;stroke-width:1.5}
+.n.hot{stroke:var(--acc);stroke-opacity:1;stroke-width:2.5}.n.dash{stroke-dasharray:5 5}
+.t{font:700 15px "Be Vietnam Pro",sans-serif;fill:currentColor}
+.s{font:400 12px "JetBrains Mono",monospace;fill:currentColor;opacity:.72}
+.l,.lm{font:500 12.5px "Be Vietnam Pro",sans-serif;fill:currentColor;paint-order:stroke;stroke:var(--bg);stroke-width:5px;stroke-linejoin:round}
+.lm{font:400 11.5px "JetBrains Mono",monospace;opacity:.8}
+.lh{fill:var(--acc)}
+.e{fill:none;stroke:currentColor;stroke-opacity:.5;stroke-width:1.5}
+.e.hot{stroke:var(--acc);stroke-opacity:1;stroke-width:2.5}.e.dash{stroke-dasharray:5 5}
+.life{stroke:currentColor;stroke-opacity:.25;stroke-dasharray:3 5}
+.mk{fill:currentColor;opacity:.6}.mkh{fill:var(--acc)}
+.flow{fill:none;stroke:var(--bg);stroke-width:1.2;stroke-dasharray:5 22;animation:run 1.6s linear infinite}
+@keyframes run{to{stroke-dashoffset:-27}}
+@media(prefers-reduced-motion:reduce){.flow{animation:none;display:none}}
+/* summary band */
+.dark{background:var(--band);color:var(--bink)}
+.dark h2{color:var(--bink)}
+.pts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:28px;margin-top:22px}
+.pts div{border-top:2px solid #e68c66;padding-top:12px}
+.pts b{display:block;font-size:17px;margin-bottom:6px}
+.pts p{color:var(--bmut);font-size:15.5px;margin:0}
+.dark code{background:#2a2420;border-color:#3a322d;color:var(--bink)}
+/* nav */
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);border-block:1px solid var(--line);background:var(--bg);white-space:nowrap}
+nav a{flex:none;text-decoration:none;color:var(--ink);font-size:14px;padding:8px 12px;border-radius:999px;border:1px solid var(--line);min-height:40px;display:inline-flex;align-items:center}
+nav a:hover,nav a:focus-visible{border-color:var(--acc);color:var(--acc);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+section+section{border-top:1px solid var(--line)}
+/* lists, gates, cards */
+ol.steps{padding-left:22px;max-width:78ch}ol.steps li{margin-bottom:8px;padding-left:4px}
+ol.steps li::marker{color:var(--acc);font-weight:700}
+.gates{list-style:none;padding:0;margin:18px 0 0;max-width:820px;counter-reset:g}
+.gates li{position:relative;padding:0 0 18px 44px;counter-increment:g}
+.gates li::before{content:counter(g);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:var(--accbg);color:var(--acc);font-weight:700;font-size:14px;display:grid;place-items:center}
+.gates li::after{content:"";position:absolute;left:13px;top:30px;bottom:2px;border-left:2px solid var(--line)}
+.gates li:last-child::after{display:none}
+.gates b{display:block}.gates span{color:var(--mut);font-size:15px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px;margin-top:20px}
+.box{border:1px solid var(--line);border-radius:12px;padding:18px 20px;background:var(--card)}
+.box.hot{border-color:var(--acc);background:var(--accbg)}
+.box h3{margin-top:0}.box p:last-child,.box ul:last-child{margin-bottom:0}
+.box ul{padding-left:20px;margin:0 0 10px}
+.ring{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin-top:18px}
+.acct{flex:1 1 150px;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card);font-size:14.5px}
+.acct b{display:block;font-size:16px}
+.acct .tag{display:inline-block;font-size:12.5px;padding:2px 8px;border-radius:999px;background:var(--soft);border:1px solid var(--line);margin-top:6px}
+.acct.skip{opacity:.6}.acct.pick{border:2px solid var(--acc);background:var(--accbg)}
+.acct.cur{border-style:dashed}
+.arr{align-self:center;color:var(--mut);font-size:20px}
+@media(max-width:600px){.arr{display:none}}
+/* tables and code */
+table{border-collapse:collapse;width:100%;margin-top:14px;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{font-size:13.5px;color:var(--mut);font-weight:600;white-space:nowrap}
+td code{overflow-wrap:break-word}
+td:first-child{white-space:nowrap}
+td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.code{position:relative;margin-top:14px;max-width:760px}
+pre{margin:0;padding:16px 18px;background:var(--soft);border:1px solid var(--line);border-radius:10px;line-height:1.5;overflow-x:auto}
+.copy{position:absolute;top:8px;right:8px;font:500 13px "Be Vietnam Pro",sans-serif;padding:6px 12px;min-height:36px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.copy:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.note{border-left:3px solid var(--acc);padding:4px 0 4px 14px;margin:16px 0;max-width:76ch}
+footer{color:var(--mut);font-size:14px}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}
+@media(max-width:600px){table{font-size:13.5px}td:first-child{white-space:normal}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;white-space:normal;color:var(--mut);font-size:12.5px}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band" id="tong-quan">
+<div class="wrap">
+<h1>Extension đọc lỗi trong transcript và ghi token mới vào settings</h1>
+<p class="lede">Claude Account Switcher không can thiệp vào Claude Code. Nó chỉ làm hai việc: theo dõi các file transcript mà Claude Code ghi ra, và thay giá trị <code>CLAUDE_CODE_OAUTH_TOKEN</code> trong setting <code>claudeCode.environmentVariables</code>. Phiên chat mới đọc token mới; phiên đang mở vẫn giữ token cũ.</p>
+
+<figure class="dia w1">
+<svg viewBox="0 0 1000 545" role="img" aria-label="Vòng tự chuyển: Claude Code ghi lỗi vào transcript, TranscriptWatcher đọc phần mới, Controller chọn tài khoản kế tiếp và ghi token vào settings, phiên Claude Code mới đọc token đó.">
+<defs>
+<marker id="m1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
+<marker id="m1h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkh"/></marker>
+</defs>
+<path class="e hot" d="M330 83H669" marker-end="url(#m1h)"/>
+<path class="e hot" d="M815 126V227" marker-end="url(#m1h)"/>
+<path class="e hot" d="M815 314V370H590V419" marker-end="url(#m1h)"/>
+<path class="e hot" d="M410 420V370H185V315" marker-end="url(#m1h)"/>
+<path class="e hot" d="M185 228V127" marker-end="url(#m1h)"/>
+<path class="flow" d="M330 83H669M815 126V227M815 314V370H590V419M410 420V370H185V315M185 228V127"/>
+<path class="e dash" d="M500 295V419" marker-end="url(#m1a)"/>
+<path class="e" d="M271 475H354" marker-start="url(#m1a)" marker-end="url(#m1a)"/>
+<path class="e" d="M646 475H729" marker-start="url(#m1a)" marker-end="url(#m1a)"/>
+
+<rect class="n" x="40" y="40" width="290" height="86" rx="10"/>
+<text class="t" x="185" y="76" text-anchor="middle">Claude Code</text>
+<text class="s" x="185" y="102" text-anchor="middle">phiên chat trong VS Code</text>
+<rect class="n" x="670" y="40" width="290" height="86" rx="10"/>
+<text class="t" x="815" y="76" text-anchor="middle">Transcript</text>
+<text class="s" x="815" y="102" text-anchor="middle">~/.claude/projects/**/*.jsonl</text>
+<rect class="n" x="670" y="228" width="290" height="86" rx="10"/>
+<text class="t" x="815" y="264" text-anchor="middle">TranscriptWatcher</text>
+<text class="s" x="815" y="290" text-anchor="middle">watcher.ts · đọc phần mới</text>
+<rect class="n" x="40" y="228" width="290" height="86" rx="10"/>
+<text class="t" x="185" y="264" text-anchor="middle">settings.json (User)</text>
+<text class="s" x="185" y="290" text-anchor="middle">claudeCode.environmentVariables</text>
+<rect class="n dash" x="385" y="225" width="230" height="70" rx="10"/>
+<text class="t" x="500" y="255" text-anchor="middle">tick()</text>
+<text class="s" x="500" y="279" text-anchor="middle">mỗi 30 s · khi focus</text>
+<rect class="n hot" x="355" y="420" width="290" height="100" rx="12"/>
+<text class="t" x="500" y="456" text-anchor="middle">Controller</text>
+<text class="s" x="500" y="480" text-anchor="middle">extension.ts</text>
+<text class="s" x="500" y="502" text-anchor="middle">switchAway → pickNext → switchTo</text>
+<rect class="n" x="40" y="440" width="230" height="70" rx="10"/>
+<text class="t" x="155" y="470" text-anchor="middle">AccountStore</text>
+<text class="s" x="155" y="494" text-anchor="middle">globalState · SecretStorage</text>
+<rect class="n" x="730" y="440" width="230" height="70" rx="10"/>
+<text class="t" x="845" y="470" text-anchor="middle">Side bar + status bar</text>
+<text class="s" x="845" y="494" text-anchor="middle">view.ts · media/view.js</text>
+
+<text class="l" x="500" y="70" text-anchor="middle">ghi lỗi API</text>
+<text class="lm" x="500" y="104" text-anchor="middle">rate_limit · authentication_failed</text>
+<text class="l" x="805" y="172" text-anchor="end">fs.watch đệ quy</text>
+<text class="l" x="805" y="190" text-anchor="end">debounce 200 ms</text>
+<text class="l" x="702" y="361" text-anchor="middle">TranscriptEvent</text>
+<text class="l" x="297" y="361" text-anchor="middle">writeToken()</text>
+<text class="l" x="196" y="172">đọc token khi</text>
+<text class="l" x="196" y="190">mở phiên chat mới</text>
+<text class="l" x="312" y="466" text-anchor="middle">đọc · ghi</text>
+<text class="l" x="687" y="466" text-anchor="middle">state</text>
+<text class="l" x="687" y="495" text-anchor="middle">lệnh</text>
+</svg>
+<figcaption>Đường màu cam đất là vòng tự chuyển: Claude Code ghi lỗi hết usage vào transcript, TranscriptWatcher đọc phần mới, Controller chọn tài khoản kế tiếp và ghi token vào settings, phiên chat mới dùng token đó. Nhánh tick() chạy theo đồng hồ, không theo lỗi.</figcaption>
+</figure>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Các mục">
+<a href="#tom-tat">Tóm tắt</a><a href="#thanh-phan">Thành phần</a><a href="#khoi-dong">Khởi động</a><a href="#du-lieu">Dữ liệu</a><a href="#tu-chuyen">Phát hiện lỗi</a><a href="#chuyen">Chuyển tài khoản</a><a href="#tick">Tick 30 giây</a><a href="#trang-thai">Trạng thái</a><a href="#dang-nhap">Đăng nhập</a><a href="#giao-dien">Giao diện</a><a href="#dong-thoi">Đồng thời và bảo mật</a><a href="#hang-so">Hằng số, cài đặt</a><a href="#gioi-han">Giới hạn</a>
+</nav>
+
+<section class="band dark" id="tom-tat">
+<div class="wrap">
+<h2>Bốn điều cần nhớ trước khi đọc mã</h2>
+<div class="pts">
+<div><b>Tài khoản đang dùng không được lưu riêng</b><p>Nó là tài khoản có token trùng với token trong setting. <code>refreshCurrent()</code> tính lại mỗi khi setting hoặc SecretStorage đổi.</p></div>
+<div><b>Thông tin hết usage chỉ đến từ transcript</b><p>Extension không gọi API của Anthropic. Nó đọc các dòng lỗi mà Claude Code ghi vào <code>*.jsonl</code>.</p></div>
+<div><b>Chuyển tài khoản là ghi lại một setting</b><p>Phiên đang mở giữ token cũ cho tới khi mở chat mới hoặc reload cửa sổ. Vì vậy mỗi transcript được gán cho tài khoản đã chạy nó.</p></div>
+<div><b>Đồng hồ trả tài khoản về</b><p>Mỗi 30 giây, cửa sổ đang focus gỡ các limit đã qua giờ reset và có thể chuyển về tài khoản vừa có usage lại.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="thanh-phan">
+<div class="wrap">
+<h2>Mỗi file một trách nhiệm, logic thuần tách khỏi VS Code</h2>
+<p><code>core.ts</code>, <code>watcher.ts</code>, <code>signin.ts</code> và <code>screen.ts</code> không import <code>vscode</code>, nên chạy và kiểm thử được bằng Node thuần (<code>npm test</code>). <code>extension.ts</code> nối mọi thứ lại.</p>
+<table class="stack">
+<thead><tr><th>File</th><th>Vai trò</th><th>Dùng vscode</th></tr></thead>
+<tbody>
+<tr><td><code>src/extension.ts</code></td><td><b>Controller</b>: <code>activate()</code>, đăng ký lệnh, nghe sự kiện, quyết định khi nào chuyển, vẽ status bar.</td><td>có</td></tr>
+<tr><td><code>src/core.ts</code></td><td>Logic thuần: parse dòng transcript, chọn tài khoản kế tiếp, đọc và sửa mảng biến môi trường, tìm token trên màn hình <code>setup-token</code>, định dạng giờ.</td><td>không</td></tr>
+<tr><td><code>src/store.ts</code></td><td><b>AccountStore</b>: danh sách tài khoản trong <code>globalState</code>, token trong SecretStorage, mọi thao tác ghi đi qua một hàng đợi.</td><td>có</td></tr>
+<tr><td><code>src/watcher.ts</code></td><td><b>TranscriptWatcher</b>: <code>fs.watch</code> thư mục projects, đọc phần mới của từng <code>.jsonl</code>, nhớ transcript nào thuộc tài khoản nào.</td><td>không</td></tr>
+<tr><td><code>src/signin.ts</code></td><td><b>SetupTokenRun</b>: chạy <code>claude setup-token</code> ẩn trong pseudo console, lấy link đăng nhập và token.</td><td>không</td></tr>
+<tr><td><code>src/screen.ts</code></td><td><b>Screen</b>: giả lập màn hình VT tối giản, chỉ giữ chữ, để đọc lại những gì <code>setup-token</code> vẽ ra.</td><td>không</td></tr>
+<tr><td><code>src/view.ts</code></td><td><b>AccountsView</b>: webview provider của side bar, gửi state xuống, nhận message lên.</td><td>có</td></tr>
+<tr><td><code>media/view.js</code></td><td>Giao diện side bar: thẻ tài khoản, đếm ngược, kéo thả, menu, phím tắt. Chạy trong webview.</td><td>webview</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="khoi-dong">
+<div class="wrap">
+<h2>Khởi động: đăng ký, nghe sự kiện, rồi đọc trạng thái hiện tại</h2>
+<p>VS Code kích hoạt extension ở <code>onStartupFinished</code>. <code>activate()</code> tạo một <code>Controller</code> và gọi <code>init()</code>:</p>
+<ol class="steps">
+<li>Đăng ký webview provider <code>claudeAccounts.list</code>, output channel "Claude Accounts", store và status bar item.</li>
+<li><code>registerCommands()</code>: 22 lệnh <code>claudeAccounts.*</code>. Mỗi lệnh được bọc try/catch: lỗi được ghi log và hiện thông báo. <code>switchPrevious</code> và <code>switchNext</code> gắn với phím tắt <kbd>Ctrl+Alt+[</kbd> / <kbd>Ctrl+Alt+]</kbd>.</li>
+<li>Nghe sự kiện:
+  <code>store.onDidChange</code> → <code>render()</code>;
+  <code>secrets.onDidChange</code> → <code>refreshCurrent()</code>;
+  đổi <code>claudeCode.environmentVariables</code> → <code>refreshCurrent()</code> và khởi động lại watcher nếu thư mục projects đổi theo <code>CLAUDE_CONFIG_DIR</code>;
+  đổi <code>claudeAccounts.projectsDir</code> → <code>startWatcher()</code>;
+  đổi <code>claudeAccounts.autoSwitch</code> → cập nhật context key và <code>render()</code>;
+  cửa sổ được focus → <code>tick()</code>.</li>
+<li><code>setInterval(tick, 30 000)</code>.</li>
+<li><code>syncAutoSwitchContext()</code> đặt context key <code>claudeAccounts.autoSwitchOn</code>, để menu hiện đúng lệnh bật hoặc tắt.</li>
+<li><code>refreshCurrent()</code>: đọc token trong setting, tìm tài khoản có token trùng trong SecretStorage, lưu vào <code>currentId</code>.</li>
+<li><code>startWatcher()</code> theo dõi <code>&lt;claudeAccounts.projectsDir&gt;</code>, hoặc <code>&lt;CLAUDE_CONFIG_DIR hoặc ~/.claude&gt;/projects</code>. <code>CLAUDE_CONFIG_DIR</code> được đọc trong setting của Claude Code trước, rồi tới biến môi trường của tiến trình.</li>
+<li>Chạy <code>tick()</code> lần đầu.</li>
+</ol>
+</div>
+</section>
+
+<section class="band" id="du-lieu">
+<div class="wrap">
+<h2>Dữ liệu nằm ở bốn chỗ; token đang dùng là văn bản thường</h2>
+<table class="stack">
+<thead><tr><th>Nơi lưu</th><th>Khóa</th><th>Nội dung</th></tr></thead>
+<tbody>
+<tr><td>globalState</td><td><code>claudeAccounts.accounts</code></td><td>Mảng <code>Account</code>: <code>id</code>, <code>label</code>, <code>enabled</code>, <code>tokenHint</code> (4 ký tự cuối), <code>addedAt</code>, <code>limitedUntil</code>, <code>limitType</code>, <code>authFailedAt</code>, <code>authError</code>. Thứ tự mảng là thứ tự ưu tiên.</td></tr>
+<tr><td>SecretStorage</td><td><code>claudeAccounts.token.&lt;id&gt;</code></td><td>Token <code>sk-ant-oat01-…</code>, mã hóa bởi VS Code.</td></tr>
+<tr><td>User settings.json</td><td><code>claudeCode.environmentVariables</code></td><td>Mảng <code>{name, value}</code> mà Claude Code đọc khi mở phiên. Mục <code>CLAUDE_CODE_OAUTH_TOKEN</code> là token đang dùng.</td></tr>
+<tr><td>globalState</td><td><code>claudeAccounts.lastSwitchAt</code></td><td>Thời điểm chuyển gần nhất, để bỏ qua lỗi xảy ra trước đó.</td></tr>
+<tr><td>Bộ nhớ Controller</td><td><code>currentId</code></td><td>Id tài khoản đang dùng, luôn tính lại từ setting.</td></tr>
+</tbody>
+</table>
+<p style="margin-top:20px">Setting sau khi extension ghi (ví dụ):</p>
+<div class="code"><button class="copy" type="button" data-for="c1">Copy</button><pre id="c1">"claudeCode.environmentVariables": [
+  { "name": "CLAUDE_CONFIG_DIR", "value": "D:\\claude-config" },
+  { "name": "CLAUDE_CODE_OAUTH_TOKEN", "value": "sk-ant-oat01-…" }
+]</pre></div>
+<p style="margin-top:14px"><code>withToken()</code> thay mục token đầu tiên, bỏ các mục token trùng, giữ nguyên các biến khác và ghi vào phạm vi Global. <code>readTokenFromEnvVars()</code> đọc từ cuối mảng lên, vì mục cuối là mục Claude Code dùng.</p>
+</div>
+</section>
+
+<section class="band" id="tu-chuyen">
+<div class="wrap">
+<h2>Một dòng lỗi phải qua năm bước lọc mới dẫn tới một lần chuyển</h2>
+
+<div class="grid2">
+<div class="box">
+<h3>TranscriptWatcher đọc gì</h3>
+<ul>
+<li><code>fs.watch(dir, { recursive: true })</code>, chỉ để ý file <code>.jsonl</code>. Lỗi khi watch thì thử lại sau 60 giây.</li>
+<li>Mỗi file được debounce 200 ms rồi mới đọc.</li>
+<li>Lần đầu thấy một file: chỉ đọc 64 KB cuối (bỏ dòng đầu bị cắt), và gán file đó cho tài khoản đang dùng.</li>
+<li>Những lần sau: đọc từ <code>offset</code> tới cuối file, giữ phần dòng dở dang chờ lần sau. File bị cắt ngắn thì đọc lại từ đầu. Cờ <code>busy</code>/<code>again</code> chặn hai lần đọc chồng nhau.</li>
+<li>Mỗi dòng đi qua <code>parseTranscriptLine()</code>. Sự kiện trùng <code>uuid</code> bị bỏ (nhớ 1000 uuid gần nhất).</li>
+</ul>
+</div>
+<div class="box">
+<h3>parseTranscriptLine() nhận gì</h3>
+<ul>
+<li>Lọc nhanh bằng chuỗi: dòng phải chứa <code>"rate_limit"</code> hoặc <code>"authentication_failed"</code> thì mới <code>JSON.parse</code>.</li>
+<li>Cần <code>isApiErrorMessage: true</code> và <code>timestamp</code> hợp lệ.</li>
+<li><code>error: "rate_limit"</code> chỉ tính là hết usage khi <code>quotaLimits.status</code> là <code>"rejected"</code>, hoặc <code>apiError</code> là <code>"usage_limit_reached"</code>, hoặc nội dung khớp "hit your … limit". Lỗi 429 ngắn hạn bị bỏ. Lấy <code>resetsAt</code> (giây, đổi sang ms) và <code>rateLimitType</code>.</li>
+<li><code>error: "authentication_failed"</code>, trừ khi nội dung là "Not logged in": khi đó phiên không có token nào, không nói gì về token đã lưu.</li>
+</ul>
+</div>
+</div>
+
+<h3>Controller.onTranscriptEvent(): các bước lọc</h3>
+<p class="small mut">Mỗi sự kiện chạy trong <code>queued()</code>, hàng đợi <code>switchQueue</code>: hai dòng lỗi đến cùng lúc được xử lý lần lượt, không chuyển hai lần chồng nhau.</p>
+<ol class="gates">
+<li><b>Lỗi xảy ra trong 10 phút gần đây</b><span>Cũ hơn thì là lịch sử, ví dụ đoạn 64 KB cuối của một transcript cũ.</span></li>
+<li><b>Cửa sổ này mở thư mục của phiên</b><span><code>ownsCwd(ev.cwd)</code>: <code>cwd</code> nằm trong một workspace folder. Khi có nhiều cửa sổ VS Code, chỉ cửa sổ đó phản ứng.</span></li>
+<li><b>Lỗi thuộc về tài khoản nào, và có mới hơn lần chuyển gần nhất không</b><span><code>watcher.ownerOf(file)</code> cho biết tài khoản chạy transcript. Lỗi trước <code>lastSwitchAt</code> mà transcript chưa được ghim thì bỏ qua.</span></li>
+<li><b>Hết usage: giờ reset còn ở tương lai</b><span><code>until = resetsAt</code>, hoặc <code>now + fallbackCooldownMinutes</code> nếu Claude Code không báo giờ reset.</span></li>
+<li><b>Hết usage: không trùng giờ reset của tài khoản khác</b><span>Nếu một tài khoản khác đã mang đúng giờ reset này thì đây là phiên cũ của tài khoản đó.</span></li>
+</ol>
+
+<div class="grid2">
+<div class="box hot">
+<h3>Kết quả: hết usage</h3>
+<p>Ghi <code>limitedUntil</code> và <code>limitType</code> vào tài khoản nếu đây là tin mới. Nếu đó là tài khoản đang dùng:</p>
+<ul>
+<li>auto-switch bật → <code>switchAway(reason)</code>;</li>
+<li>auto-switch tắt → cảnh báo một lần, có nút <b>Switch Account</b> và <b>Turn On Auto-Switch</b>.</li>
+</ul>
+</div>
+<div class="box">
+<h3>Kết quả: token bị từ chối</h3>
+<p>Ghi <code>authFailedAt</code> và <code>authError</code> (tối đa 200 ký tự) nếu chưa có. Nếu đó là tài khoản đang dùng và <code>switchOnAuthError</code> bật → <code>switchAway()</code>.</p>
+</div>
+</div>
+
+<div class="note"><p><b>Vì sao phải ghim transcript.</b> Phiên đang chạy giữ token nó đã mở. Ngay trước mỗi lần chuyển, <code>pinBeforeSwitch(oldId)</code> ghim mọi transcript đã biết vào chủ cũ, rồi quét thư mục (sâu tối đa 4 cấp) và gán các <code>.jsonl</code> chưa thấy nhưng sửa trong 6 giờ qua cho tài khoản cũ. Nhờ vậy lỗi đến muộn từ phiên cũ được tính cho tài khoản cũ, không làm tài khoản mới bị đánh dấu hết usage.</p></div>
+</div>
+</section>
+
+<section class="band" id="chuyen">
+<div class="wrap">
+<h2>Tài khoản kế tiếp là tài khoản dùng được đầu tiên sau tài khoản hiện tại</h2>
+<p><code>pickNext(accounts, currentId, now, step)</code> duyệt danh sách theo thứ tự ưu tiên, bắt đầu ngay sau tài khoản hiện tại và vòng lại từ đầu (<code>step = -1</code>: đi ngược lên, dùng cho <kbd>Ctrl+Alt+[</kbd>). Nó chọn tài khoản đầu tiên thỏa <code>isAvailable</code>: đang bật, không bị limit, token không bị từ chối.</p>
+<div class="ring" aria-label="Ví dụ pickNext">
+<div class="acct cur"><b>Work</b>đang dùng<br><span class="tag">vừa hết usage</span></div><span class="arr">→</span>
+<div class="acct skip"><b>Cá nhân</b>bỏ qua<br><span class="tag">Disabled</span></div><span class="arr">→</span>
+<div class="acct skip"><b>Dự phòng</b>bỏ qua<br><span class="tag">Limited tới 14:00</span></div><span class="arr">→</span>
+<div class="acct pick"><b>Team</b>được chọn<br><span class="tag">Ready</span></div><span class="arr">→</span>
+<div class="acct skip"><b>Cũ</b>chưa xét<br><span class="tag">Ready</span></div>
+</div>
+<p class="small mut" style="margin-top:8px">Tên tài khoản là ví dụ. Kéo thẻ trong side bar để đổi thứ tự ưu tiên (<code>store.moveTo</code>).</p>
+
+<div class="grid2">
+<div class="box">
+<h3>switchAway(reason, step)</h3>
+<p>Gọi <code>pickNext</code>. Có tài khoản thì <code>switchTo</code>. Không có thì cảnh báo "No other enabled account has usage left", kèm tài khoản reset sớm nhất (<code>earliestReset</code>) và nút <b>Add Account</b>. Cảnh báo kèm lý do hiện tối đa 10 phút một lần; lời gọi không kèm lý do (nút <b>Switch Account</b>) thì luôn hiện.</p>
+</div>
+<div class="box hot">
+<h3>switchTo(target, reason)</h3>
+<ol class="steps" style="padding-left:20px">
+<li>Lấy token từ SecretStorage; không có thì báo lỗi "Update Token".</li>
+<li><code>watcher.pinBeforeSwitch(currentId)</code>.</li>
+<li><code>writeToken(token)</code> vào <code>claudeCode.environmentVariables</code>.</li>
+<li><code>currentId = target.id</code>, lưu <code>lastSwitchAt = now</code>.</li>
+<li>Ghi log, <code>render()</code>, rồi <code>afterSwitch()</code>.</li>
+</ol>
+</div>
+</div>
+
+<h3>Sau khi chuyển: cài đặt afterSwitch</h3>
+<ul style="max-width:78ch">
+<li><code>notify</code> (mặc định): thông báo có nút <b>New Chat</b> (gọi <code>claude-vscode.newConversation</code>) và <b>Reload Window</b>.</li>
+<li><code>reloadWindow</code>: reload cửa sổ ngay, mọi phiên khởi động lại với token mới.</li>
+<li><code>none</code>: không làm gì.</li>
+</ul>
+
+<h3>Chuyển do người dùng</h3>
+<ul style="max-width:78ch">
+<li><b>Use / Pick Account</b> → <code>useAccount()</code>: nếu tài khoản bị tắt, đang hết usage hoặc token bị từ chối, hỏi xác nhận bằng một quick pick của VS Code (<code>confirm()</code>, thay cho hộp thoại modal của hệ điều hành). Quick pick nói lý do (reset lúc nào, còn bao lâu) và đưa ra: <b>Use "…" instead</b> (tài khoản sẵn sàng đầu tiên, kèm % usage), <b>Use "…" anyway</b> hoặc <b>Enable and use</b> (bật lại, xóa cờ lỗi), <b>Update the token…</b> khi token bị từ chối, và <b>Cancel</b>. Sau đó <code>queued(switchTo)</code>. <b>Remove</b> cũng hỏi qua <code>confirm()</code>.</li>
+<li><b>Mark Out of Usage &amp; Switch</b>: đặt <code>limitedUntil = now + fallbackCooldownMinutes</code> cho tài khoản đang dùng, rồi <code>switchAway()</code>.</li>
+<li><b>Disable</b> tài khoản đang dùng: hỏi có <b>Switch Account</b> không.</li>
+<li><b>Update token</b> của tài khoản đang dùng: lưu token mới và ghi lại setting ngay.</li>
+<li><b>Remove</b> tài khoản đang dùng: xóa khỏi danh sách và SecretStorage, nhưng token vẫn nằm trong setting cho tới lần chuyển sau.</li>
+</ul>
+</div>
+</section>
+
+<section class="band" id="tick">
+<div class="wrap">
+<h2>Tick 30 giây gỡ limit hết hạn và có thể chuyển về</h2>
+<ol class="steps">
+<li><code>render()</code> luôn chạy, để status bar và tooltip đúng giờ.</li>
+<li>Chỉ cửa sổ đang focus làm tiếp, và không chạy chồng (cờ <code>ticking</code>). Các cửa sổ khác vẫn hiển thị đúng vì <code>isLimited()</code> luôn so với <code>now</code>.</li>
+<li>Tìm các tài khoản có <code>limitedUntil ≤ now</code>, xóa <code>limitedUntil</code> và <code>limitType</code>, ghi log "has usage again".</li>
+<li>Nếu tài khoản đang dùng vẫn bị chặn (không có trong danh sách, hết usage, bị tắt hoặc token lỗi), có tài khoản vừa hồi, và cả <code>autoSwitch</code> lẫn <code>switchBackWhenReset</code> đều bật → <code>queued(switchTo(back[0]))</code>.</li>
+<li>Ngược lại chỉ thông báo tài khoản nào đã có usage lại.</li>
+</ol>
+</div>
+</section>
+
+<section class="band" id="trang-thai">
+<div class="wrap">
+<h2>Mỗi tài khoản hiện một trong bốn trạng thái</h2>
+<p><code>health()</code> chọn trạng thái nghiêm trọng nhất: Rejected, rồi Disabled, rồi Limited, rồi Ready. Các cờ có thể chồng nhau (một tài khoản có thể vừa tắt vừa hết usage); chỉ Ready là dùng được cho <code>pickNext</code>.</p>
+<figure class="dia w3">
+<svg viewBox="0 0 900 260" role="img" aria-label="Sơ đồ trạng thái: Ready sang Limited khi báo hết usage, về Ready khi qua giờ reset; Ready sang Rejected khi lỗi xác thực, về Ready khi cập nhật token; Ready và Disabled chuyển qua lại bằng Disable và Enable.">
+<defs>
+<marker id="m3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
+</defs>
+<path class="e" d="M535 62H699" marker-end="url(#m3a)"/>
+<path class="e" d="M700 88H536" marker-end="url(#m3a)"/>
+<path class="e" d="M365 62H201" marker-end="url(#m3a)"/>
+<path class="e" d="M200 88H364" marker-end="url(#m3a)"/>
+<path class="e" d="M425 110V184" marker-end="url(#m3a)"/>
+<path class="e" d="M475 185V111" marker-end="url(#m3a)"/>
+<rect class="n" x="30" y="40" width="170" height="70" rx="10"/>
+<text class="t" x="115" y="70" text-anchor="middle">Rejected</text>
+<text class="s" x="115" y="94" text-anchor="middle">token bị từ chối</text>
+<rect class="n hot" x="365" y="40" width="170" height="70" rx="10"/>
+<text class="t" x="450" y="70" text-anchor="middle">Ready</text>
+<text class="s" x="450" y="94" text-anchor="middle">dùng được</text>
+<rect class="n" x="700" y="40" width="170" height="70" rx="10"/>
+<text class="t" x="785" y="70" text-anchor="middle">Limited</text>
+<text class="s" x="785" y="94" text-anchor="middle">chờ giờ reset</text>
+<rect class="n" x="365" y="185" width="170" height="60" rx="10"/>
+<text class="t" x="450" y="211" text-anchor="middle">Disabled</text>
+<text class="s" x="450" y="232" text-anchor="middle">đã tắt</text>
+<text class="l" x="617" y="53" text-anchor="middle">báo hết usage · Mark</text>
+<text class="l" x="617" y="106" text-anchor="middle">qua giờ reset · Clear</text>
+<text class="l" x="282" y="53" text-anchor="middle">lỗi xác thực</text>
+<text class="l" x="282" y="106" text-anchor="middle">Update token · Clear</text>
+<text class="l" x="415" y="152" text-anchor="end">Disable</text>
+<text class="l" x="485" y="152">Enable</text>
+</svg>
+<figcaption>Clear là lệnh "Clear Usage Limit or Token Error". Rejected cũng được xóa khi người dùng chọn Use anyway hoặc Enable and use trên tài khoản đó. Limited tự về Ready trong <code>tick()</code>.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" id="dang-nhap">
+<div class="wrap">
+<h2>Đăng nhập bằng trình duyệt chạy <span style="white-space:nowrap">claude setup-token</span> ẩn và đọc token trên màn hình của nó</h2>
+<p><code>cmdAdd()</code> hỏi cách lấy token: mở trình duyệt mặc định, copy link đăng nhập (để dán vào cửa sổ ẩn danh khi trình duyệt đang đăng nhập tài khoản khác), hoặc dán token có sẵn. Hai cách đầu đi qua <code>signInWithBrowser()</code>:</p>
+<figure class="dia w2">
+<svg viewBox="0 0 1000 640" role="img" aria-label="Sơ đồ tuần tự đăng nhập: Controller tạo SetupTokenRun, nó chạy claude setup-token ẩn với BROWSER trỏ tới helper; helper ghi URL vào file; Controller mở URL; người dùng Authorize; token hiện trên màn hình ảo và được trả về Controller.">
+<defs>
+<marker id="m2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
+<marker id="m2h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkh"/></marker>
+</defs>
+<line class="life" x1="100" y1="72" x2="100" y2="630"/>
+<line class="life" x1="300" y1="72" x2="300" y2="630"/>
+<line class="life" x1="500" y1="72" x2="500" y2="630"/>
+<line class="life" x1="700" y1="72" x2="700" y2="630"/>
+<line class="life" x1="900" y1="72" x2="900" y2="630"/>
+<rect class="n hot" x="15" y="16" width="170" height="56" rx="9"/>
+<text class="t" x="100" y="40" text-anchor="middle">Controller</text><text class="s" x="100" y="60" text-anchor="middle">extension.ts</text>
+<rect class="n" x="215" y="16" width="170" height="56" rx="9"/>
+<text class="t" x="300" y="40" text-anchor="middle">SetupTokenRun</text><text class="s" x="300" y="60" text-anchor="middle">signin.ts</text>
+<rect class="n" x="415" y="16" width="170" height="56" rx="9"/>
+<text class="t" x="500" y="40" text-anchor="middle">claude setup-token</text><text class="s" x="500" y="60" text-anchor="middle">console ẩn 200×60</text>
+<rect class="n" x="615" y="16" width="170" height="56" rx="9"/>
+<text class="t" x="700" y="40" text-anchor="middle">open-url helper</text><text class="s" x="700" y="60" text-anchor="middle">biến BROWSER</text>
+<rect class="n" x="815" y="16" width="170" height="56" rx="9"/>
+<text class="t" x="900" y="40" text-anchor="middle">Trình duyệt</text><text class="s" x="900" y="60" text-anchor="middle">người dùng</text>
+
+<path class="e" d="M100 110H299" marker-end="url(#m2a)"/><text class="l" x="200" y="101" text-anchor="middle">new SetupTokenRun()</text>
+<path class="e" d="M300 155H499" marker-end="url(#m2a)"/><text class="l" x="400" y="146" text-anchor="middle">spawn ẩn</text>
+<path class="e" d="M500 200H699" marker-end="url(#m2a)"/><text class="l" x="600" y="191" text-anchor="middle">gọi BROWSER với URL</text>
+<path class="e dash" d="M700 245H301" marker-end="url(#m2a)"/><text class="l" x="500" y="236" text-anchor="middle">ghi URL vào file .url · poll 250 ms</text>
+<path class="e" d="M300 290H101" marker-end="url(#m2a)"/><text class="l" x="200" y="281" text-anchor="middle">run.url</text>
+<path class="e" d="M100 335H899" marker-end="url(#m2a)"/><text class="l" x="500" y="326" text-anchor="middle">openExternal(url) hoặc copy link</text>
+<path class="e" d="M900 380H501" marker-end="url(#m2a)"/><text class="l" x="700" y="371" text-anchor="middle">Authorize → callback localhost</text>
+<path class="e hot" d="M500 425H301" marker-end="url(#m2h)"/><text class="l lh" x="400" y="416" text-anchor="middle">vẽ token (chuỗi VT)</text>
+<path class="e" d="M300 462H345V482H302" marker-end="url(#m2a)"/><text class="l" x="355" y="476">Screen → findSetupToken()</text>
+<path class="e hot" d="M300 515H101" marker-end="url(#m2h)"/><text class="l lh" x="200" y="506" text-anchor="middle">run.token</text>
+<path class="e" d="M100 552H145V572H102" marker-end="url(#m2a)"/><text class="l" x="155" y="566">findByToken · đặt tên · store.add</text>
+<path class="e dash" d="M300 610H499" marker-end="url(#m2a)"/><text class="l" x="400" y="601" text-anchor="middle">killTree sau 10 s</text>
+</svg>
+<figcaption>Đường màu là đường đi của token: từ màn hình ảo của setup-token về Controller, không qua file hay log nào.</figcaption>
+</figure>
+
+<div class="grid2">
+<div class="box">
+<h3>SetupTokenRun làm gì</h3>
+<ul>
+<li>Ghi script helper (<code>open-url.cmd</code> trên Windows, <code>open-url.sh</code> nơi khác) và đặt làm <code>BROWSER</code>: thay vì mở trình duyệt, nó ghi URL vào file trong globalStorage.</li>
+<li>Bỏ <code>CLAUDE_CODE_OAUTH_TOKEN</code> khỏi env, chạy trong thư mục globalStorage.</li>
+<li>Windows: <code>conhost.exe --headless --width 200 --height 60 -- cmd.exe /d /c claude setup-token</code>. macOS, Linux: <code>script</code> kèm <code>stty cols 200 rows 60</code>.</li>
+<li>Output VT được giải mã UTF-8 và vẽ lên <code>Screen</code> (chỉ giữ chữ, bỏ màu).</li>
+<li>Mỗi 250 ms: đọc file URL (<code>parseSignInUrl</code> cần https và tham số <code>state</code>), và tìm token: các dòng giữa "Your OAuth token" và "Store this token", ghép lại, khớp <code>sk-ant-…</code>.</li>
+<li>Hết 10 phút, hoặc tiến trình đóng mà không có token → <code>SignInFailed</code> kèm nội dung màn hình đã che token. Hủy → <code>SignInCancelled</code>. Lỗi thì kill ngay cả cây tiến trình; thành công thì kill sau 10 s.</li>
+</ul>
+</div>
+<div class="box">
+<h3>Controller xử lý quanh nó</h3>
+<ul>
+<li>Mỗi lúc chỉ một phiên đăng nhập. Trạng thái <code>signIn</code> hiện thành banner trong side bar: <code>starting</code>, rồi <code>waiting</code> kèm URL, với nút Open browser, Copy link và hủy. Thông báo tiến trình cũng có nút Cancel.</li>
+<li>Có URL: <code>handOverLink()</code> mở trình duyệt mặc định; với cách "copy link", hoặc khi không mở được trình duyệt, nó copy link vào clipboard.</li>
+<li>Có token: nếu trùng tài khoản đã có thì báo và dừng. Hỏi tên (mặc định "Account N"). Bỏ trống tên với token dán thì hủy; với token từ đăng nhập thì dùng tên mặc định, vì token đó không có ở đâu khác.</li>
+<li><code>store.add</code> → <code>refreshCurrent()</code> → nút <b>Use Now</b>.</li>
+<li>Thất bại: thông báo kèm dòng lỗi cuối trên màn hình (<code>lastErrorLine</code>) và nút <b>Run in Terminal</b>: chạy <code>claude setup-token</code> trong terminal ở vùng editor, rồi <b>Paste Token</b>.</li>
+</ul>
+</div>
+</div>
+<p style="margin-top:18px">Các cách khác: <b>Paste a Token</b> (<code>askToken</code> chuẩn hóa và kiểm tra dạng <code>sk-ant-…</code>), <b>Import the Token in Use</b> (lấy token đang có trong setting), <b>Update token</b> (cùng luồng lấy token, sau đó <code>store.setToken</code> xóa cờ lỗi).</p>
+</div>
+</section>
+
+<section class="band" id="giao-dien">
+<div class="wrap">
+<h2>Side bar chỉ gửi lệnh; mọi quyết định nằm ở Controller</h2>
+<table class="stack">
+<thead><tr><th>Message</th><th>Chiều</th><th>Xử lý</th></tr></thead>
+<tbody>
+<tr><td><code>ready</code></td><td>webview → extension</td><td>Gửi state ngay (<code>update(true)</code>).</td></tr>
+<tr><td><code>command</code></td><td>webview → extension</td><td>Tra bảng <code>COMMANDS</code> (use, enable, disable, rename, updateToken, clearStatus, moveUp, moveDown, remove, add, signIn, addWithToken, importCurrent, autoSwitchOn/Off, showLog) rồi <code>executeCommand(cmd, { id })</code>. Lệnh nhận <code>{ id }</code> thì không hỏi quick pick (<code>resolve()</code>). <code>settings</code> mở trang Settings.</td></tr>
+<tr><td><code>move</code></td><td>webview → extension</td><td>Kéo thả: <code>store.moveTo(id, to)</code>.</td></tr>
+<tr><td><code>signIn</code></td><td>webview → extension</td><td><code>open</code>, <code>copy</code> hoặc <code>cancel</code> cho phiên đăng nhập đang chạy.</td></tr>
+<tr><td><code>state</code></td><td>extension → webview</td><td><code>{ accounts: Card[], autoSwitch, signIn }</code>, chỉ gửi khi JSON khác lần trước hoặc khi view hiện lại. Card có <code>health</code>, <code>limitLabel</code>, <code>limitedUntil</code>, <code>windowMs</code>; webview tự đếm ngược và cập nhật đồng hồ mỗi 20 giây.</td></tr>
+</tbody>
+</table>
+<h3>Status bar</h3>
+<ul style="max-width:78ch">
+<li>Ẩn khi danh sách trống.</li>
+<li><code>Claude: ?</code> trên nền cảnh báo khi token trong setting không thuộc danh sách, hoặc không có token.</li>
+<li>Biểu tượng cảnh báo khi tài khoản đang dùng không dùng được; thêm biểu tượng sync gạch chéo khi auto-switch tắt.</li>
+<li>Khi biết tài khoản đang dùng, tooltip liệt kê mọi tài khoản và trạng thái. Bấm vào mở <code>claudeAccounts.pick</code>: chọn tài khoản, Add Account, bật hoặc tắt auto-switch.</li>
+</ul>
+</div>
+</section>
+
+<section class="band" id="dong-thoi">
+<div class="wrap">
+<h2>Hai hàng đợi chống ghi chồng; token không bao giờ vào log</h2>
+<div class="grid2">
+<div class="box"><h3>Hàng đợi</h3><p><code>AccountStore.mutate()</code>: đọc danh sách, sửa, ghi <code>globalState</code>, phát <code>onDidChange</code>, từng việc một. <code>Controller.queued()</code>: mọi lần chuyển (từ lỗi, từ tick, từ người dùng) chạy lần lượt.</p></div>
+<div class="box"><h3>Nhiều cửa sổ VS Code</h3><p><code>globalState</code> và setting User dùng chung. Chỉ cửa sổ mở thư mục của phiên mới phản ứng với lỗi của phiên đó (<code>ownsCwd</code>), và chỉ cửa sổ đang focus chạy phần chuyển về của <code>tick()</code>.</p></div>
+<div class="box"><h3>Token</h3><p>Chỉ nằm trong SecretStorage và trong setting (văn bản thường). <code>tokenHint</code> chỉ giữ 4 ký tự cuối. Màn hình <code>setup-token</code> được che bằng <code>redactTokens()</code> trước khi ghi log.</p></div>
+<div class="box"><h3>Bật, tắt auto-switch</h3><p><code>setAutoSwitch()</code> ghi vào Workspace nếu workspace đang đặt giá trị này, ngược lại ghi Global, và cảnh báo khi một folder setting vẫn ghi đè.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="hang-so">
+<div class="wrap">
+<h2>Hằng số và cài đặt quyết định nhịp của mọi luồng</h2>
+<div class="grid2" style="align-items:start">
+<div>
+<table>
+<thead><tr><th>Hằng số</th><th style="text-align:right">Giá trị</th></tr></thead>
+<tbody>
+<tr><td>Chu kỳ <code>tick()</code></td><td class="num">30 s</td></tr>
+<tr><td>Bỏ qua lỗi cũ hơn (<code>RECENT_EVENT_MS</code>)</td><td class="num">10 phút</td></tr>
+<tr><td>Cảnh báo "hết tài khoản" tối đa mỗi</td><td class="num">10 phút</td></tr>
+<tr><td>Thời gian chờ đăng nhập</td><td class="num">10 phút</td></tr>
+<tr><td>Debounce mỗi transcript</td><td class="num">200 ms</td></tr>
+<tr><td>Đọc đuôi file lần đầu</td><td class="num">64 KB</td></tr>
+<tr><td>Ghim transcript sửa gần đây</td><td class="num">6 giờ</td></tr>
+<tr><td>Thử watch lại sau</td><td class="num">60 s</td></tr>
+<tr><td>Số uuid nhớ để chống trùng</td><td class="num">1000</td></tr>
+<tr><td>Poll URL và token</td><td class="num">250 ms</td></tr>
+<tr><td>Console ẩn của setup-token</td><td class="num">200×60</td></tr>
+</tbody>
+</table>
+</div>
+<div>
+<table class="stack">
+<thead><tr><th>Cài đặt</th><th>Mặc định</th><th>Dùng ở</th></tr></thead>
+<tbody>
+<tr><td><code>autoSwitch</code></td><td>true</td><td><code>onTranscriptEvent</code>, <code>tick</code></td></tr>
+<tr><td><code>switchOnAuthError</code></td><td>true</td><td><code>onTranscriptEvent</code> (auth)</td></tr>
+<tr><td><code>switchBackWhenReset</code></td><td>true</td><td><code>tick</code></td></tr>
+<tr><td><code>afterSwitch</code></td><td>notify</td><td><code>afterSwitch</code></td></tr>
+<tr><td><code>fallbackCooldownMinutes</code></td><td>60</td><td>limit không rõ giờ reset, Mark</td></tr>
+<tr><td><code>projectsDir</code></td><td>tự tìm</td><td><code>startWatcher</code></td></tr>
+</tbody>
+</table>
+<p class="small mut" style="margin-top:8px">Tất cả nằm dưới <code>claudeAccounts.*</code>.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="gioi-han">
+<div class="wrap">
+<h2>Giới hạn đến từ chính cách thiết kế</h2>
+<ul style="max-width:78ch">
+<li>Phiên đang mở giữ token cũ: chuyển xong cần mở chat mới hoặc reload cửa sổ.</li>
+<li>Chỉ ảnh hưởng Claude Code chạy qua extension VS Code (đọc <code>claudeCode.environmentVariables</code>), không ảnh hưởng <code>claude</code> chạy trong terminal riêng.</li>
+<li>Việc gán transcript cho tài khoản là suy đoán: mở lại một chat cũ (hoạt động trong 6 giờ qua) sau khi chuyển mà không reload có thể làm lỗi bị tính cho tài khoản cũ.</li>
+<li>Chỉ cửa sổ mở thư mục của phiên mới phản ứng với lỗi của phiên đó.</li>
+<li>Đăng nhập bằng trình duyệt cần lệnh <code>claude</code> trong PATH và trình duyệt chạy cùng máy (callback về <code>localhost</code>). Token được đọc từ chữ trên màn hình; nếu Claude Code đổi chữ đó, đăng nhập báo lỗi và phải dùng cách thủ công.</li>
+</ul>
+</div>
+</section>
+
+<footer class="band"><div class="wrap">Viết từ mã nguồn phiên bản 0.3.1: <code>src/extension.ts</code>, <code>core.ts</code>, <code>store.ts</code>, <code>watcher.ts</code>, <code>signin.ts</code>, <code>screen.ts</code>, <code>view.ts</code>.</div></footer>
+
+<script>
+{
+  for (const b of document.querySelectorAll('.copy')) {
+    b.addEventListener('click', async () => {
+      const text = document.getElementById(b.dataset.for)?.textContent || '';
+      try { await navigator.clipboard.writeText(text); b.textContent = 'Đã copy'; }
+      catch { b.textContent = 'Không copy được'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+    });
+  }
+}
+</script>
+</body>
+</html>

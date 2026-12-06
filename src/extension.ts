@@ -1,0 +1,929 @@
+import * as os from 'os';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import {
+  Account,
+  briefUsage,
+  earliestReset,
+  formatDuration,
+  formatTime,
+  isAvailable,
+  isLimited,
+  isPlausibleToken,
+  lastErrorLine,
+  limitLabel,
+  normalizeToken,
+  pickNext,
+  readEnvVar,
+  readTokenFromEnvVars,
+  TranscriptEvent,
+  usageLabel,
+  withToken,
+} from './core';
+import { SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
+import { AccountStore } from './store';
+import { fetchUsage } from './usage';
+import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, ViewMessage, ViewState } from './view';
+import { TranscriptWatcher } from './watcher';
+
+const CLAUDE_SECTION = 'claudeCode';
+const ENV_KEY = 'environmentVariables';
+const LAST_SWITCH_KEY = 'claudeAccounts.lastSwitchAt';
+/** Context key the view title and command palette use to show the right auto-switch command. */
+const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
+/** Errors older than this when first read are history, not news. */
+const RECENT_EVENT_MS = 10 * 60 * 1000;
+const NONE_LEFT_WARN_INTERVAL_MS = 10 * 60 * 1000;
+const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
+const USAGE_KEY = 'claudeAccounts.usage';
+/** How old a usage reading may get before the focused window asks again. Each check is a small request through Claude Code. */
+const USAGE_TTL_MS = 10 * 60 * 1000;
+/** How many usage checks run at once. Each one is a claude process for a few seconds. */
+const USAGE_PARALLEL = 4;
+
+/** Where a new token comes from. */
+type TokenSource = 'openBrowser' | 'copyLink' | 'paste';
+
+/** One answer of a confirmation (see Controller.confirm); run does what it says. */
+type Choice = vscode.QuickPickItem & { run?: () => Promise<unknown> };
+
+export function activate(ctx: vscode.ExtensionContext): void {
+  const controller = new Controller(ctx);
+  ctx.subscriptions.push(controller);
+  void controller.init();
+}
+
+export function deactivate(): void {
+  /* disposables are registered on the context */
+}
+
+class Controller implements vscode.Disposable {
+  private readonly log = vscode.window.createOutputChannel('Claude Accounts', { log: true });
+  private readonly store: AccountStore;
+  private readonly view: AccountsView;
+  private readonly status = vscode.window.createStatusBarItem('claudeAccounts.status', vscode.StatusBarAlignment.Right, 100);
+  private readonly disposables: vscode.Disposable[] = [];
+  private watcher?: TranscriptWatcher;
+  private currentId: string | undefined;
+  private switchQueue: Promise<unknown> = Promise.resolve();
+  private lastNoneLeftWarn = 0;
+  private ticking = false;
+  private signIn?: { run: SetupTokenRun; state: SignInState };
+  /** Accounts whose usage check is queued or running. */
+  private readonly usageChecking = new Set<string>();
+
+  constructor(private readonly ctx: vscode.ExtensionContext) {
+    this.store = new AccountStore(ctx);
+    this.view = new AccountsView(ctx.extensionUri, () => this.viewState(), (m) => void this.onViewMessage(m));
+    this.status.name = 'Claude Accounts';
+    this.status.command = 'claudeAccounts.pick';
+  }
+
+
+
+
+
+
+
+
+
+
+
+
+  async init(): Promise<void> {
+    this.disposables.push(
+      vscode.window.registerWebviewViewProvider(AccountsView.id, this.view),
+      this.log,
+      this.store,
+      this.status,
+    );
+    this.registerCommands();
+
+    this.disposables.push(
+      this.store.onDidChange(() => this.render()),
+      this.ctx.secrets.onDidChange(() => void this.refreshCurrent()),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration(`${CLAUDE_SECTION}.${ENV_KEY}`)) {
+          void this.refreshCurrent();
+          if (this.watcher && this.watcher.dir !== this.projectsDir()) this.startWatcher();
+        }
+        if (e.affectsConfiguration('claudeAccounts.projectsDir')) this.startWatcher();
+        if (e.affectsConfiguration('claudeAccounts.autoSwitch')) {
+          this.syncAutoSwitchContext();
+          this.render();
+        }
+      }),
+      vscode.window.onDidChangeWindowState((s) => {
+        if (s.focused) void this.tick();
+      }),
+    );
+    const timer = setInterval(() => void this.tick(), 30_000);
+    this.disposables.push({ dispose: () => clearInterval(timer) });
+
+    this.syncAutoSwitchContext();
+    await this.refreshCurrent();
+    this.startWatcher();
+    await this.tick();
+  }
+
+  dispose(): void {
+    this.signIn?.run.cancel();
+    this.watcher?.dispose();
+    for (const d of this.disposables) d.dispose();
+  }
+
+  // ---------------------------------------------------------------- state and rendering
+
+  private viewState(): ViewState {
+    return {
+      accounts: this.store.list(),
+      currentId: this.currentId,
+      now: Date.now(),
+      autoSwitch: this.autoSwitchOn(),
+      signIn: this.signIn?.state,
+      usage: this.usageEntries(),
+      usageLoading: this.usageChecking.size > 0,
+      usageChecking: [...this.usageChecking],
+    };
+  }
+
+  private cfg() {
+    return vscode.workspace.getConfiguration('claudeAccounts');
+  }
+
+  private autoSwitchOn(): boolean {
+    return this.cfg().get<boolean>('autoSwitch', true);
+  }
+
+  private syncAutoSwitchContext(): void {
+    void vscode.commands.executeCommand('setContext', AUTO_SWITCH_CONTEXT, this.autoSwitchOn());
+  }
+
+  /** Turns switching on usage limits on or off, where the setting is defined (workspace or user). */
+  private async setAutoSwitch(on: boolean): Promise<void> {
+    const inspect = this.cfg().inspect<boolean>('autoSwitch');
+    const target = inspect?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+    await this.cfg().update('autoSwitch', on, target);
+    if (inspect?.workspaceFolderValue !== undefined && inspect.workspaceFolderValue !== on) {
+      void vscode.window.showWarningMessage('A folder setting for claudeAccounts.autoSwitch still overrides this choice.');
+    }
+    this.syncAutoSwitchContext();
+    this.render();
+    this.log.info(on ? 'Auto-switch on usage limits turned on.' : 'Auto-switch on usage limits turned off.');
+  }
+
+  private settingVars(): unknown {
+    return vscode.workspace.getConfiguration(CLAUDE_SECTION).get<unknown>(ENV_KEY);
+  }
+
+  private settingToken(): string | undefined {
+    return readTokenFromEnvVars(this.settingVars());
+  }
+
+  private async refreshCurrent(): Promise<void> {
+    this.currentId = (await this.store.findByToken(this.settingToken()))?.id;
+    this.render();
+  }
+
+  private render(): void {
+    this.view.update();
+    const s = this.viewState();
+    const current = s.accounts.find((a) => a.id === s.currentId);
+    if (s.accounts.length === 0) {
+      this.status.hide();
+      return;
+    }
+    const autoNote = s.autoSwitch ? 'Auto-switch on limit: on.' : 'Auto-switch on limit: OFF.';
+    const autoMark = s.autoSwitch ? '' : ' $(sync-ignored)';
+    if (!current) {
+      this.status.text = `$(pulse) Claude ?${autoMark}`;
+      this.status.tooltip =
+        (this.settingToken()
+          ? 'The token Claude Code uses is not in your list. Click to pick an account.'
+          : 'No account selected. Click to pick one.') + `\n${autoNote}`;
+      this.status.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+    } else {
+      const bad = !isAvailable(current, s.now);
+      const entry = s.usage[current.id];
+      // Usage of the account in use, like Codex's item: "Claude 38% 2h 10m". The tick re-renders every 30 s, which keeps the countdown current.
+      const brief = briefUsage(liveWindows(entry, s.now), s.now);
+      this.status.text = `${bad ? '$(warning)' : '$(pulse)'} Claude${brief ? ` ${brief.text}` : ''}${autoMark}`;
+      this.status.backgroundColor =
+        bad || (brief && brief.percent >= 90) ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+      const md = new vscode.MarkdownString(undefined, true);
+      md.appendMarkdown(`**Claude** · in use: **${current.label}**\n\n`);
+      if (brief) {
+        md.appendMarkdown(`${usageLabel(brief.key)}: ${Math.round(brief.percent)}% used${brief.left ? `, resets in ${brief.left}` : ''}\n\n`);
+      }
+      for (const a of s.accounts) {
+        const usage = usageSummary(s.usage[a.id], s.now);
+        md.appendMarkdown(`- ${a.id === s.currentId ? '**' + a.label + '**' : a.label}: ${describe(a, s)}${usage ? ` · ${usage}` : ''}\n`);
+      }
+      if (brief && entry?.fetchedAt) md.appendMarkdown(`\nUsage of ${current.label} as of ${formatTime(entry.fetchedAt, s.now)}.\n`);
+      md.appendMarkdown(`\n${autoNote}\n\nClick to pick another account.`);
+      this.status.tooltip = md;
+    }
+    this.status.show();
+  }
+
+  private async onViewMessage(m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' }>): Promise<void> {
+    if (m.type === 'move') {
+      await this.store.moveTo(m.id, m.to);
+      return;
+    }
+    const si = this.signIn;
+    if (!si) return;
+    if (m.action === 'cancel') si.run.cancel();
+    else if (si.state.url && m.action === 'copy') await vscode.env.clipboard.writeText(si.state.url);
+    else if (si.state.url && m.action === 'open') await vscode.env.openExternal(vscode.Uri.parse(si.state.url));
+  }
+
+  // ---------------------------------------------------------------- switching
+
+  /** Writes the token into claudeCode.environmentVariables, which the Claude extension reads when it starts a session. */
+  private async writeToken(token: string): Promise<void> {
+    const claude = vscode.workspace.getConfiguration(CLAUDE_SECTION);
+    const current = claude.inspect<unknown>(ENV_KEY)?.globalValue;
+    await claude.update(ENV_KEY, withToken(current, token), vscode.ConfigurationTarget.Global);
+  }
+
+  /** Runs switches one at a time, so two error lines arriving together cannot race. */
+  private queued<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.switchQueue.then(fn);
+    this.switchQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async switchTo(target: Account, reason: string): Promise<boolean> {
+    const token = await this.store.getToken(target.id);
+    if (!token) {
+      void vscode.window.showErrorMessage(`No saved token for "${target.label}". Use "Update Token".`);
+      return false;
+    }
+    const from = this.store.get(this.currentId ?? '');
+    await this.watcher?.pinBeforeSwitch(this.currentId);
+    await this.writeToken(token);
+    this.currentId = target.id;
+    await this.ctx.globalState.update(LAST_SWITCH_KEY, Date.now());
+    this.log.info(`Switched account: ${from?.label ?? '(unknown)'} → ${target.label}${reason ? ` (${reason.trim()})` : ''}`);
+    this.render();
+    this.afterSwitch(target, reason);
+    return true;
+  }
+
+  private afterSwitch(target: Account, reason: string): void {
+    const mode = this.cfg().get<string>('afterSwitch', 'notify');
+    if (mode === 'reloadWindow') {
+      void vscode.commands.executeCommand('workbench.action.reloadWindow');
+      return;
+    }
+    if (mode !== 'notify') return;
+    const usage = usageSummary(this.usageEntries()[target.id], Date.now());
+    const msg = `${reason}Now using "${target.label}"${usage ? ` (${usage})` : ''}. Chats already open keep the old account.`;
+    void vscode.window.showInformationMessage(msg, 'New Chat', 'Reload Window').then((pick) => {
+      if (pick === 'New Chat') {
+        vscode.commands.executeCommand('claude-vscode.newConversation').then(undefined, () => {
+          void vscode.window.showWarningMessage('Could not open a new chat. Is the Claude Code extension installed?');
+        });
+      } else if (pick === 'Reload Window') {
+        void vscode.commands.executeCommand('workbench.action.reloadWindow');
+      }
+    });
+  }
+
+  /** Switches to the next available account (step -1: the previous one), or explains why there is none. */
+  private async switchAway(reason: string, step: 1 | -1 = 1): Promise<boolean> {
+    const now = Date.now();
+    const list = this.store.list();
+    const next = pickNext(list, this.currentId, now, step);
+    if (next) return this.switchTo(next, reason);
+
+    if (now - this.lastNoneLeftWarn > NONE_LEFT_WARN_INTERVAL_MS || !reason) {
+      this.lastNoneLeftWarn = now;
+      const soonest = earliestReset(list, now);
+      const tail = soonest ? ` "${soonest.label}" is back first, at ${formatTime(soonest.limitedUntil!, now)}.` : '';
+      void vscode.window.showWarningMessage(`${reason}No other enabled account has usage left.${tail}`, 'Add Account').then((p) => {
+        if (p) void vscode.commands.executeCommand('claudeAccounts.add');
+      });
+    }
+    this.log.warn('No account left to switch to.');
+    return false;
+  }
+
+  // ---------------------------------------------------------------- transcript events
+
+  private projectsDir(): string {
+    const custom = this.cfg().get<string>('projectsDir', '').trim();
+    if (custom) return custom.replace(/^~(?=$|[\\/])/, os.homedir());
+    const configDir = readEnvVar(this.settingVars(), 'CLAUDE_CONFIG_DIR') || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+    return path.join(configDir, 'projects');
+  }
+
+  private startWatcher(): void {
+    this.watcher?.dispose();
+    this.watcher = new TranscriptWatcher({
+      dir: this.projectsDir(),
+      log: (m) => this.log.info(m),
+      currentAccount: () => this.currentId,
+      onEvent: (ev, file) => void this.queued(() => this.onTranscriptEvent(ev, file)).catch((e) => this.log.error(String(e))),
+    });
+    this.watcher.start();
+  }
+
+  /** Only the window that has the session's folder open reacts, so several windows do not switch at once. */
+  private ownsCwd(cwd: string | undefined): boolean {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!cwd || !folders?.length) return true;
+    const norm = (p: string) => {
+      const r = path.resolve(p);
+      return process.platform === 'win32' ? r.toLowerCase() : r;
+    };
+    const c = norm(cwd);
+    return folders.some((f) => {
+      if (f.uri.scheme !== 'file') return false;
+      const root = norm(f.uri.fsPath);
+      return c === root || c.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+    });
+  }
+
+  private async onTranscriptEvent(ev: TranscriptEvent, file: string): Promise<void> {
+    const now = Date.now();
+    if (now - ev.timestamp > RECENT_EVENT_MS) return;
+    if (!this.ownsCwd(ev.cwd)) return;
+
+    const owner = this.watcher?.ownerOf(file) ?? { id: this.currentId, pinned: false };
+    const lastSwitchAt = this.ctx.globalState.get<number>(LAST_SWITCH_KEY, 0);
+    if (ev.timestamp < lastSwitchAt && !owner.pinned) {
+      this.log.info(`Ignoring an error from ${new Date(ev.timestamp).toLocaleTimeString()}: it happened before the last switch.`);
+      return;
+    }
+    const account = owner.id ? this.store.get(owner.id) : undefined;
+    const who = account ? `"${account.label}"` : 'The active account';
+    const isCurrent = owner.id === this.currentId;
+
+    if (ev.kind === 'rate_limit') {
+      const until = ev.resetsAt ?? now + this.cfg().get<number>('fallbackCooldownMinutes', 60) * 60_000;
+      if (until <= now) return;
+      // Same reset time already recorded on another account: an older session of that account.
+      const twin = this.store.list().find((a) => a.limitedUntil === until && a.id !== owner.id);
+      if (twin) {
+        this.log.info(`Ignoring a limit error that matches "${twin.label}".`);
+        return;
+      }
+      const label = limitLabel(ev.limitType, ev.text);
+      this.log.warn(`${who} hit its ${label}, resets at ${formatTime(until, now)}. Source: ${path.basename(file)}`);
+      const news = !account || account.limitedUntil !== until;
+      if (account && news) {
+        await this.store.update(account.id, (a) => {
+          a.limitedUntil = until;
+          a.limitType = ev.limitType ?? a.limitType;
+        });
+      }
+      const reason = `${who} hit its ${label} (resets ${formatTime(until, now)}). `;
+      if (isCurrent && this.autoSwitchOn()) {
+        await this.switchAway(reason);
+      } else if (isCurrent && news) {
+        // Several sessions report the same limit; say it once.
+        void vscode.window.showWarningMessage(`${reason}Auto-switch is off.`, 'Switch Account', 'Turn On Auto-Switch').then((pick) => {
+          if (pick === 'Switch Account') void vscode.commands.executeCommand('claudeAccounts.switchNext');
+          else if (pick === 'Turn On Auto-Switch') void vscode.commands.executeCommand('claudeAccounts.enableAutoSwitch');
+        });
+      }
+      return;
+    }
+
+    this.log.warn(`${who}: token rejected — ${ev.text}`);
+    if (account && account.authFailedAt === undefined) {
+      await this.store.update(account.id, (a) => {
+        a.authFailedAt = now;
+        a.authError = ev.text.slice(0, 200);
+      });
+    }
+    if (isCurrent && this.cfg().get<boolean>('switchOnAuthError', true)) {
+      await this.switchAway(`${who}: token rejected. `);
+    }
+  }
+
+  /**
+   * Clears limits that have reset and, if the current account is still blocked, moves to one that is back.
+   * Only the focused window does this (expired limits already show as available everywhere), so several
+   * open windows do not all announce it, and an unfocused window cannot clear a limit before the focused one acts.
+   */
+  private async tick(): Promise<void> {
+    this.render();
+    if (vscode.window.state.focused) void this.refreshUsage(false);
+    if (this.ticking || !vscode.window.state.focused) return;
+    this.ticking = true;
+    try {
+      const now = Date.now();
+      const restored = this.store.list().filter((a) => a.limitedUntil !== undefined && a.limitedUntil <= now);
+      if (!restored.length) return;
+      for (const a of restored) {
+        await this.store.update(a.id, (x) => {
+          delete x.limitedUntil;
+          delete x.limitType;
+        });
+        this.log.info(`"${a.label}" has usage again.`);
+      }
+
+      const current = this.store.get(this.currentId ?? '');
+      const blocked = !current || !isAvailable(current, now);
+      const back = this.store.list().filter((a) => restored.some((r) => r.id === a.id) && isAvailable(a, now));
+      if (blocked && back.length && this.autoSwitchOn() && this.cfg().get<boolean>('switchBackWhenReset', true)) {
+        await this.queued(() => this.switchTo(back[0], `"${back[0].label}" has usage again. `));
+      } else if (back.length) {
+        void vscode.window.showInformationMessage(`${back.map((a) => `"${a.label}"`).join(', ')} ${back.length > 1 ? 'have' : 'has'} usage again.`);
+      }
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- usage
+
+  private usageEntries(): Record<string, UsageEntry> {
+    return this.ctx.globalState.get<Record<string, UsageEntry>>(USAGE_KEY) ?? {};
+  }
+
+  /**
+   * Reads each account's usage through Claude Code (see fetchUsage), up to USAGE_PARALLEL accounts at once, so the refresh
+   * button updates them all together. Without force only readings older than USAGE_TTL_MS are renewed, and an account with a
+   * retryAt (left by older versions, which read a rate-limited endpoint) waits for it; force checks every account. With onlyId,
+   * only that account is checked (the refresh button on its row). An account already queued or being checked is skipped.
+   */
+  private async refreshUsage(force: boolean, onlyId?: string): Promise<void> {
+    const now = Date.now();
+    const entries = this.usageEntries();
+    const due = this.store.list().filter((a) => {
+      if (this.usageChecking.has(a.id)) return false;
+      if (onlyId !== undefined) return a.id === onlyId;
+      const e = entries[a.id];
+      if (force) return true;
+      if (e?.retryAt && e.retryAt > now) return false;
+      return !e?.checkedAt || now - e.checkedAt > USAGE_TTL_MS;
+    });
+    if (!due.length) return;
+    for (const a of due) this.usageChecking.add(a.id);
+    this.render();
+    const check = async (a: Account) => {
+      const token = await this.store.getToken(a.id);
+      if (!token) return;
+      const r = await fetchUsage(token, this.ctx.globalStorageUri.fsPath);
+      // From here to the update call nothing awaits, so checks finishing together cannot overwrite each other's entries.
+      const at = Date.now();
+      const all = this.usageEntries();
+      const prev = all[a.id] ?? {};
+      all[a.id] = r.ok
+        ? { windows: r.windows, fetchedAt: at, checkedAt: at }
+        : { windows: prev.windows, fetchedAt: prev.fetchedAt, checkedAt: at, error: r.error, retryAt: r.retryAt };
+      if (!r.ok) this.log.info(`Usage of "${a.label}": ${r.error}${r.retryAt ? `, next try ${formatTime(r.retryAt, at)}` : ''}.`);
+      const ids = new Set(this.store.list().map((x) => x.id));
+      for (const id of Object.keys(all)) if (!ids.has(id)) delete all[id];
+      this.usageChecking.delete(a.id);
+      await this.ctx.globalState.update(USAGE_KEY, all);
+      this.render();
+    };
+    const queue = [...due];
+    const worker = async () => {
+      for (let a = queue.shift(); a; a = queue.shift()) {
+        try {
+          await check(a);
+        } catch (e) {
+          this.log.error(`Usage of "${a.label}": ${(e as Error).message}`);
+        } finally {
+          this.usageChecking.delete(a.id);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(USAGE_PARALLEL, queue.length) }, worker));
+    this.render();
+  }
+
+  // ---------------------------------------------------------------- commands
+
+  private registerCommands(): void {
+    const reg = (id: string, fn: (arg?: unknown) => unknown) =>
+      this.disposables.push(
+        vscode.commands.registerCommand(id, async (arg?: unknown) => {
+          try {
+            await fn(arg);
+          } catch (e) {
+            this.log.error(`${id}: ${(e as Error).message}`);
+            void vscode.window.showErrorMessage(`Claude Accounts: ${(e as Error).message}`);
+          }
+        }),
+      );
+
+    reg('claudeAccounts.add', () => this.cmdAdd(['openBrowser', 'copyLink', 'paste']));
+    reg('claudeAccounts.signIn', () => this.cmdAdd(['openBrowser', 'copyLink']));
+    reg('claudeAccounts.addWithToken', () => this.cmdAdd(['paste']));
+    reg('claudeAccounts.enableAutoSwitch', () => this.setAutoSwitch(true));
+    reg('claudeAccounts.disableAutoSwitch', () => this.setAutoSwitch(false));
+    reg('claudeAccounts.importCurrent', () => this.cmdImportCurrent());
+    reg('claudeAccounts.pick', () => this.cmdPick());
+    reg('claudeAccounts.setCurrent', async (arg) => {
+      const a = await this.resolve(arg, 'Pick the account to use');
+      if (a) await this.useAccount(a);
+    });
+    reg('claudeAccounts.switchNext', () => this.queued(() => this.switchAway('')));
+    reg('claudeAccounts.switchPrevious', () => this.queued(() => this.switchAway('', -1)));
+    reg('claudeAccounts.markLimitedAndSwitch', () => this.cmdMarkLimited());
+    reg('claudeAccounts.enable', async (arg) => {
+      const a = await this.resolve(arg, 'Pick the account to enable', (x) => !x.enabled);
+      if (a) await this.store.update(a.id, (x) => (x.enabled = true));
+    });
+    reg('claudeAccounts.disable', (arg) => this.cmdDisable(arg));
+    reg('claudeAccounts.rename', (arg) => this.cmdRename(arg));
+    reg('claudeAccounts.updateToken', (arg) => this.cmdUpdateToken(arg));
+    reg('claudeAccounts.clearStatus', async (arg) => {
+      const a = await this.resolve(arg, 'Pick the account to clear');
+      if (!a) return;
+      await this.store.update(a.id, (x) => {
+        delete x.limitedUntil;
+        delete x.limitType;
+        delete x.authFailedAt;
+        delete x.authError;
+      });
+    });
+    reg('claudeAccounts.moveUp', async (arg) => {
+      const a = await this.resolve(arg, 'Pick the account to move up');
+      if (a) await this.store.move(a.id, -1);
+    });
+    reg('claudeAccounts.moveDown', async (arg) => {
+      const a = await this.resolve(arg, 'Pick the account to move down');
+      if (a) await this.store.move(a.id, 1);
+    });
+    reg('claudeAccounts.remove', (arg) => this.cmdRemove(arg));
+    reg('claudeAccounts.runSetupToken', () => this.cmdRunSetupToken());
+    reg('claudeAccounts.showLog', () => this.log.show());
+    // From an account row the webview passes { id }: check only that account. From the title bar or the palette: all of them.
+    reg('claudeAccounts.refreshUsage', (arg) => {
+      const id = (arg as { id?: unknown } | undefined)?.id;
+      return this.refreshUsage(true, typeof id === 'string' ? id : undefined);
+    });
+  }
+
+  /** The account the side bar passed ({ id }), or one picked from a list when the command comes from the palette. */
+  private async resolve(arg: unknown, placeHolder: string, filter?: (a: Account) => boolean): Promise<Account | undefined> {
+    if (arg && typeof arg === 'object' && typeof (arg as { id?: unknown }).id === 'string') return this.store.get((arg as { id: string }).id);
+    const s = this.viewState();
+    const list = s.accounts.filter(filter ?? (() => true));
+    if (!list.length) {
+      void vscode.window.showInformationMessage('No matching account.');
+      return undefined;
+    }
+    const picked = await vscode.window.showQuickPick(
+      list.map((a) => ({ label: a.label, description: describe(a, s), account: a })),
+      { placeHolder },
+    );
+    return picked?.account;
+  }
+
+  private async askToken(title: string): Promise<string | undefined> {
+    const raw = await vscode.window.showInputBox({
+      title,
+      prompt: 'Paste a token made with `claude setup-token` (it starts with sk-ant-oat01-)',
+      password: true,
+      ignoreFocusOut: true,
+      validateInput: (v) => {
+        const t = normalizeToken(v);
+        return !t || isPlausibleToken(t) ? null : 'A token looks like sk-ant-…';
+      },
+    });
+    const token = raw ? normalizeToken(raw) : '';
+    return isPlausibleToken(token) ? token : undefined;
+  }
+
+  private askLabel(title: string, value: string): Thenable<string | undefined> {
+    return vscode.window
+      .showInputBox({
+        title,
+        prompt: 'Display name, for example the account email',
+        value,
+        ignoreFocusOut: true,
+        validateInput: (v) => (v.trim() ? null : 'Enter a name'),
+      })
+      .then((v) => v?.trim() || undefined);
+  }
+
+  /** Asks how to get the token when there is more than one way. */
+  private async chooseTokenSource(title: string, sources: TokenSource[]): Promise<TokenSource | undefined> {
+    if (sources.length === 1) return sources[0];
+    type Item = vscode.QuickPickItem & { source: TokenSource };
+    const all: Item[] = [
+      {
+        label: '$(link-external) Sign in with the default browser',
+        detail: 'When your browser is signed in to the account you want, or to no account.',
+        source: 'openBrowser',
+      },
+      {
+        label: '$(copy) Copy the sign-in link',
+        detail: 'When your browser is signed in to another account: paste the link into a private window or another browser profile.',
+        source: 'copyLink',
+      },
+      { label: '$(key) Paste a token', detail: 'A token made with claude setup-token (sk-ant-oat01-…).', source: 'paste' },
+    ];
+    const picked = await vscode.window.showQuickPick(
+      all.filter((i) => sources.includes(i.source)),
+      { title, placeHolder: 'How do you want to get the token?', ignoreFocusOut: true },
+    );
+    return picked?.source;
+  }
+
+  private async tokenFrom(source: TokenSource, title: string): Promise<string | undefined> {
+    return source === 'paste' ? this.askToken(title) : this.signInWithBrowser(title, source === 'openBrowser');
+  }
+
+  private setSignInState(state: SignInState): void {
+    if (!this.signIn) return;
+    this.signIn.state = state;
+    this.render();
+  }
+
+  /**
+   * Runs `claude setup-token` out of sight, hands its sign-in link to the browser (or the clipboard),
+   * and returns the token it prints once the user has signed in.
+   */
+  private async signInWithBrowser(title: string, openBrowser: boolean): Promise<string | undefined> {
+    if (this.signIn) {
+      void vscode.window.showInformationMessage('Another sign-in is still running. Finish or cancel it first.');
+      return undefined;
+    }
+    const run = new SetupTokenRun(this.ctx.globalStorageUri.fsPath, SIGN_IN_TIMEOUT_MS);
+    this.signIn = { run, state: { title, stage: 'starting' } };
+    this.render();
+    try {
+      return await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title, cancellable: true },
+        async (progress, cancel) => {
+          cancel.onCancellationRequested(() => run.cancel());
+          progress.report({ message: 'starting claude setup-token…' });
+          run.url.then(
+            async (url) => {
+              this.log.info(`Sign-in link: ${url}`);
+              this.setSignInState({ title, stage: 'waiting', url });
+              progress.report({ message: await this.handOverLink(url, openBrowser) });
+            },
+            () => undefined,
+          );
+          const token = await run.token;
+          this.log.info('Browser sign-in succeeded.');
+          return token;
+        },
+      );
+    } catch (e) {
+      if (e instanceof SignInCancelled) {
+        this.log.info('Browser sign-in cancelled.');
+        return undefined;
+      }
+      const screen = e instanceof SignInFailed ? e.screen : '';
+      this.log.error(`Browser sign-in failed: ${(e as Error).message}`);
+      if (screen) this.log.info(`claude setup-token screen:\n${screen}`);
+      const detail = lastErrorLine(screen);
+      const pick = await vscode.window.showErrorMessage(
+        `Sign-in failed: ${(e as Error).message}${detail ? ` (${detail})` : ''}`,
+        'Run in Terminal',
+        'Show Log',
+      );
+      if (pick === 'Run in Terminal') await vscode.commands.executeCommand('claudeAccounts.runSetupToken');
+      else if (pick === 'Show Log') this.log.show();
+      return undefined;
+    } finally {
+      this.signIn = undefined;
+      this.render();
+    }
+  }
+
+  /** Opens the sign-in link in the default browser or puts it on the clipboard, and says what to do next. */
+  private async handOverLink(url: string, openBrowser: boolean): Promise<string> {
+    if (openBrowser && (await vscode.env.openExternal(vscode.Uri.parse(url)))) {
+      return 'the sign-in page is open in your browser. Sign in to the right account, then click Authorize.';
+    }
+    await vscode.env.clipboard.writeText(url);
+    return openBrowser
+      ? 'could not open a browser, so the sign-in link was copied. Paste it into a browser, sign in, then click Authorize.'
+      : 'sign-in link copied. Paste it into a private window or another browser profile, sign in, then click Authorize.';
+  }
+
+  private async cmdAdd(sources: TokenSource[]): Promise<void> {
+    const title = 'Add Claude Account';
+    const source = await this.chooseTokenSource(title, sources);
+    if (!source) return;
+    const token = await this.tokenFrom(source, title);
+    if (!token) return;
+    const existing = await this.store.findByToken(token);
+    if (existing) {
+      void vscode.window.showInformationMessage(`This token is already in the list as "${existing.label}".`);
+      return;
+    }
+    const fallback = `Account ${this.store.list().length + 1}`;
+    let label = await this.askLabel('Name the account (for example its email)', fallback);
+    if (!label) {
+      // A pasted token is still on the clipboard; a token from sign-in exists nowhere else, so keep it.
+      if (source === 'paste') return;
+      label = fallback;
+    }
+    const account = await this.store.add(label, token);
+    await this.refreshCurrent();
+    if (this.currentId === account.id) {
+      void vscode.window.showInformationMessage(`Added "${label}". It is the account in use.`);
+      return;
+    }
+    const pick = await vscode.window.showInformationMessage(`Added "${label}".`, 'Use Now');
+    if (pick) await this.useAccount(account);
+  }
+
+  private async cmdImportCurrent(): Promise<void> {
+    const token = this.settingToken();
+    if (!token) {
+      void vscode.window.showWarningMessage('claudeCode.environmentVariables has no CLAUDE_CODE_OAUTH_TOKEN. Use "Add Account" instead.');
+      return;
+    }
+    const existing = await this.store.findByToken(token);
+    if (existing) {
+      void vscode.window.showInformationMessage(`The token in use is already in the list as "${existing.label}".`);
+      return;
+    }
+    const label = await this.askLabel('Name the account in use', `Account ${this.store.list().length + 1}`);
+    if (!label) return;
+    await this.store.add(label, token);
+    await this.refreshCurrent();
+  }
+
+  private async cmdPick(): Promise<void> {
+    const s = this.viewState();
+    type Item = vscode.QuickPickItem & { account?: Account; action?: string };
+    const items: Item[] = s.accounts.map((a) => ({
+      label: `${a.id === s.currentId ? '$(pass-filled)' : !a.enabled ? '$(circle-slash)' : isLimited(a, s.now) ? '$(watch)' : '$(account)'} ${a.label}`,
+      description: [describe(a, s), usageSummary(s.usage[a.id], s.now)].filter(Boolean).join(' · '),
+      account: a,
+    }));
+    items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
+    items.push({ label: '$(add) Add Account…', action: 'claudeAccounts.add' });
+    items.push(
+      s.autoSwitch
+        ? { label: '$(sync-ignored) Turn Off Auto-Switch on Limit', description: 'on now', action: 'claudeAccounts.disableAutoSwitch' }
+        : { label: '$(sync) Turn On Auto-Switch on Limit', description: 'off now', action: 'claudeAccounts.enableAutoSwitch' },
+    );
+    const picked = await vscode.window.showQuickPick(items, { title: 'Claude Accounts', placeHolder: 'Pick the account to use' });
+    if (!picked) return;
+    if (picked.action) await vscode.commands.executeCommand(picked.action);
+    else if (picked.account) await this.useAccount(picked.account);
+  }
+
+  /**
+   * A confirmation drawn by VS Code's quick pick (themed, at the top of the window) in place of the system's modal dialog.
+   * The title asks the question, the placeholder says why. Cancel and Escape return undefined.
+   */
+  private async confirm(title: string, why: string, choices: Choice[]): Promise<Choice | undefined> {
+    const cancel: Choice = { label: '$(close) Cancel' };
+    const picked = await vscode.window.showQuickPick([...choices, cancel], { title, placeHolder: why });
+    return picked === cancel ? undefined : picked;
+  }
+
+  /** "ready · 5-hour 12% · Weekly 3%": what an account offered as an alternative has left. */
+  private readyNote(a: Account, now: number): string {
+    const usage = usageSummary(this.usageEntries()[a.id], now);
+    return usage ? `ready · ${usage}` : 'ready';
+  }
+
+  /** A switch the user asked for. When the account is disabled, out of usage or rejected, asks first and offers a ready account instead. */
+  private async useAccount(a: Account): Promise<void> {
+    const now = Date.now();
+    if (a.id === this.currentId) {
+      void vscode.window.showInformationMessage(`"${a.label}" is already in use.`);
+      return;
+    }
+    const limited = isLimited(a, now);
+    const rejected = a.authFailedAt !== undefined;
+    if (a.enabled && !limited && !rejected) {
+      await this.queued(() => this.switchTo(a, ''));
+      return;
+    }
+
+    const why: string[] = [];
+    const risk: string[] = [];
+    if (!a.enabled) {
+      why.push('Disabled');
+      risk.push('enables it');
+    }
+    if (limited) {
+      const until = a.limitedUntil!;
+      why.push(`Out of usage until ${formatTime(until, now)} · ${formatDuration(until - now)} left · ${limitLabel(a.limitType)}`);
+      risk.push(`requests fail until ${formatTime(until, now)}`);
+    }
+    if (rejected) {
+      why.push('Claude Code rejected its token');
+      risk.push('Claude Code may reject it again');
+    }
+    const use: Choice = {
+      label: limited || rejected ? `$(warning) Use "${a.label}" anyway` : `$(check) Enable and use "${a.label}"`,
+      description: risk.join('; '),
+      run: async () => {
+        if (!a.enabled || rejected) {
+          await this.store.update(a.id, (x) => {
+            x.enabled = true;
+            delete x.authFailedAt;
+            delete x.authError;
+          });
+        }
+        await this.queued(() => this.switchTo(a, ''));
+      },
+    };
+    const choices: Choice[] = [];
+    const other = limited || rejected ? this.store.list().find((x) => x.id !== a.id && x.id !== this.currentId && isAvailable(x, now)) : undefined;
+    if (other) {
+      choices.push({
+        label: `$(arrow-swap) Use "${other.label}" instead`,
+        description: this.readyNote(other, now),
+        run: () => this.queued(() => this.switchTo(other, '')),
+      });
+    }
+    choices.push(use);
+    if (rejected) choices.push({ label: `$(key) Update the token of "${a.label}"…`, run: () => this.cmdUpdateToken({ id: a.id }) });
+
+    const picked = await this.confirm(`Use "${a.label}"?`, why.join(' · '), choices);
+    await picked?.run?.();
+  }
+
+  private async cmdMarkLimited(): Promise<void> {
+    const current = this.store.get(this.currentId ?? '');
+    if (!current) {
+      void vscode.window.showWarningMessage('No account from the list is in use.');
+      return;
+    }
+    const until = Date.now() + this.cfg().get<number>('fallbackCooldownMinutes', 60) * 60_000;
+    await this.store.update(current.id, (a) => {
+      a.limitedUntil = until;
+      delete a.limitType;
+    });
+    await this.queued(() => this.switchAway(`Marked "${current.label}" out of usage until ${formatTime(until, Date.now())}. `));
+  }
+
+  private async cmdDisable(arg: unknown): Promise<void> {
+    const a = await this.resolve(arg, 'Pick the account to disable', (x) => x.enabled);
+    if (!a) return;
+    await this.store.update(a.id, (x) => (x.enabled = false));
+    if (a.id === this.currentId) {
+      const pick = await vscode.window.showInformationMessage(`"${a.label}" is disabled but still in use.`, 'Switch Account');
+      if (pick) await this.queued(() => this.switchAway(''));
+    }
+  }
+
+  private async cmdRename(arg: unknown): Promise<void> {
+    const a = await this.resolve(arg, 'Pick the account to rename');
+    if (!a) return;
+    const label = await this.askLabel(`Rename "${a.label}"`, a.label);
+    if (label) await this.store.update(a.id, (x) => (x.label = label));
+  }
+
+  private async cmdUpdateToken(arg: unknown): Promise<void> {
+    const a = await this.resolve(arg, 'Pick the account to update');
+    if (!a) return;
+    const title = `New Token for "${a.label}"`;
+    const source = await this.chooseTokenSource(title, ['openBrowser', 'copyLink', 'paste']);
+    if (!source) return;
+    const token = await this.tokenFrom(source, title);
+    if (!token) return;
+    const other = await this.store.findByToken(token);
+    if (other && other.id !== a.id) {
+      void vscode.window.showWarningMessage(`This token belongs to "${other.label}".`);
+      return;
+    }
+    const wasCurrent = a.id === this.currentId;
+    await this.store.setToken(a.id, token);
+    if (wasCurrent) await this.writeToken(token);
+    await this.refreshCurrent();
+    void vscode.window.showInformationMessage(`Updated the token of "${a.label}".`);
+  }
+
+  private async cmdRemove(arg: unknown): Promise<void> {
+    const a = await this.resolve(arg, 'Pick the account to remove');
+    if (!a) return;
+    const why =
+      a.id === this.currentId
+        ? 'It is the account in use: its token stays in claudeCode.environmentVariables until you switch'
+        : 'Its saved token is deleted too. Add it again to undo';
+    const ok = await this.confirm(`Remove "${a.label}"?`, why, [{ label: `$(trash) Remove "${a.label}"`, description: 'and its saved token' }]);
+    if (!ok) return;
+    await this.store.remove(a.id);
+    await this.refreshCurrent();
+  }
+
+  private async cmdRunSetupToken(): Promise<void> {
+    // In the editor area, not the panel: when its screen is taller than the terminal, claude draws only the
+    // bottom rows, and in a short panel the token line is never printed at all.
+    const term = vscode.window.createTerminal({
+      name: 'claude setup-token',
+      location: vscode.TerminalLocation.Editor,
+      env: { CLAUDE_CODE_OAUTH_TOKEN: null }, // only adds a warning to the screen
+    });
+    term.show();
+    term.sendText('claude setup-token');
+    const pick = await vscode.window.showInformationMessage(
+      'A sign-in page opens in your browser. Sign in to the account you want to add (use a private window if the browser is signed in to another one). Then copy the token from the terminal and click "Paste Token". If the token does not show, make the terminal taller and run it again.',
+      'Paste Token',
+    );
+    if (pick) await vscode.commands.executeCommand('claudeAccounts.addWithToken');
+  }
+}

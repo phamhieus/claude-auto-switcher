@@ -1,0 +1,30 @@
+# Publishes to the VS Code Marketplace with Trusted Publishing (OIDC): no token is stored.
+# Needs a Trusted Publishing policy on the publisher (marketplace.visualstudio.com/manage)
+# that names this repository and this workflow file (publish.yml).
+# Release: bump "version" in package.json, commit, then push a tag such as v0.4.2.
+name: Publish
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check that the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - run: npm test
+      - run: npx vsce publish --oidc

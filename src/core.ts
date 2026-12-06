@@ -1,0 +1,388 @@
+// Pure logic with no dependency on the vscode module, so it can be unit-tested with plain Node.
+
+export const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
+
+export interface Account {
+  id: string;
+  label: string;
+  enabled: boolean;
+  /** Last characters of the token, for display only. The token itself lives in SecretStorage. */
+  tokenHint: string;
+  addedAt: number;
+  /** Epoch ms until which the account is out of usage. */
+  limitedUntil?: number;
+  /** rateLimitType reported by Claude Code, e.g. five_hour, seven_day. */
+  limitType?: string;
+  /** Set when Claude Code reported the token as rejected. */
+  authFailedAt?: number;
+  authError?: string;
+}
+
+export interface EnvVar {
+  name: string;
+  value: string;
+}
+
+export type TranscriptEvent =
+  | {
+      kind: 'rate_limit';
+      uuid?: string;
+      /** Working directory of the Claude session that wrote the line. */
+      cwd?: string;
+      timestamp: number;
+      /** Epoch ms. Missing when Claude Code did not report a reset time. */
+      resetsAt?: number;
+      limitType?: string;
+      text: string;
+    }
+  | { kind: 'auth'; uuid?: string; cwd?: string; timestamp: number; text: string };
+
+// ---------- tokens and the claudeCode.environmentVariables setting ----------
+
+/** Removes whitespace (terminals wrap long tokens across lines) and surrounding quotes. */
+export function normalizeToken(raw: string): string {
+  return raw.replace(/\s+/g, '').replace(/^['"]+|['"]+$/g, '');
+}
+
+export function isPlausibleToken(token: string): boolean {
+  return /^sk-ant-[A-Za-z0-9_-]{20,}$/.test(token);
+}
+
+export function tokenHint(token: string): string {
+  return '…' + token.slice(-4);
+}
+
+function isEnvVar(v: unknown): v is EnvVar {
+  return !!v && typeof v === 'object' && typeof (v as EnvVar).name === 'string';
+}
+
+/** The token the Claude extension will pass to new sessions (the last entry wins). */
+export function readTokenFromEnvVars(vars: unknown): string | undefined {
+  if (!Array.isArray(vars)) return undefined;
+  for (let i = vars.length - 1; i >= 0; i--) {
+    const v = vars[i];
+    if (isEnvVar(v) && v.name === TOKEN_VAR && typeof v.value === 'string' && v.value) return v.value;
+  }
+  return undefined;
+}
+
+export function readEnvVar(vars: unknown, name: string): string | undefined {
+  if (!Array.isArray(vars)) return undefined;
+  for (let i = vars.length - 1; i >= 0; i--) {
+    const v = vars[i];
+    if (isEnvVar(v) && v.name === name && typeof v.value === 'string') return v.value;
+  }
+  return undefined;
+}
+
+/** Returns a copy of the setting with the token entry replaced (or added). Other variables are kept as they are. */
+export function withToken(vars: unknown, token: string): EnvVar[] {
+  const list = Array.isArray(vars) ? vars.filter(isEnvVar) : [];
+  const out: EnvVar[] = [];
+  let placed = false;
+  for (const v of list) {
+    if (v.name === TOKEN_VAR) {
+      if (!placed) {
+        out.push({ ...v, value: token });
+        placed = true;
+      }
+      continue; // drop duplicate token entries
+    }
+    out.push(v);
+  }
+  if (!placed) out.push({ name: TOKEN_VAR, value: token });
+  return out;
+}
+
+// ---------- claude setup-token ----------
+
+/**
+ * The token `claude setup-token` shows when it succeeds, read from the lines of its screen. It sits between
+ * "Your OAuth token (valid for …):" and "Store this token securely…", wrapped over several lines if the screen is narrow.
+ */
+export function findSetupToken(lines: string[]): string | undefined {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('Your OAuth token')) continue;
+    let text = '';
+    for (let j = i + 1; j < lines.length; j++) {
+      if (lines[j].includes('Store this token')) {
+        const token = text.replace(/\s+/g, '');
+        return isPlausibleToken(token) ? token : undefined;
+      }
+      text += lines[j];
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/** The sign-in address that `claude setup-token` handed to the BROWSER program (Windows passes it in quotes). */
+export function parseSignInUrl(raw: string): string | undefined {
+  const s = raw.trim().replace(/^"(.*)"$/, '$1');
+  let url: URL;
+  try {
+    url = new URL(s);
+  } catch {
+    return undefined;
+  }
+  // No state means the address was cut short.
+  return url.protocol === 'https:' && url.searchParams.get('state') ? s : undefined;
+}
+
+export function redactTokens(text: string): string {
+  return text.replace(/sk-ant-[A-Za-z0-9_-]+/g, 'sk-ant-…');
+}
+
+/** The last line of a screen that reads like an error, to tell the user why sign-in failed. */
+export function lastErrorLine(screen: string): string | undefined {
+  const lines = screen
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/error|fail|denied|not permit|refused|invalid|not recognized|unable|cannot|not found/i.test(lines[i])) return lines[i];
+  }
+  return undefined;
+}
+
+// ---------- account state ----------
+
+export function isLimited(a: Account, now: number): boolean {
+  return a.limitedUntil !== undefined && a.limitedUntil > now;
+}
+
+export function isAvailable(a: Account, now: number): boolean {
+  return a.enabled && !isLimited(a, now) && a.authFailedAt === undefined;
+}
+
+export type Health = 'ready' | 'limited' | 'rejected' | 'disabled';
+
+/** The one state an account is shown in, most serious first. */
+export function health(a: Account, now: number): Health {
+  if (a.authFailedAt !== undefined) return 'rejected';
+  if (!a.enabled) return 'disabled';
+  if (isLimited(a, now)) return 'limited';
+  return 'ready';
+}
+
+/**
+ * The first available account after the current one in list order (step -1: before it), wrapping around.
+ * Without a current account it starts at the first account (step -1: the last).
+ */
+export function pickNext(accounts: Account[], currentId: string | undefined, now: number, step: 1 | -1 = 1): Account | undefined {
+  const n = accounts.length;
+  let start = accounts.findIndex((a) => a.id === currentId);
+  if (start < 0) start = step > 0 ? -1 : n;
+  for (let k = 1; k <= n; k++) {
+    const a = accounts[(((start + step * k) % n) + n) % n];
+    if (a.id !== currentId && isAvailable(a, now)) return a;
+  }
+  return undefined;
+}
+
+/** The enabled, rate-limited account whose limit resets first. */
+export function earliestReset(accounts: Account[], now: number): Account | undefined {
+  let best: Account | undefined;
+  for (const a of accounts) {
+    if (!a.enabled || a.authFailedAt !== undefined || !isLimited(a, now)) continue;
+    if (!best || a.limitedUntil! < best.limitedUntil!) best = a;
+  }
+  return best;
+}
+
+// ---------- transcript parsing ----------
+
+function extractText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((c) => (c && typeof c === 'object' && typeof (c as { text?: unknown }).text === 'string' ? (c as { text: string }).text : ''))
+      .join(' ')
+      .trim();
+  }
+  return '';
+}
+
+function toMs(epoch: unknown): number | undefined {
+  const n = Number(epoch);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return n > 1e12 ? n : n * 1000; // Claude Code reports seconds
+}
+
+/**
+ * Reads one line of a Claude Code transcript (~/.claude/projects/**\/*.jsonl) and returns an event
+ * when the line is an API error saying the usage limit was reached or the token was rejected.
+ */
+export function parseTranscriptLine(line: string): TranscriptEvent | undefined {
+  if (!line.includes('"rate_limit"') && !line.includes('"authentication_failed"')) return undefined;
+  let o: any;
+  try {
+    o = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!o || typeof o !== 'object' || o.isApiErrorMessage !== true) return undefined;
+  const timestamp = Date.parse(o.timestamp);
+  if (Number.isNaN(timestamp)) return undefined;
+  const text = extractText(o.message?.content);
+  const uuid = typeof o.uuid === 'string' ? o.uuid : undefined;
+  const cwd = typeof o.cwd === 'string' ? o.cwd : undefined;
+
+  if (o.error === 'rate_limit') {
+    const q = o.quotaLimits ?? o.apiErrorParams?.rate_limit_info;
+    const usageLimit = q?.status === 'rejected' || o.apiError === 'usage_limit_reached' || /hit your .*limit/i.test(text);
+    if (!usageLimit) return undefined; // a short-lived 429, not an exhausted quota
+    return {
+      kind: 'rate_limit',
+      uuid,
+      cwd,
+      timestamp,
+      resetsAt: toMs(q?.resetsAt),
+      limitType: typeof q?.rateLimitType === 'string' ? q.rateLimitType : undefined,
+      text,
+    };
+  }
+  if (o.error === 'authentication_failed') {
+    // "Not logged in" means the session got no token at all, which says nothing about the stored token.
+    if (/not logged in/i.test(text)) return undefined;
+    return { kind: 'auth', uuid, cwd, timestamp, text };
+  }
+  return undefined;
+}
+
+// ---------- formatting ----------
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "12:10" today, "Nov 23, 07:00" on another day. */
+export function formatTime(ms: number, now: number): string {
+  const d = new Date(ms);
+  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return new Date(now).toDateString() === d.toDateString() ? t : `${MONTHS[d.getMonth()]} ${d.getDate()}, ${t}`;
+}
+
+export function limitLabel(type: string | undefined, text?: string): string {
+  switch (type) {
+    case 'five_hour':
+      return '5-hour limit';
+    case 'seven_day':
+      return 'weekly limit';
+    case 'seven_day_opus':
+      return 'weekly Opus limit';
+    case 'seven_day_sonnet':
+      return 'weekly Sonnet limit';
+  }
+  if (text && /session limit/i.test(text)) return 'session limit';
+  if (text && /weekly/i.test(text)) return 'weekly limit';
+  if (text && /5-hour/i.test(text)) return '5-hour limit';
+  return 'usage limit';
+}
+
+// ---------- usage, as Claude Code reports it (claude -p --output-format stream-json --verbose) ----------
+
+export interface UsageWindow {
+  /** five_hour or seven_day */
+  key: string;
+  /** How much of the window is used, 0–100. */
+  percent: number;
+  /** Epoch ms when the window resets, when known. */
+  resetsAt?: number;
+}
+
+export type ProbeOutcome = { ok: true; windows: UsageWindow[] } | { ok: false; error: string };
+
+/**
+ * Reads what `claude -p --output-format stream-json --verbose` printed for one short request. Claude Code reports
+ * the plan windows it read from the answer's anthropic-ratelimit-unified-* headers in a rate_limit_event line:
+ * rate_limit_info.unifiedWindows.{five_hour, seven_day} = { utilization: 0–1, resetsAt: epoch seconds }. Without
+ * unifiedWindows, rate_limit_info itself describes the one window closest to its limit (rateLimitType). A request
+ * refused for a usage limit still has the event. Returns undefined when Claude Code printed neither the event nor
+ * a result, so the caller can explain from stderr.
+ */
+export function parseProbeOutput(stdout: string): ProbeOutcome | undefined {
+  let info: any;
+  let result: any;
+  let apiError: string | undefined;
+  for (const line of stdout.split('\n')) {
+    if (!line.trimStart().startsWith('{')) continue;
+    let o: any;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (o?.type === 'rate_limit_event' && o.rate_limit_info && typeof o.rate_limit_info === 'object') info = o.rate_limit_info;
+    else if (o?.type === 'assistant' && typeof o.error === 'string') apiError = o.error;
+    else if (o?.type === 'result') result = o;
+  }
+  if (!info && !result) return undefined;
+  const windows = info ? probeWindows(info) : [];
+  if (windows.length) return { ok: true, windows };
+  const text = typeof result?.result === 'string' ? result.result.trim() : '';
+  if ((apiError === 'authentication_failed' || result?.api_error_status === 401) && !/not logged in/i.test(text)) {
+    return { ok: false, error: 'Anthropic rejected this token' };
+  }
+  if (result?.is_error && text) return { ok: false, error: `Claude Code: ${redactTokens(text).slice(0, 150)}` };
+  return { ok: false, error: 'Claude Code reported no usage for this account' };
+}
+
+function probeWindows(info: any): UsageWindow[] {
+  const unified = info.unifiedWindows && typeof info.unifiedWindows === 'object' ? info.unifiedWindows : {};
+  const out: UsageWindow[] = [];
+  for (const key of ['five_hour', 'seven_day']) {
+    let w = unified[key];
+    if (!w && info.rateLimitType === key) {
+      w = { utilization: info.utilization ?? (info.status === 'rejected' ? 1 : undefined), resetsAt: info.resetsAt };
+    }
+    if (!w || typeof w.utilization !== 'number' || !Number.isFinite(w.utilization)) continue;
+    out.push({ key, percent: Math.max(0, Math.min(100, w.utilization * 100)), resetsAt: toMs(w.resetsAt) });
+  }
+  return out;
+}
+
+export function usageLabel(key: string): string {
+  switch (key) {
+    case 'five_hour':
+      return '5-hour';
+    case 'seven_day':
+      return 'Weekly';
+    case 'seven_day_opus':
+      return 'Opus weekly';
+    case 'seven_day_sonnet':
+      return 'Sonnet weekly';
+  }
+  return key;
+}
+
+/** "45m", "2h 10m", "3d 4h": a time left, to the minute and at least 1m. Matches the countdowns in the view. */
+export function formatDuration(ms: number): string {
+  const m = Math.max(1, Math.round(ms / 60000));
+  if (m < 60) return `${m}m`;
+  const hours = Math.floor(m / 60);
+  if (hours < 24) return m % 60 ? `${hours}h ${m % 60}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
+}
+
+/**
+ * The window closest to its limit, for the status bar: text "38% 2h 10m" (percent used, then time to its reset),
+ * plus the window's key and the time left on their own for the tooltip. On a tie the 5-hour window wins, since it
+ * resets first. Undefined without a reading.
+ */
+export function briefUsage(
+  windows: UsageWindow[],
+  now: number,
+): { text: string; percent: number; key: string; left?: string } | undefined {
+  if (!windows.length) return undefined;
+  const w = windows.reduce((a, b) => (b.percent > a.percent ? b : a));
+  const left = w.resetsAt !== undefined && w.resetsAt > now ? formatDuration(w.resetsAt - now) : undefined;
+  return { text: `${Math.round(w.percent)}%${left ? ` ${left}` : ''}`, percent: w.percent, key: w.key, left };
+}
+
+/** Length of the usage window a limit type belongs to, so the view can show how far along the wait is. */
+export function limitWindowMs(type: string | undefined): number | undefined {
+  if (type === 'five_hour') return 5 * 3600_000;
+  if (type?.startsWith('seven_day')) return 7 * 24 * 3600_000;
+  return undefined;
+}

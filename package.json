@@ -1,0 +1,280 @@
+{
+  "name": "claude-auto-switcher",
+  "displayName": "Claude Auto Switcher",
+  "description": "Keep several Claude Code accounts, sign in with your browser, pick the one in use, and switch automatically when one runs out of usage.",
+  "version": "0.4.2",
+  "publisher": "local",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "account",
+    "switcher",
+    "rate limit"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "claudeAccounts",
+          "title": "Claude Accounts",
+          "icon": "media/accounts.svg"
+        }
+      ]
+    },
+    "views": {
+      "claudeAccounts": [
+        {
+          "type": "webview",
+          "id": "claudeAccounts.list",
+          "name": "Accounts",
+          "contextualTitle": "Claude Accounts"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "claudeAccounts.add",
+        "title": "Add Account…",
+        "category": "Claude Accounts",
+        "icon": "$(add)"
+      },
+      {
+        "command": "claudeAccounts.signIn",
+        "title": "Add Account: Sign In with Browser",
+        "category": "Claude Accounts",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "claudeAccounts.addWithToken",
+        "title": "Add Account: Paste a Token",
+        "category": "Claude Accounts",
+        "icon": "$(key)"
+      },
+      {
+        "command": "claudeAccounts.importCurrent",
+        "title": "Add Account: Import the Token in Use",
+        "category": "Claude Accounts",
+        "icon": "$(sign-in)"
+      },
+      {
+        "command": "claudeAccounts.enableAutoSwitch",
+        "title": "Turn On Auto-Switch",
+        "category": "Claude Accounts",
+        "icon": "$(sync-ignored)"
+      },
+      {
+        "command": "claudeAccounts.disableAutoSwitch",
+        "title": "Turn Off Auto-Switch",
+        "category": "Claude Accounts",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "claudeAccounts.pick",
+        "title": "Pick Account in Use…",
+        "category": "Claude Accounts",
+        "icon": "$(account)"
+      },
+      {
+        "command": "claudeAccounts.setCurrent",
+        "title": "Use Account…",
+        "category": "Claude Accounts",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "claudeAccounts.switchNext",
+        "title": "Switch to Next Account",
+        "category": "Claude Accounts",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "claudeAccounts.switchPrevious",
+        "title": "Switch to Previous Account",
+        "category": "Claude Accounts",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "claudeAccounts.markLimitedAndSwitch",
+        "title": "Mark Out of Usage & Switch",
+        "category": "Claude Accounts",
+        "icon": "$(debug-step-over)"
+      },
+      {
+        "command": "claudeAccounts.enable",
+        "title": "Enable Account…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.disable",
+        "title": "Disable Account…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.rename",
+        "title": "Rename Account…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.updateToken",
+        "title": "Update Account Token…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.clearStatus",
+        "title": "Clear Usage Limit or Token Error…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.moveUp",
+        "title": "Move Account Up…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.moveDown",
+        "title": "Move Account Down…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.remove",
+        "title": "Remove Account…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.runSetupToken",
+        "title": "Run setup-token in Terminal",
+        "category": "Claude Accounts",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "claudeAccounts.refreshUsage",
+        "title": "Refresh Usage",
+        "category": "Claude Accounts",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "claudeAccounts.showLog",
+        "title": "Show Log",
+        "category": "Claude Accounts",
+        "icon": "$(output)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "claudeAccounts.enableAutoSwitch",
+          "when": "!claudeAccounts.autoSwitchOn"
+        },
+        {
+          "command": "claudeAccounts.disableAutoSwitch",
+          "when": "claudeAccounts.autoSwitchOn"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "claudeAccounts.markLimitedAndSwitch",
+          "when": "view == claudeAccounts.list",
+          "group": "2_switch@2"
+        },
+        {
+          "command": "claudeAccounts.disableAutoSwitch",
+          "when": "view == claudeAccounts.list && claudeAccounts.autoSwitchOn",
+          "group": "2_switch@3"
+        },
+        {
+          "command": "claudeAccounts.enableAutoSwitch",
+          "when": "view == claudeAccounts.list && !claudeAccounts.autoSwitchOn",
+          "group": "2_switch@3"
+        },
+        {
+          "command": "claudeAccounts.runSetupToken",
+          "when": "view == claudeAccounts.list",
+          "group": "3_more@1"
+        },
+        {
+          "command": "claudeAccounts.showLog",
+          "when": "view == claudeAccounts.list",
+          "group": "3_more@2"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "claudeAccounts.switchPrevious",
+        "key": "ctrl+alt+["
+      },
+      {
+        "command": "claudeAccounts.switchNext",
+        "key": "ctrl+alt+]"
+      }
+    ],
+    "configuration": {
+      "title": "Claude Accounts",
+      "properties": {
+        "claudeAccounts.autoSwitch": {
+          "type": "boolean",
+          "default": true,
+          "description": "When the account in use hits a usage limit, switch to the next enabled account that has usage left. Toggle it from the Auto-switch switch in the Accounts view or from the status bar menu."
+        },
+        "claudeAccounts.switchOnAuthError": {
+          "type": "boolean",
+          "default": true,
+          "description": "Switch accounts when Claude Code rejects the token in use (expired or revoked)."
+        },
+        "claudeAccounts.switchBackWhenReset": {
+          "type": "boolean",
+          "default": true,
+          "description": "When the account in use is still blocked and another account gets its usage back, switch to that account. Needs auto-switch on."
+        },
+        "claudeAccounts.afterSwitch": {
+          "type": "string",
+          "enum": [
+            "notify",
+            "reloadWindow",
+            "none"
+          ],
+          "enumDescriptions": [
+            "Show a notification with New Chat and Reload Window buttons.",
+            "Reload the window so every Claude session restarts with the new token.",
+            "Do nothing."
+          ],
+          "default": "notify",
+          "description": "What to do after switching accounts. Open Claude sessions keep the old token until they restart."
+        },
+        "claudeAccounts.fallbackCooldownMinutes": {
+          "type": "number",
+          "default": 60,
+          "minimum": 1,
+          "description": "Minutes to treat an account as out of usage when the reset time is unknown, for example when you mark it yourself."
+        },
+        "claudeAccounts.projectsDir": {
+          "type": "string",
+          "default": "",
+          "description": "Folder of Claude Code transcripts. Leave empty to use <CLAUDE_CONFIG_DIR or ~/.claude>/projects."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "tsc -p . && node --test \"out/test/*.test.js\"",
+    "package": "tsc -p . && vsce package --allow-missing-repository --out claude-auto-switcher.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.94.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^5.6.0"
+  }
+}
