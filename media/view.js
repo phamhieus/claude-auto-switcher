@@ -209,7 +209,8 @@
   /** @param {Usage | undefined} u */
   function usageProblem(u) {
     if (!u) return 'Checking usage…';
-    if (u.retryAt) return `Usage check paused until ${clock(u.retryAt)}`;
+    // After a failed check the next one waits, longer after each failure in a row.
+    if (u.retryAt) return `${u.error ? `${u.error}. ` : ''}Next check at ${clock(u.retryAt)}`;
     return u.error || '';
   }
 

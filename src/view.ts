@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { Account, formatTime, health, Health, isLimited, Limit, limitLabel, limitWindowMs, usageLabel, UsageWindow } from './core';
+import type { UsageVia } from './throttle';
 
 export interface SignInState {
   title: string;
@@ -18,8 +19,12 @@ export interface UsageEntry {
   checkedAt?: number;
   /** Why the last check failed; windows then still holds the last good reading. */
   error?: string;
-  /** Do not ask again before this (from a 429). */
+  /** Do not ask again before this: the last check failed (see afterCheck in throttle.ts). */
   retryAt?: number;
+  /** How the last check read the usage. */
+  checkedWith?: UsageVia;
+  /** Failed checks in a row. */
+  failures?: number;
 }
 
 /** What new sessions use: an account from the list, Claude Code's own login (no token set), or a token not in the list. */

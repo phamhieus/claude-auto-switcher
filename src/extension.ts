@@ -36,6 +36,8 @@ import {
 } from './core';
 import { SwitchBroadcast } from './broadcast';
 import { BusySessions } from './busy';
+import { canReopenClaudeTabs, reopenClaudeTabs } from './claudeTabs';
+import { afterCheck, nextCheckAt, UsageVia } from './throttle';
 import { LoginRun, SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
 import { fetchLoginUsage, fetchUsage, loginStatus, logout, UsageResult } from './usage';
@@ -64,6 +66,8 @@ const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 const RECENT_EVENT_MS = 10 * 60 * 1000;
 /** While a restart after a switch waits for Claude sessions to finish their turn, they are checked this often. */
 const RESTART_POLL_MS = 5_000;
+/** claudeAccounts.afterSwitch values that restart Claude sessions after a switch (see restartWhenIdle). */
+const RESTART_MODES = new Set(['restartClaude', 'restartExtensions', 'reloadWindow']);
 const NONE_LEFT_WARN_INTERVAL_MS = 10 * 60 * 1000;
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 const USAGE_KEY = 'claudeAccounts.usage';
@@ -575,14 +579,14 @@ class Controller implements vscode.Disposable {
 
   /**
    * What follows a switch, by claudeAccounts.afterSwitch. offerLogin: the switch went to an account token, so offer the login back.
-   * restartExtensions (the default) and reloadWindow restart this window's Claude sessions once they finish their turn,
-   * saying nothing (see restartWhenIdle): the switch is in the log, and the status bar shows the new account.
+   * restartClaude (the default), restartExtensions and reloadWindow restart this window's Claude sessions once they finish
+   * their turn, saying nothing (see restartWhenIdle): the switch is in the log, and the status bar shows the new account.
    * Every switch is announced to the other windows, which follow their own afterSwitch (see onOtherWindowSwitched).
    */
   private afterSwitch(msg: string, offerLogin = false): void {
     const mode = this.afterSwitchMode();
     const told = this.broadcast.announce();
-    if (mode === 'restartExtensions' || mode === 'reloadWindow') {
+    if (RESTART_MODES.has(mode)) {
       // After the signal is written: the restart would cut the write short.
       void told.then(() => this.restartWhenIdle());
       return;
@@ -603,39 +607,36 @@ class Controller implements vscode.Disposable {
   }
 
   private afterSwitchMode(): string {
-    return this.cfg().get<string>('afterSwitch', 'restartExtensions');
+    return this.cfg().get<string>('afterSwitch', 'restartClaude');
   }
 
   /**
-   * Another window switched accounts. Its chats restart there; the ones here still hold the old token, so with
-   * afterSwitch on restartExtensions or reloadWindow they restart here too, saying nothing. The other modes do nothing
-   * here: the window that switched already showed its notification, and the status bar here follows the setting.
+   * Another window switched accounts. Its chats restart there; the ones here still hold the old token, so with a
+   * restarting afterSwitch they restart here too, saying nothing. The other modes do nothing here: the window that
+   * switched already showed its notification, and the status bar here follows the setting. Claude Code reads
+   * claudeCode.environmentVariables from the user settings only, so a workspace value changes nothing.
    */
   private onOtherWindowSwitched(): void {
-    const mode = this.afterSwitchMode();
-    if (mode !== 'restartExtensions' && mode !== 'reloadWindow') return;
-    // A workspace value of claudeCode.environmentVariables replaces the user setting the switch wrote: nothing changed here.
-    if (vscode.workspace.getConfiguration(CLAUDE_SECTION).inspect<unknown>(ENV_KEY)?.workspaceValue !== undefined) {
-      this.log.info('Another window switched accounts. No restart here: this workspace sets claudeCode.environmentVariables itself.');
-      return;
-    }
+    if (!RESTART_MODES.has(this.afterSwitchMode())) return;
     this.log.info('Another window switched accounts.');
     this.restartWhenIdle();
   }
 
   /**
-   * Restarts this window's Claude sessions, so they run on the token now in the setting: restartExtensions restarts the
-   * extension host (Claude Code reopens its sessions; the window, editors and terminals stay), reloadWindow reloads the
-   * whole window. It waits until no Claude session of this window is in the middle of a turn, so no answer is cut, and
-   * says nothing. No restart loop: the error that caused a switch is older than lastSwitchAt, so it is ignored afterwards.
+   * Restarts this window's Claude sessions, so they run on the token now in the setting. restartClaude closes and
+   * reopens Claude Code's session tabs (reopenClaudeTabs), touching nothing else; where it cannot (sessions in the side
+   * bar, or a Claude Code without Reopen Closed Session) it restarts the extension host, as restartExtensions does
+   * (Claude Code reopens its sessions; the window, editors and terminals stay). reloadWindow reloads the whole window.
+   * It waits until no Claude session of this window is in the middle of a turn, so no answer is cut, and says nothing.
+   * No restart loop: the error that caused a switch is older than lastSwitchAt, so it is ignored afterwards.
    */
   private restartWhenIdle(): void {
     if (this.restartTimer !== undefined) return; // already waiting: it restarts on the latest token
     const busy = new BusySessions(this.projectsDir());
     let waiting = 0;
     const attempt = async (): Promise<void> => {
-      const mode = this.afterSwitchMode();
-      if (mode !== 'restartExtensions' && mode !== 'reloadWindow') {
+      let mode = this.afterSwitchMode();
+      if (!RESTART_MODES.has(mode)) {
         this.restartTimer = undefined;
         this.log.info(`No restart: claudeAccounts.afterSwitch is now "${mode}".`);
         return;
@@ -648,6 +649,19 @@ class Controller implements vscode.Disposable {
         }
         this.restartTimer = setTimeout(() => void attempt(), RESTART_POLL_MS);
         return;
+      }
+      if (mode === 'restartClaude') {
+        if (await canReopenClaudeTabs()) {
+          const n = await reopenClaudeTabs((m) => this.log.info(m)).catch((e) => {
+            this.log.error(`Restarting Claude tabs failed: ${String(e)}`);
+            return 0;
+          });
+          this.log.info(`Restarted ${n === 1 ? 'a Claude session' : `${n} Claude sessions`} on the new account, by reopening ${n === 1 ? 'its tab' : 'their tabs'}.`);
+          this.restartTimer = undefined;
+          return;
+        }
+        this.log.info("Claude Code's sessions are in the side bar, or it cannot reopen a closed session: restarting extensions instead.");
+        mode = 'restartExtensions';
       }
       const reload = mode === 'reloadWindow';
       this.log.info(reload ? 'Reloading the window: Claude sessions restart on the new account.' : 'Restarting extensions: Claude sessions restart on the new account.');
@@ -856,23 +870,29 @@ class Controller implements vscode.Disposable {
   }
 
   /**
-   * Reads each account's usage through Claude Code (see fetchUsage), up to USAGE_PARALLEL accounts at once, so the refresh
-   * button updates them all together. Without force only readings older than USAGE_TTL_MS are renewed, and an account with a
-   * retryAt (left by older versions, which read a rate-limited endpoint) waits for it; force checks every account. With onlyId,
-   * only that account is checked (the refresh button on its row). An account already queued or being checked is skipped.
+   * Reads each account's usage through Claude Code (see readUsage), up to USAGE_PARALLEL accounts at once, so the refresh
+   * button updates them all together. Without force only readings older than USAGE_TTL_MS are renewed; force checks every
+   * account. With onlyId, only that account is checked (the refresh button on its row). Neither checks an account sooner
+   * than throttle.ts allows (nextCheckAt): repeated clicks cannot wear out the usage endpoint or the quota. An account
+   * already queued or being checked is skipped.
    */
   private async refreshUsage(force: boolean, onlyId?: string): Promise<void> {
     const now = Date.now();
     const entries = this.usageEntries();
-    const due = this.store.list().filter((a) => {
-      if (this.usageChecking.has(a.id)) return false;
-      if (onlyId !== undefined) return a.id === onlyId;
+    const asked = this.store.list().filter((a) => !this.usageChecking.has(a.id) && (onlyId === undefined || a.id === onlyId));
+    const due = asked.filter((a) => {
       const e = entries[a.id];
-      if (force) return true;
-      if (e?.retryAt && e.retryAt > now) return false;
-      return !e?.checkedAt || now - e.checkedAt > USAGE_TTL_MS;
+      if (now < nextCheckAt(e, this.usageVia(a))) return false;
+      return force || onlyId !== undefined || !e?.checkedAt || now - e.checkedAt > USAGE_TTL_MS;
     });
-    if (!due.length) return;
+    if (!due.length) {
+      // Asked for, but every account waits (after failed checks, or too soon after the last one): say when it can be read.
+      const next = Math.min(...asked.map((a) => nextCheckAt(entries[a.id], this.usageVia(a))));
+      if ((force || onlyId !== undefined) && next > now) {
+        vscode.window.setStatusBarMessage(`$(clock) Claude usage can be checked again at ${formatTime(next, now)}.`, 5000);
+      }
+      return;
+    }
     for (const a of due) this.usageChecking.add(a.id);
     this.render();
     const check = async (a: Account) => {
@@ -882,10 +902,11 @@ class Controller implements vscode.Disposable {
       const at = Date.now();
       const all = this.usageEntries();
       const prev = all[a.id] ?? {};
+      const record = afterCheck(prev, r.via, at, r.ok, r.ok ? undefined : r.retryAt);
       all[a.id] = r.ok
-        ? { windows: r.windows, fetchedAt: at, checkedAt: at }
-        : { windows: prev.windows, fetchedAt: prev.fetchedAt, checkedAt: at, error: r.error, retryAt: r.retryAt };
-      if (!r.ok) this.log.info(`Usage of "${a.label}": ${r.error}${r.retryAt ? `, next try ${formatTime(r.retryAt, at)}` : ''}.`);
+        ? { windows: r.windows, fetchedAt: at, ...record }
+        : { windows: prev.windows, fetchedAt: prev.fetchedAt, error: r.error, ...record };
+      if (!r.ok) this.log.info(`Usage of "${a.label}": ${r.error}. Next try ${formatTime(record.retryAt!, at)}.`);
       const ids = new Set(this.store.list().map((x) => x.id));
       for (const id of Object.keys(all)) if (!ids.has(id)) delete all[id];
       this.usageChecking.delete(a.id);
@@ -913,16 +934,17 @@ class Controller implements vscode.Disposable {
    * One account's usage. Where a login of the account exists, Claude Code's /usage reads it without spending quota: the
    * account's own usage login (see cmdUsageSignIn), or Claude Code's own login for the account linked to it. Otherwise,
    * or when that login is gone, one Haiku request with its token (fetchUsage). Undefined without a token to fall back on.
+   * via: how it was read, which decides how soon it may be read again (throttle.ts).
    */
-  private async readUsage(a: Account): Promise<UsageResult | undefined> {
+  private async readUsage(a: Account): Promise<(UsageResult & { via: UsageVia }) | undefined> {
     const work = this.ctx.globalStorageUri.fsPath;
     if (a.usageLogin) {
       const dir = this.usageLoginDir(a.id);
       const r = await fetchLoginUsage(dir, work);
-      if (r.ok || !r.signedOut) return r;
+      if (r.ok || !r.signedOut) return { ...r, via: 'login' };
       // Only a login Claude Code says is gone is dropped, not one that failed to answer once.
       const status = await loginStatus(dir, work).catch(() => undefined);
-      if (status?.loggedIn !== false) return { ok: false, error: r.error };
+      if (status?.loggedIn !== false) return { ok: false, error: r.error, via: 'login' };
       // Signed out, expired or revoked: its token reads the usage again, and the user may sign in again.
       this.log.warn(`The usage sign-in of "${a.label}" no longer works (${r.error}). Its usage is read with its token again.`);
       await this.store.update(a.id, (x) => delete x.usageLogin);
@@ -934,10 +956,15 @@ class Controller implements vscode.Disposable {
         });
     } else if (this.usesLogin(a)) {
       const r = await fetchLoginUsage(this.claudeConfigDir(), work);
-      if (r.ok || !r.signedOut) return r;
+      if (r.ok || !r.signedOut) return { ...r, via: 'login' };
     }
     const token = await this.store.getToken(a.id);
-    return token ? fetchUsage(token, work) : undefined;
+    return token ? { ...(await fetchUsage(token, work)), via: 'token' } : undefined;
+  }
+
+  /** How readUsage will read this account's usage: with /usage where it has a login, else with its token. */
+  private usageVia(a: Account): UsageVia {
+    return a.usageLogin || this.usesLogin(a) ? 'login' : 'token';
   }
 
   /** The Claude Code config folder (CLAUDE_CONFIG_DIR) that holds an account's usage login. */
