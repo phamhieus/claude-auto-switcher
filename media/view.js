@@ -15,7 +15,7 @@
    * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string }} SignIn
    * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean,
    *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
-   *   loginSignedOut?: boolean }} State
+   *   loginSignedOut?: boolean, version?: string }} State
    */
 
   /** @type {State | null} */
@@ -24,8 +24,14 @@
   let menu = null;
   /** @type {HTMLElement | null} */
   let menuReturn = null;
+  /** The button that opened the Add account popup: clicking it again closes the popup. @type {HTMLElement | null} */
+  let menuToggle = null;
   /** @type {{ id: string, to: number } | null} */
   let drag = null;
+  /** The account being renamed in place, and the text typed so far. @type {{ id: string, value: string } | null} */
+  let editing = null;
+  /** True while render swaps the content: a text box removed by it is not being left by the user. */
+  let rendering = false;
 
   // ------------------------------------------------------------------ icons
 
@@ -516,7 +522,7 @@
       {
         class: `card health-${a.health}${a.current ? ' is-current' : ''}`,
         tabindex: '0',
-        draggable: 'true',
+        draggable: editing && editing.id === a.id ? 'false' : 'true',
         'data-id': a.id,
         'data-key': 'card:' + a.id,
         'aria-label': `${a.label}. ${statusText(a)}.${a.current ? ' In use.' : a.loginActive ? ' In use through Claude Code login.' : ''}${a.login && !a.loginActive ? ' Linked to Claude Code login.' : ''} Priority ${i + 1} of ${n}.`,
@@ -537,7 +543,7 @@
         h(
           'div',
           { class: 'name-row' },
-          h('span', { class: 'name', title: `${a.label}  ·  ${a.tokenHint}`, text: a.label }),
+          editing && editing.id === a.id ? nameInput(a) : nameText(a),
           a.login ? h('span', { class: 'tag', title: "The same account as Claude Code's own login (/login)", text: '/login' }) : null,
         ),
         rowStatus(a),
@@ -610,6 +616,81 @@
     );
   }
 
+  /** @param {Card} a */
+  function nameText(a) {
+    return h('span', { class: 'name', title: `${a.label}  ·  ${a.tokenHint}`, text: a.label });
+  }
+
+  /** The name of the account being renamed, as a text box in its place. Enter saves, Escape cancels, leaving it saves. @param {Card} a */
+  function nameInput(a) {
+    const ed = /** @type {{ id: string, value: string }} */ (editing);
+    const stop = (/** @type {Event} */ e) => e.stopPropagation(); // the card under it switches on a double click and drags
+    return h('input', {
+      class: 'name-input',
+      type: 'text',
+      value: ed.value,
+      maxlength: '100',
+      spellcheck: 'false',
+      'data-key': 'rename:' + a.id,
+      'aria-label': `New name for ${a.label}. Enter saves, Escape cancels.`,
+      onInput: (/** @type {Event} */ e) => {
+        if (editing) editing.value = /** @type {HTMLInputElement} */ (e.currentTarget).value;
+      },
+      onKeydown: (/** @type {KeyboardEvent} */ e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          finishRename(true, true);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          finishRename(false, true);
+        }
+      },
+      onBlur: () => {
+        if (!rendering) finishRename(true, false);
+      },
+      onClick: stop,
+      onDblclick: stop,
+      onContextmenu: stop,
+    });
+  }
+
+  /** Turns the account's name into a text box, with the name selected. @param {string} id */
+  function startRename(id) {
+    const a = state?.accounts.find((x) => x.id === id);
+    if (!a) return;
+    editing = { id, value: a.label };
+    render();
+    const input = /** @type {HTMLInputElement | null} */ (document.querySelector(`[data-key="rename:${CSS.escape(id)}"]`));
+    input?.focus();
+    input?.select();
+  }
+
+  /**
+   * Ends renaming. save keeps a new, non-empty name. refocus (Enter, Escape) redraws and puts focus back on the card;
+   * otherwise focus is moving somewhere else, so only the text box is swapped back, and the click that moved focus still lands.
+   * @param {boolean} save @param {boolean} refocus
+   */
+  function finishRename(save, refocus) {
+    const ed = editing;
+    if (!ed || !state) return;
+    editing = null;
+    const a = state.accounts.find((x) => x.id === ed.id);
+    const label = ed.value.trim();
+    if (save && a && label && label !== a.label) {
+      a.label = label; // shown at once; the extension confirms with the next state
+      vscode.postMessage({ type: 'rename', id: ed.id, label });
+    }
+    if (refocus) {
+      render();
+      /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="card:${CSS.escape(ed.id)}"]`))?.focus();
+      return;
+    }
+    const input = document.querySelector(`[data-key="rename:${CSS.escape(ed.id)}"]`);
+    if (a) input?.replaceWith(nameText(a));
+    document.querySelector(`[data-key="card:${CSS.escape(ed.id)}"]`)?.setAttribute('draggable', 'true');
+  }
+
   /** @param {State} s */
   function accountList(s) {
     const list = h('ol', { class: 'list', 'aria-label': 'Accounts, first choice first' }, s.accounts.map((a, i) => accountCard(a, i, s.accounts.length)));
@@ -666,7 +747,12 @@
   }
 
   function addCard() {
-    return h('button', { class: 'add-card', 'data-key': 'add', onClick: () => send('add') }, h('span', { class: 'add-icon' }, icon('plus')), 'Add account');
+    return h(
+      'button',
+      { class: 'add-card', 'data-key': 'add', 'aria-haspopup': 'menu', onClick: (/** @type {MouseEvent} */ e) => toggleAddMenu(/** @type {HTMLElement} */ (e.currentTarget), true) },
+      h('span', { class: 'add-icon' }, icon('plus')),
+      'Add account',
+    );
   }
 
   function emptyState() {
@@ -679,7 +765,20 @@
         class: 'empty-desc',
         text: 'Add each Claude Code account once. When one runs out of usage, the next one takes over.',
       }),
-      h('div', { class: 'empty-actions' }, h('button', { class: 'btn primary wide', 'data-key': 'empty-signin', onClick: () => send('signIn') }, 'Sign in with browser')),
+      h(
+        'div',
+        { class: 'empty-actions' },
+        h(
+          'button',
+          {
+            class: 'btn primary wide',
+            'data-key': 'empty-signin',
+            'aria-haspopup': 'menu',
+            onClick: (/** @type {MouseEvent} */ e) => toggleAddMenu(/** @type {HTMLElement} */ (e.currentTarget), false),
+          },
+          'Sign in with browser',
+        ),
+      ),
       h(
         'div',
         { class: 'empty-links' },
@@ -690,12 +789,15 @@
     );
   }
 
-  function footer() {
+  /** @param {State} s */
+  function footer(s) {
     return h(
       'footer',
       { class: 'foot' },
       h('button', { class: 'link', 'data-key': 'settings', onClick: () => send('settings') }, 'Settings'),
       h('button', { class: 'link', 'data-key': 'log', onClick: () => send('showLog') }, 'Log'),
+      h('span', { class: 'foot-gap' }),
+      s.version ? h('span', { class: 'foot-version', text: `v${s.version}` }) : null,
     );
   }
 
@@ -732,7 +834,8 @@
                 onClick: () => {
                   const card = document.querySelector(`[data-key="card:${CSS.escape(a.id)}"]`);
                   closeMenu(/** @type {HTMLElement | null} */ (card));
-                  send(it[1], a.id);
+                  if (it[1] === 'rename') startRename(a.id);
+                  else send(it[1], a.id);
                 },
               },
               icon(it[2]),
@@ -753,11 +856,68 @@
     /** @type {HTMLElement | null} */ (menu.querySelector('.menu-item:not([disabled])'))?.focus();
   }
 
+  /** The ways to add an account, under the button that asked. @type {Array<[string, string, keyof typeof ICONS, string]>} */
+  const ADD_WAYS = [
+    ['Sign in with browser', 'addBrowser', 'external', 'Your browser is signed in to this account, or to none.'],
+    ['Copy sign-in link', 'addLink', 'copy', 'Your browser is signed in to another account: open the link in a private window.'],
+    ['Paste a token', 'addPaste', 'key', 'A token you made with claude setup-token.'],
+  ];
+
+  /** @param {HTMLElement} anchor @param {boolean} withPaste */
+  function toggleAddMenu(anchor, withPaste) {
+    if (menu && menuToggle === anchor) closeMenu();
+    else openAddMenu(anchor, withPaste);
+  }
+
+  /**
+   * Opens the ways to add an account right under the button (above it when there is no room below).
+   * @param {HTMLElement} anchor @param {boolean} withPaste @param {number} [focusAt] the item to focus
+   */
+  function openAddMenu(anchor, withPaste, focusAt = 0) {
+    closeMenu();
+    const ways = withPaste ? ADD_WAYS : ADD_WAYS.filter((w) => w[1] !== 'addPaste');
+    menu = h(
+      'div',
+      { class: 'menu add-menu', role: 'menu', 'aria-label': 'Add an account', 'data-paste': withPaste ? 'yes' : 'no' },
+      ways.map(([label, command, ic, sub]) =>
+        h(
+          'button',
+          {
+            class: 'menu-item rich',
+            role: 'menuitem',
+            onClick: () => {
+              closeMenu();
+              send(command);
+            },
+          },
+          icon(ic),
+          h('span', { class: 'menu-text' }, h('span', { class: 'menu-label', text: label }), h('span', { class: 'menu-sub', text: sub })),
+        ),
+      ),
+    );
+    menu.addEventListener('keydown', menuKey);
+    document.body.append(menu);
+    const a = anchor.getBoundingClientRect();
+    const width = Math.min(Math.max(a.width, 220), window.innerWidth - 8);
+    menu.style.setProperty('width', `${width}px`);
+    const r = menu.getBoundingClientRect();
+    const left = Math.max(4, Math.min(a.left, window.innerWidth - width - 4));
+    const top = a.bottom + 4 + r.height <= window.innerHeight - 4 ? a.bottom + 4 : Math.max(4, a.top - 4 - r.height);
+    menu.style.setProperty('left', `${left}px`);
+    menu.style.setProperty('top', `${top}px`);
+    menuReturn = anchor;
+    menuToggle = anchor;
+    anchor.setAttribute('aria-expanded', 'true');
+    const items = /** @type {HTMLElement[]} */ (Array.from(menu.querySelectorAll('.menu-item')));
+    (items[focusAt] || items[0])?.focus();
+  }
+
   /** @param {HTMLElement | null} [focus] where focus goes back to; defaults to what opened the menu */
   function closeMenu(focus) {
     if (!menu) return;
     menu.remove();
     menu = null;
+    menuToggle = null;
     menuReturn?.removeAttribute('aria-expanded');
     const back = focus === undefined ? menuReturn : focus;
     menuReturn = null;
@@ -785,7 +945,9 @@
   }
 
   document.addEventListener('mousedown', (e) => {
-    if (menu && !menu.contains(/** @type {Node} */ (e.target))) closeMenu(null);
+    const target = /** @type {Node} */ (e.target);
+    // A press on the button that opened the popup is left to its click, which closes it.
+    if (menu && !menu.contains(target) && !menuToggle?.contains(target)) closeMenu(null);
   });
   window.addEventListener('blur', () => closeMenu(null));
   window.addEventListener('resize', () => closeMenu(null));
@@ -808,6 +970,9 @@
     } else if (e.key === 'Delete') {
       e.preventDefault();
       send('remove', a.id);
+    } else if (e.key === 'F2') {
+      e.preventDefault();
+      startRename(a.id);
     } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
       e.preventDefault();
       const r = /** @type {HTMLElement} */ (e.currentTarget).getBoundingClientRect();
@@ -818,23 +983,44 @@
   // ------------------------------------------------------------------ render
 
   function render() {
+    // The Add account popup stays open across a redraw (a usage check can finish while it is open); other menus close.
+    const addOpen = menu && menuToggle
+      ? {
+          key: menuToggle.getAttribute('data-key'),
+          paste: menu.getAttribute('data-paste') === 'yes',
+          at: Array.from(menu.querySelectorAll('.menu-item')).indexOf(/** @type {Element} */ (document.activeElement)),
+        }
+      : null;
     closeMenu(null);
-    const focused = /** @type {HTMLElement | null} */ (document.activeElement)?.getAttribute?.('data-key');
+    const active = document.activeElement;
+    const focused = /** @type {HTMLElement | null} */ (active)?.getAttribute?.('data-key');
+    // A text box being typed in keeps its caret across the redraw.
+    const caret = active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null;
     const s = state;
     if (!s) {
       app.replaceChildren();
       return;
     }
+    if (editing && !s.accounts.some((a) => a.id === editing?.id)) editing = null; // removed meanwhile
     const parts = [];
     if (!s.accounts.length) {
-      parts.push(s.signIn ? signInView(s.signIn) : emptyState());
+      parts.push(s.signIn ? signInView(s.signIn) : emptyState(), footer(s));
     } else {
       if (s.signIn) parts.push(signInBanner(s.signIn));
-      parts.push(hero(s), sectionHead(s), accountList(s), addCard(), footer());
+      parts.push(hero(s), sectionHead(s), accountList(s), addCard(), footer(s));
     }
-    app.replaceChildren(...parts);
+    rendering = true;
+    try {
+      app.replaceChildren(...parts);
+    } finally {
+      rendering = false;
+    }
     updateClocks();
-    if (focused) /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(focused)}"]`))?.focus();
+    const again = focused ? /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(focused)}"]`)) : null;
+    again?.focus();
+    if (caret && again instanceof HTMLInputElement) again.setSelectionRange(caret[0], caret[1]);
+    const anchor = addOpen?.key ? /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(addOpen.key)}"]`)) : null;
+    if (addOpen && anchor) openAddMenu(anchor, addOpen.paste, Math.max(0, addOpen.at));
   }
 
   window.addEventListener('message', (e) => {
@@ -843,6 +1029,8 @@
       state = m.state;
       vscode.setState(state);
       render();
+    } else if (m && m.type === 'startRename' && typeof m.id === 'string') {
+      startRename(m.id);
     }
   });
   setInterval(updateClocks, 20_000);

@@ -46,6 +46,9 @@ const LOGIN_ACCOUNT_KEY = 'claudeAccounts.loginAccount';
 const NO_AUTO_LINK_KEY = 'claudeAccounts.noAutoLink';
 /** "accountUuid|account id" pairs the user was already asked to link by name: each is asked once. */
 const NAME_LINK_ASKED_KEY = 'claudeAccounts.nameLinkAsked';
+/** Said wherever an account token is in use: Claude Code refuses Remote Control on it (the token only has user:inference). */
+const NO_REMOTE_CONTROL = 'Remote Control does not work with an account token: use Claude Code login for it.';
+const USE_LOGIN = 'Use Claude Code Login';
 /** Context key the view title and command palette use to show the right auto-switch command. */
 const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 /** Errors older than this when first read are history, not news. */
@@ -60,6 +63,12 @@ const USAGE_PARALLEL = 4;
 
 /** Where a new token comes from. */
 type TokenSource = 'openBrowser' | 'copyLink' | 'paste';
+
+/** The way to get the token when the caller already chose it: the Accounts view passes { source }. */
+function chosenSource(arg: unknown): TokenSource[] | undefined {
+  const s = (arg as { source?: unknown } | undefined)?.source;
+  return s === 'openBrowser' || s === 'copyLink' || s === 'paste' ? [s] : undefined;
+}
 
 /** One answer of a confirmation (see Controller.confirm); run does what it says. */
 type Choice = vscode.QuickPickItem & { run?: () => Promise<unknown> };
@@ -170,6 +179,7 @@ class Controller implements vscode.Disposable {
       loginEmail: this.loginInfo?.email,
       loginDisplayName: this.loginInfo?.name ?? this.loginInfo?.fullName,
       loginSignedOut: this.loginInfo === null,
+      version: String(this.ctx.extension.packageJSON.version ?? ''),
     };
   }
 
@@ -362,7 +372,7 @@ class Controller implements vscode.Disposable {
     const viaLogin = !current && s.using === 'login';
     if (!current && !viaLogin) {
       this.status.text = `$(pulse) Claude ?${autoMark}`;
-      this.status.tooltip = `The token Claude Code uses is not in your list. Click to pick an account.\n${autoNote}`;
+      this.status.tooltip = `The token Claude Code uses is not in your list. Click to pick an account.\n${NO_REMOTE_CONTROL}\n${autoNote}`;
       this.status.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     } else {
       // On Claude Code's own login, the linked account is the same Claude account: its usage is the login's usage.
@@ -393,6 +403,7 @@ class Controller implements vscode.Disposable {
         md.appendMarkdown(`- ${a.id === s.currentId ? '**' + a.label + '**' : a.label}: ${describe(a, s)}${usage ? ` · ${usage}` : ''}\n`);
       }
       if (brief && shown && entry?.fetchedAt) md.appendMarkdown(`\nUsage of ${shown.label} as of ${formatTime(entry.fetchedAt, s.now)}.\n`);
+      if (current) md.appendMarkdown(`\n${NO_REMOTE_CONTROL}\n`);
       md.appendMarkdown(`\n${autoNote}\n\nClick to pick another account.`);
       this.status.tooltip = md;
     }
@@ -402,6 +413,14 @@ class Controller implements vscode.Disposable {
   private async onViewMessage(m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' }>): Promise<void> {
     if (m.type === 'move') {
       await this.store.moveTo(m.id, m.to);
+      return;
+    }
+    if (m.type === 'rename') {
+      // Renamed where the name is shown in the view.
+      const label = m.label.trim().slice(0, 100);
+      if (!label || !this.store.get(m.id)) return;
+      await this.store.update(m.id, (x) => (x.label = label));
+      await this.autoLinkLogin();
       return;
     }
     const si = this.signIn;
@@ -441,7 +460,10 @@ class Controller implements vscode.Disposable {
     this.log.info(`Switched account: ${from?.label ?? '(unknown)'} → ${target.label}${reason ? ` (${reason.trim()})` : ''}`);
     this.render();
     const usage = usageSummary(this.usageEntries()[target.id], Date.now());
-    this.afterSwitch(`${reason}Now using "${target.label}"${usage ? ` (${usage})` : ''}. Chats already open keep the old account.`);
+    this.afterSwitch(
+      `${reason}Now using "${target.label}"${usage ? ` (${usage})` : ''}. Chats already open keep the old account. ${NO_REMOTE_CONTROL}`,
+      true,
+    );
     return true;
   }
 
@@ -487,15 +509,19 @@ class Controller implements vscode.Disposable {
     );
   }
 
-  private afterSwitch(msg: string): void {
+  /** What follows a switch, by claudeAccounts.afterSwitch. offerLogin: the switch went to an account token, so offer the login back. */
+  private afterSwitch(msg: string, offerLogin = false): void {
     const mode = this.cfg().get<string>('afterSwitch', 'notify');
     if (mode === 'reloadWindow') {
       void vscode.commands.executeCommand('workbench.action.reloadWindow');
       return;
     }
     if (mode !== 'notify') return;
-    void vscode.window.showInformationMessage(msg, 'New Chat', 'Reload Window').then((pick) => {
-      if (pick === 'New Chat') {
+    const actions = offerLogin ? ['New Chat', 'Reload Window', USE_LOGIN] : ['New Chat', 'Reload Window'];
+    void vscode.window.showInformationMessage(msg, ...actions).then((pick) => {
+      if (pick === USE_LOGIN) {
+        void vscode.commands.executeCommand('claudeAccounts.useClaudeLogin');
+      } else if (pick === 'New Chat') {
         vscode.commands.executeCommand('claude-vscode.newConversation').then(undefined, () => {
           void vscode.window.showWarningMessage('Could not open a new chat. Is the Claude Code extension installed?');
         });
@@ -762,7 +788,7 @@ class Controller implements vscode.Disposable {
         }),
       );
 
-    reg('claudeAccounts.add', () => this.cmdAdd(['openBrowser', 'copyLink', 'paste']));
+    reg('claudeAccounts.add', (arg) => this.cmdAdd(chosenSource(arg) ?? ['openBrowser', 'copyLink', 'paste']));
     reg('claudeAccounts.signIn', () => this.cmdAdd(['openBrowser', 'copyLink']));
     reg('claudeAccounts.addWithToken', () => this.cmdAdd(['paste']));
     reg('claudeAccounts.enableAutoSwitch', () => this.setAutoSwitch(true));
@@ -1038,13 +1064,17 @@ class Controller implements vscode.Disposable {
   }
 
   /**
-   * A confirmation drawn by VS Code's quick pick (themed, at the top of the window) in place of the system's modal dialog.
-   * The title asks the question, the placeholder says why. Cancel and Escape return undefined.
+   * A confirmation in the middle of the window: a modal dialog whose message asks the question and whose detail says why.
+   * Its buttons show neither icons nor descriptions, so the icons are dropped and the descriptions join the detail.
+   * The dialog adds Cancel; Cancel and Escape return undefined.
    */
   private async confirm(title: string, why: string, choices: Choice[]): Promise<Choice | undefined> {
-    const cancel: Choice = { label: '$(close) Cancel' };
-    const picked = await vscode.window.showQuickPick([...choices, cancel], { title, placeHolder: why });
-    return picked === cancel ? undefined : picked;
+    const plain = (label: string) => label.replace(/\$\([\w-]+\)\s*/g, '').trim();
+    const labels = choices.map((c) => plain(c.label));
+    const notes = choices.filter((c) => c.description).map((c) => `${plain(c.label)}: ${c.description}`);
+    const detail = [why, ...notes].filter(Boolean).join('\n');
+    const picked = await vscode.window.showWarningMessage(title, { modal: true, detail }, ...labels);
+    return picked === undefined ? undefined : choices[labels.indexOf(picked)];
   }
 
   /** "ready · 5-hour 12% · Weekly 3%": what an account offered as an alternative has left. */
@@ -1180,6 +1210,11 @@ class Controller implements vscode.Disposable {
   private async cmdRename(arg: unknown): Promise<void> {
     const a = await this.resolve(arg, 'Pick the account to rename');
     if (!a) return;
+    // Edit the name where it is shown when the Accounts view is open (a view that is not loaded would miss the message).
+    if (this.view.visible) {
+      await vscode.commands.executeCommand(`${AccountsView.id}.focus`);
+      if (this.view.startRename(a.id)) return;
+    }
     const label = await this.askLabel(`Rename "${a.label}"`, a.label);
     if (!label) return;
     await this.store.update(a.id, (x) => (x.label = label));
@@ -1213,7 +1248,7 @@ class Controller implements vscode.Disposable {
       a.id === this.currentId
         ? 'It is the account in use: its token stays in claudeCode.environmentVariables until you switch'
         : 'Its saved token is deleted too. Add it again to undo';
-    const ok = await this.confirm(`Remove "${a.label}"?`, why, [{ label: `$(trash) Remove "${a.label}"`, description: 'and its saved token' }]);
+    const ok = await this.confirm(`Remove "${a.label}"?`, why, [{ label: `Remove "${a.label}"` }]);
     if (!ok) return;
     await this.store.remove(a.id);
     await this.refreshCurrent();

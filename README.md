@@ -15,6 +15,8 @@ A VS Code extension that keeps several Claude Code accounts, lets you pick the o
 
 Remote Control (`/remote-control` in Claude Code) does not work with the accounts in this list. A `claude setup-token` token only has the `user:inference` scope, and Claude Code refuses it with *Remote Control requires a full-scope login token*. It also takes priority over the account you signed in to with `/login`.
 
+After each switch to an account token, the notification says that Remote Control does not work with it and has a **Use Claude Code Login** button; the status bar tooltip says it too. If **Enable Remote Control for all sessions** is on in Claude Code, every new chat on an account token shows a Remote Control error: turn that option off, or use the login.
+
 To use Remote Control, choose **Use Claude Code Login (for Remote Control)**: the link under the account in use, the item in the status bar quick pick, or the Command Palette. It removes `CLAUDE_CODE_OAUTH_TOKEN` from `claudeCode.environmentVariables` and keeps your other variables, so new sessions use Claude Code's own login. If Claude asks you to sign in, run `/login`. Chats already open keep the old account until you start a new chat or reload the window.
 
 While the login is in use, the status bar shows `Claude login`, and the view shows the name and email the login signs in with. The extension reads it from Claude Code's global config (`~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR`), on this machine only. If nobody is signed in, the view says so: run `/login` in a Claude chat. Pick an account to switch back to a token. With auto-switch on, a usage limit hit by the login's sessions still switches to the next ready account, and Remote Control stops working until the login is back.
@@ -50,12 +52,14 @@ Open **Claude Accounts** in the activity bar.
 - **In use** at the top: the account in use (a dot on its avatar shows its status), its usage (5-hour and weekly, in percent, with a countdown to each window's reset), and a countdown bar when it is limited.
 - **Auto-switch** switch, below that. Turn it off to get a prompt with a **Switch Account** button instead of an automatic switch. When it is off, the status bar item shows a crossed-out sync icon.
 - **Account rows**, one per account, in priority order. The line under each name shows its usage (`5h 62% · 7d 24%`), or why it can't be used: limited (with a countdown to its reset), token rejected, or off. The refresh button above the rows checks usage again.
-- **Add account**, below the rows.
+- **Add account**, below the rows. It opens the ways to add an account right under it.
   - Hover a row and click **Use** to switch to it, or double-click the row.
   - Drag a row to change its priority. Auto-switch tries accounts in this order.
   - The **⋯** button, or a right-click, opens: Use this account, Rename, Update token, This is my /login account (or Unlink from /login), Enable/Disable, Clear limit or error, Move up/down, Remove.
-  - Keyboard: arrow keys move between rows, Alt+Up/Down reorders, Enter uses, Delete removes, Shift+F10 opens the menu.
-- **Settings** and **Log** links at the bottom.
+  - **Rename** turns the name into a text box right there: Enter saves, Escape cancels, clicking elsewhere saves.
+  - Confirmations, such as **Remove**, open as a dialog in the middle of the window.
+  - Keyboard: arrow keys move between rows, Alt+Up/Down reorders, Enter uses, F2 renames, Delete removes, Shift+F10 opens the menu.
+- **Settings** and **Log** links at the bottom, with the extension's version on the right.
 
 The view follows your color theme (dark, light and high contrast).
 
@@ -86,9 +90,10 @@ To see how much of each account's 5-hour and weekly windows is used, the extensi
 
 ## Adding an account
 
-1. Click **Add account** (or **Sign in with browser** when the list is empty), then choose:
-   - **Sign in with the default browser**: when your browser is signed in to the account you want to add, or to no account.
-   - **Copy the sign-in link**: when your browser is signed in to another account. Paste the link into a private window or another browser profile.
+1. Click **Add account** (or **Sign in with browser** when the list is empty), then choose in the list that opens under it:
+   - **Sign in with browser**: when your browser is signed in to the account you want to add, or to no account.
+   - **Copy sign-in link**: when your browser is signed in to another account. Paste the link into a private window or another browser profile.
+   - **Paste a token** (under **Add account** only): see below.
 2. Sign in to **the account you want to add** and click **Authorize**. While you sign in, the view shows **Open browser**, **Copy link** and a way to cancel (a banner above the list, or the whole view while the list is empty).
 3. The extension picks up the token and asks for a display name (the account email is a good choice). Leave it empty to use a default name.
 

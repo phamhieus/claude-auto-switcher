@@ -44,6 +44,8 @@ export interface ViewState {
   loginDisplayName?: string;
   /** Claude Code's global config has no signed-in account. */
   loginSignedOut: boolean;
+  /** This extension's version, shown at the bottom of the view. */
+  version: string;
 }
 
 /** The usage windows still current: a window whose reset time has passed is back at 0%. */
@@ -129,6 +131,7 @@ export type ViewMessage =
   | { type: 'ready' }
   | { type: 'command'; command: string; id?: string }
   | { type: 'move'; id: string; to: number }
+  | { type: 'rename'; id: string; label: string }
   | { type: 'signIn'; action: 'open' | 'copy' | 'cancel' };
 
 /** The commands the webview may run, by the short name it uses. */
@@ -154,6 +157,9 @@ const COMMANDS: Record<string, string> = {
   toggleLogin: 'claudeAccounts.toggleLoginAccount',
 };
 
+/** Add account with the way to get the token chosen in the view's Add account popup. */
+const ADD_FROM: Record<string, string> = { addBrowser: 'openBrowser', addLink: 'copyLink', addPaste: 'paste' };
+
 /** The account list in the side bar, drawn by media/view.js. */
 export class AccountsView implements vscode.WebviewViewProvider {
   static readonly id = 'claudeAccounts.list';
@@ -163,7 +169,7 @@ export class AccountsView implements vscode.WebviewViewProvider {
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly state: () => ViewState,
-    /** Messages that are not plain commands: reordering and the sign-in banner. */
+    /** Messages that are not plain commands: reordering, renaming in place and the sign-in banner. */
     private readonly onMessage: (m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' }>) => void,
   ) {}
 
@@ -182,6 +188,18 @@ export class AccountsView implements vscode.WebviewViewProvider {
     });
   }
 
+  /** The view is open and loaded, so a message to it arrives. */
+  get visible(): boolean {
+    return !!this.view?.visible;
+  }
+
+  /** Turns the account's name in the view into a text box. False when the view is not open. */
+  startRename(id: string): boolean {
+    if (!this.view?.visible) return false;
+    void this.view.webview.postMessage({ type: 'startRename', id });
+    return true;
+  }
+
   /** Sends the state to the webview if it changed since the last time (or always, when forced). */
   update(force = false): void {
     if (!this.view) return;
@@ -195,6 +213,7 @@ export class AccountsView implements vscode.WebviewViewProvider {
       loginEmail: s.loginEmail ?? null,
       loginName: s.loginDisplayName ?? null,
       loginSignedOut: s.loginSignedOut,
+      version: s.version,
       loginLimit: s.loginBlock
         ? { until: s.loginBlock.until, label: limitLabel(s.loginBlock.type), windowMs: limitWindowMs(s.loginBlock.type) ?? null }
         : null,
@@ -216,12 +235,19 @@ export class AccountsView implements vscode.WebviewViewProvider {
           void vscode.commands.executeCommand('workbench.action.openSettings', 'claudeAccounts');
           return;
         }
+        if (Object.hasOwn(ADD_FROM, m.command)) {
+          void vscode.commands.executeCommand('claudeAccounts.add', { source: ADD_FROM[m.command] });
+          return;
+        }
         const command = COMMANDS[m.command];
         if (command) void vscode.commands.executeCommand(command, typeof m.id === 'string' ? { id: m.id } : undefined);
         return;
       }
       case 'move':
         if (typeof m.id === 'string' && Number.isInteger(m.to)) this.onMessage(m);
+        return;
+      case 'rename':
+        if (typeof m.id === 'string' && typeof m.label === 'string' && m.label.trim()) this.onMessage(m);
         return;
       case 'signIn':
         if (m.action === 'open' || m.action === 'copy' || m.action === 'cancel') this.onMessage(m);
