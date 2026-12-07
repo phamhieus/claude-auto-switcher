@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
-import { Account, formatTime, health, Health, isLimited, limitLabel, limitWindowMs, usageLabel, UsageWindow } from './core';
+import { Account, formatTime, health, Health, isLimited, Limit, limitLabel, limitWindowMs, usageLabel, UsageWindow } from './core';
 
 export interface SignInState {
   title: string;
@@ -22,6 +22,9 @@ export interface UsageEntry {
   retryAt?: number;
 }
 
+/** What new sessions use: an account from the list, Claude Code's own login (no token set), or a token not in the list. */
+export type Using = 'account' | 'login' | 'other';
+
 export interface ViewState {
   accounts: Account[];
   currentId: string | undefined;
@@ -32,6 +35,13 @@ export interface ViewState {
   usageLoading: boolean;
   /** Accounts whose usage check is queued or running. */
   usageChecking: string[];
+  using: Using;
+  /** What keeps Claude Code's own login out of usage now, if anything. */
+  loginBlock?: Limit;
+  /** The email Claude Code's own login signs in with, when known. */
+  loginEmail?: string;
+  /** Claude Code's global config has no signed-in account. */
+  loginSignedOut: boolean;
 }
 
 /** The usage windows still current: a window whose reset time has passed is back at 0%. */
@@ -55,6 +65,7 @@ export function describe(a: Account, s: { currentId?: string; now: number }): st
   else if (h === 'disabled') parts.push('disabled');
   if (isLimited(a, s.now)) parts.push(`${limitLabel(a.limitType)} · resets ${formatTime(a.limitedUntil!, s.now)}`);
   if (parts.length === 0 || (parts.length === 1 && a.id === s.currentId)) parts.push(a.tokenHint);
+  if (a.login) parts.push('/login');
   return parts.join(' · ');
 }
 
@@ -72,6 +83,10 @@ interface Card {
   authError?: string;
   /** Its usage check is queued or running. */
   checking: boolean;
+  /** Linked to Claude Code's own login (the same Claude account). */
+  login: boolean;
+  /** Linked, and the login is what new sessions use. */
+  loginActive: boolean;
   usage?: {
     windows: Array<{ key: string; label: string; percent: number; resetsAt?: number }>;
     fetchedAt?: number;
@@ -95,6 +110,8 @@ function card(a: Account, s: ViewState): Card {
     windowMs: limited ? limitWindowMs(a.limitType) : undefined,
     authError: a.authError,
     checking: s.usageChecking.includes(a.id),
+    login: !!a.login,
+    loginActive: !!a.login && s.using === 'login',
     usage: u
       ? {
           windows: liveWindows(u, s.now).map((w) => ({ ...w, label: usageLabel(w.key) })),
@@ -131,6 +148,8 @@ const COMMANDS: Record<string, string> = {
   autoSwitchOff: 'claudeAccounts.disableAutoSwitch',
   showLog: 'claudeAccounts.showLog',
   refreshUsage: 'claudeAccounts.refreshUsage',
+  useLogin: 'claudeAccounts.useClaudeLogin',
+  toggleLogin: 'claudeAccounts.toggleLoginAccount',
 };
 
 /** The account list in the side bar, drawn by media/view.js. */
@@ -170,6 +189,12 @@ export class AccountsView implements vscode.WebviewViewProvider {
       autoSwitch: s.autoSwitch,
       signIn: s.signIn ?? null,
       usageLoading: s.usageLoading,
+      using: s.using,
+      loginEmail: s.loginEmail ?? null,
+      loginSignedOut: s.loginSignedOut,
+      loginLimit: s.loginBlock
+        ? { until: s.loginBlock.until, label: limitLabel(s.loginBlock.type), windowMs: limitWindowMs(s.loginBlock.type) ?? null }
+        : null,
     };
     const json = JSON.stringify(payload);
     if (!force && json === this.lastSent) return;

@@ -1,5 +1,7 @@
 // Pure logic with no dependency on the vscode module, so it can be unit-tested with plain Node.
 
+import * as path from 'path';
+
 export const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
 
 export interface Account {
@@ -16,6 +18,14 @@ export interface Account {
   /** Set when Claude Code reported the token as rejected. */
   authFailedAt?: number;
   authError?: string;
+  /** The same Claude account as Claude Code's own login (/login): a usage limit on one counts for both. At most one account. */
+  login?: boolean;
+}
+
+/** A usage limit: until when (epoch ms), and the rateLimitType when Claude Code reported one. */
+export interface Limit {
+  until: number;
+  type?: string;
 }
 
 export interface EnvVar {
@@ -92,6 +102,14 @@ export function withToken(vars: unknown, token: string): EnvVar[] {
   }
   if (!placed) out.push({ name: TOKEN_VAR, value: token });
   return out;
+}
+
+/**
+ * Returns a copy of the setting without any token entry. Other variables are kept as they are. With no token set,
+ * Claude Code falls back to its own login (/login), which, unlike a setup-token token, can start Remote Control.
+ */
+export function withoutToken(vars: unknown): EnvVar[] {
+  return (Array.isArray(vars) ? vars.filter(isEnvVar) : []).filter((v) => v.name !== TOKEN_VAR);
 }
 
 // ---------- claude setup-token ----------
@@ -178,6 +196,58 @@ export function pickNext(accounts: Account[], currentId: string | undefined, now
     if (a.id !== currentId && isAvailable(a, now)) return a;
   }
   return undefined;
+}
+
+/**
+ * The limit that keeps Claude Code's own login out of usage: the one its sessions reported, or the one of the account
+ * linked to it (the same Claude account), whichever ends later. Undefined when neither is still running.
+ */
+export function loginBlock(own: Limit | undefined, linked: Account | undefined, now: number): Limit | undefined {
+  const fromLinked: Limit | undefined = linked?.limitedUntil !== undefined ? { until: linked.limitedUntil, type: linked.limitType } : undefined;
+  let best: Limit | undefined;
+  for (const l of [own, fromLinked]) {
+    if (l && l.until > now && (!best || l.until > best.until)) best = l;
+  }
+  return best;
+}
+
+// ---------- Claude Code's own login (/login) ----------
+
+/** The Claude account Claude Code's own login (/login) signs in to, as Claude Code records it in its global config. */
+export interface LoginInfo {
+  /** accountUuid: tells one Claude account from another. */
+  uuid: string;
+  email?: string;
+}
+
+/** Claude Code's global config: .claude.json in CLAUDE_CONFIG_DIR when that is set, otherwise in the home folder. */
+export function claudeConfigFile(configDir: string | undefined, home: string): string {
+  return path.join(configDir || home, '.claude.json');
+}
+
+/**
+ * Reads the /login account (oauthAccount) from the text of Claude Code's global config. Returns null when the config
+ * has no signed-in account, and undefined when the text is not JSON (for example, read while Claude Code was writing it).
+ */
+export function parseLoginInfo(text: string): LoginInfo | null | undefined {
+  let o: any;
+  try {
+    o = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const a = o && typeof o === 'object' ? o.oauthAccount : undefined;
+  if (!a || typeof a !== 'object' || typeof a.accountUuid !== 'string' || !a.accountUuid) return null;
+  const email = typeof a.emailAddress === 'string' && a.emailAddress.trim() ? a.emailAddress.trim() : undefined;
+  return { uuid: a.accountUuid, email };
+}
+
+/** The one account named with this email (case and spaces ignored), to link it to the login. Undefined when none or several. */
+export function accountForEmail(accounts: Account[], email: string | undefined): Account | undefined {
+  const e = email?.trim().toLowerCase();
+  if (!e) return undefined;
+  const matches = accounts.filter((a) => a.label.trim().toLowerCase() === e);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** The enabled, rate-limited account whose limit resets first. */

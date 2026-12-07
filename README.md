@@ -11,6 +11,37 @@ A VS Code extension that keeps several Claude Code accounts, lets you pick the o
 - The extension watches Claude Code transcripts (`~/.claude/projects/**/*.jsonl`). When a session reports `You've hit your … limit`, it marks that account as limited until the reset time Claude gave, then switches to the next enabled account that has usage left.
 - When the reset time passes, the account is ready again. If the account in use is still blocked, the extension switches to the account that just came back.
 
+## Remote Control
+
+Remote Control (`/remote-control` in Claude Code) does not work with the accounts in this list. A `claude setup-token` token only has the `user:inference` scope, and Claude Code refuses it with *Remote Control requires a full-scope login token*. It also takes priority over the account you signed in to with `/login`.
+
+To use Remote Control, choose **Use Claude Code Login (for Remote Control)**: the link under the account in use, the item in the status bar quick pick, or the Command Palette. It removes `CLAUDE_CODE_OAUTH_TOKEN` from `claudeCode.environmentVariables` and keeps your other variables, so new sessions use Claude Code's own login. If Claude asks you to sign in, run `/login`. Chats already open keep the old account until you start a new chat or reload the window.
+
+While the login is in use, the status bar shows `Claude login`, and the view shows the email the login signs in with. The extension reads it from Claude Code's global config (`~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR`), on this machine only. If nobody is signed in, the view says so: run `/login` in a Claude chat. Pick an account to switch back to a token. With auto-switch on, a usage limit hit by the login's sessions still switches to the next ready account, and Remote Control stops working until the login is back.
+
+### When the login runs out of usage
+
+- The extension remembers the limit the login's sessions reported and its reset time, like it does for an account.
+- When that time passes and the account in use is still blocked, the extension switches back to the login (with `claudeAccounts.switchBackWhenReset` and auto-switch on), so Remote Control works again. Otherwise it only tells you the login has usage again.
+- **Mark Out of Usage & Switch** also works while the login is in use.
+
+### The /login account is also in the list
+
+Claude Code holds one `/login` at a time. If that Claude account is also in the list (as a `setup-token` token), the two share one usage quota. The extension knows the login's email, but not the email of a `setup-token` token: the token cannot read the account's profile, and `claude setup-token` does not show it. So it links them in one of two ways:
+
+- **On its own**, when exactly one account is named with the login's email (case ignored). Naming accounts by email is the easy way.
+- **By hand**: open the account's **⋯** menu and choose **This is my /login account** (Command Palette: **Link or Unlink the /login Account…**). If the account is named with another email than the login's, the extension asks first.
+
+The row then shows a `/login` tag. Once they are linked:
+
+- A limit on one counts for both. When the login runs out, auto-switch skips the linked account and goes to the next one, so you don't land on a token that is already out of usage.
+- While the login is in use, the top of the view and the status bar show the linked account's usage.
+- When both come back, the extension switches back to the login, not to the linked account's token.
+
+Only one account can be linked. Choose **Unlink from /login** in its menu to undo it; the extension then stops linking an account to that login on its own.
+
+When you sign in to another Claude account with `/login`, the extension notices (the account id in Claude Code's config changes): it unlinks the old account, forgets the old login's usage limit, and links the account named with the new email, if there is one.
+
 ## The Accounts view
 
 Open **Claude Accounts** in the activity bar.
@@ -21,7 +52,7 @@ Open **Claude Accounts** in the activity bar.
 - **Add account**, below the rows.
   - Hover a row and click **Use** to switch to it, or double-click the row.
   - Drag a row to change its priority. Auto-switch tries accounts in this order.
-  - The **⋯** button, or a right-click, opens: Use this account, Rename, Update token, Enable/Disable, Clear limit or error, Move up/down, Remove.
+  - The **⋯** button, or a right-click, opens: Use this account, Rename, Update token, This is my /login account (or Unlink from /login), Enable/Disable, Clear limit or error, Move up/down, Remove.
   - Keyboard: arrow keys move between rows, Alt+Up/Down reorders, Enter uses, Delete removes, Shift+F10 opens the menu.
 - **Settings** and **Log** links at the bottom.
 
@@ -75,7 +106,7 @@ When a token is rejected or about to expire, open the account's **⋯** menu, ch
 | --- | --- | --- |
 | `claudeAccounts.autoSwitch` | `true` | Switch accounts when the one in use hits a usage limit (the Auto-switch switch changes this) |
 | `claudeAccounts.switchOnAuthError` | `true` | Switch accounts when Claude Code rejects the token in use |
-| `claudeAccounts.switchBackWhenReset` | `true` | Switch to an account that just got its usage back when the one in use is still blocked |
+| `claudeAccounts.switchBackWhenReset` | `true` | Switch to an account that just got its usage back when the one in use is still blocked. Claude Code's own login counts as one |
 | `claudeAccounts.afterSwitch` | `notify` | `notify`: a notification with New Chat and Reload Window. `reloadWindow`: reload at once. `none`: nothing |
 | `claudeAccounts.fallbackCooldownMinutes` | `60` | Minutes to block an account when the reset time is unknown |
 | `claudeAccounts.projectsDir` | (found automatically) | Folder of Claude Code transcripts |
@@ -83,6 +114,7 @@ When a token is rejected or about to expire, open the account's **⋯** menu, ch
 ## Known limits
 
 - It only affects Claude Code sessions run by the VS Code extension, which reads `claudeCode.environmentVariables`. Claude running in a separate terminal is not affected.
+- Remote Control works only on Claude Code's own login, not with an account from the list (see [Remote Control](#remote-control)).
 - Each session is tied to the account in use when the extension first sees its transcript. If you reopen an old chat (one active in the last 6 hours) after switching, without reloading the window, a limit error from that chat may be blamed on the old account. Reloading the window after a switch is the safest choice.
 - With several VS Code windows open, only the window that has the session's folder open reacts to that session's errors.
 - Browser sign-in needs the `claude` command on your PATH, and the browser must run on the same machine, because the sign-in page reports back to `localhost`. With VS Code Remote, use the manual way. The macOS and Linux path (`script`) follows its documentation and has not been tried yet.

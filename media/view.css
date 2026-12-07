@@ -115,6 +115,10 @@ button {
   color: var(--err);
 }
 
+.now-link {
+  align-self: flex-start;
+}
+
 /* avatars: one neutral tone; status shows as a dot on the large one */
 
 .avatar {
@@ -458,6 +462,19 @@ button {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.name-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .row-sub {

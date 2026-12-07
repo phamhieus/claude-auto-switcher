@@ -1,9 +1,12 @@
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
   Account,
+  accountForEmail,
   briefUsage,
+  claudeConfigFile,
   earliestReset,
   formatDuration,
   formatTime,
@@ -11,24 +14,35 @@ import {
   isLimited,
   isPlausibleToken,
   lastErrorLine,
+  Limit,
   limitLabel,
+  loginBlock,
+  LoginInfo,
   normalizeToken,
+  parseLoginInfo,
   pickNext,
   readEnvVar,
   readTokenFromEnvVars,
   TranscriptEvent,
   usageLabel,
+  withoutToken,
   withToken,
 } from './core';
 import { SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
 import { fetchUsage } from './usage';
-import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, ViewMessage, ViewState } from './view';
+import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, Using, ViewMessage, ViewState } from './view';
 import { TranscriptWatcher } from './watcher';
 
 const CLAUDE_SECTION = 'claudeCode';
 const ENV_KEY = 'environmentVariables';
 const LAST_SWITCH_KEY = 'claudeAccounts.lastSwitchAt';
+/** The usage limit Claude Code's own login hit (a Limit), as its sessions reported it or as marked by hand. */
+const LOGIN_LIMIT_KEY = 'claudeAccounts.loginLimit';
+/** The /login account (a LoginInfo) last seen, to notice when another Claude account signs in. */
+const LOGIN_ACCOUNT_KEY = 'claudeAccounts.loginAccount';
+/** accountUuid of a login the user unlinked by hand: no account is linked to it on its own again. */
+const NO_AUTO_LINK_KEY = 'claudeAccounts.noAutoLink';
 /** Context key the view title and command palette use to show the right auto-switch command. */
 const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 /** Errors older than this when first read are history, not news. */
@@ -71,6 +85,10 @@ class Controller implements vscode.Disposable {
   private signIn?: { run: SetupTokenRun; state: SignInState };
   /** Accounts whose usage check is queued or running. */
   private readonly usageChecking = new Set<string>();
+  /** Claude Code's /login account, from its global config. undefined: not read yet or unreadable; null: nobody signed in. */
+  private loginInfo: LoginInfo | null | undefined;
+  /** File, mtime and size of the global config when it was last read. */
+  private loginInfoStamp = '';
 
   constructor(private readonly ctx: vscode.ExtensionContext) {
     this.store = new AccountStore(ctx);
@@ -144,7 +162,116 @@ class Controller implements vscode.Disposable {
       usage: this.usageEntries(),
       usageLoading: this.usageChecking.size > 0,
       usageChecking: [...this.usageChecking],
+      using: this.using(),
+      loginBlock: this.loginBlock(),
+      loginEmail: this.loginInfo?.email,
+      loginSignedOut: this.loginInfo === null,
     };
+  }
+
+  /** What new sessions use: an account from the list, Claude Code's own login (no token set), or a token not in the list. */
+  private using(): Using {
+    if (!this.settingToken()) return 'login';
+    return this.currentId ? 'account' : 'other';
+  }
+
+  /** The account linked to Claude Code's own login: the same Claude account, so its limits count for the login too. */
+  private loginAccount(): Account | undefined {
+    return this.store.list().find((a) => a.login);
+  }
+
+  /** The usage limit Claude Code's own login hit, as its sessions reported it or as marked by hand. */
+  private loginLimit(): Limit | undefined {
+    const v = this.ctx.globalState.get<unknown>(LOGIN_LIMIT_KEY);
+    return v && typeof v === 'object' && typeof (v as Limit).until === 'number' ? (v as Limit) : undefined;
+  }
+
+  private setLoginLimit(limit: Limit | undefined): Thenable<void> {
+    return this.ctx.globalState.update(LOGIN_LIMIT_KEY, limit);
+  }
+
+  /** What keeps Claude Code's own login out of usage now: its own limit or the linked account's. */
+  private loginBlock(now = Date.now()): Limit | undefined {
+    return loginBlock(this.loginLimit(), this.loginAccount(), now);
+  }
+
+  /** How to name the login in messages: the linked account, or the email it signs in with. */
+  private loginName(): string | undefined {
+    const linked = this.loginAccount();
+    return linked ? `"${linked.label}"` : this.loginInfo?.email;
+  }
+
+  /** Reads which account Claude Code's /login signs in to, when its global config changed since the last read. */
+  private async refreshLoginInfo(): Promise<void> {
+    const file = claudeConfigFile(this.claudeConfigDir(), os.homedir());
+    let st: fs.Stats | undefined;
+    try {
+      st = await fs.promises.stat(file);
+    } catch {
+      /* no config: nobody signed in */
+    }
+    const stamp = st ? `${file}|${st.mtimeMs}|${st.size}` : `${file}|none`;
+    if (stamp === this.loginInfoStamp) return;
+    let info: LoginInfo | null | undefined = null;
+    if (st) {
+      try {
+        info = parseLoginInfo(await fs.promises.readFile(file, 'utf8'));
+      } catch {
+        info = undefined;
+      }
+      if (info === undefined) return; // half-written or unreadable: read it again at the next tick
+    }
+    this.loginInfoStamp = stamp;
+    if (info?.uuid === this.loginInfo?.uuid && info?.email === this.loginInfo?.email && (info === null) === (this.loginInfo === null)) return;
+    this.loginInfo = info;
+    this.render();
+  }
+
+  /**
+   * Follows the account Claude Code's /login signs in to. When another Claude account signs in, the login's limit and
+   * link belonged to the old one, so they are dropped. Then an account named with the login's email is linked on its own.
+   */
+  private async syncLoginAccount(): Promise<void> {
+    const info = this.loginInfo;
+    if (!info) return;
+    const known = this.ctx.globalState.get<LoginInfo>(LOGIN_ACCOUNT_KEY);
+    if (known?.uuid !== info.uuid || known.email !== info.email) await this.ctx.globalState.update(LOGIN_ACCOUNT_KEY, info);
+    if (known && known.uuid !== info.uuid) {
+      const linked = this.loginAccount();
+      await this.setLoginLimit(undefined);
+      if (linked) await this.store.setLoginAccount(undefined);
+      this.log.info(`Claude Code's login changed account: ${known.email ?? known.uuid} → ${info.email ?? info.uuid}.`);
+      void vscode.window.showInformationMessage(
+        `Claude Code's login is now ${info.email ?? 'another account'}.${linked ? ` "${linked.label}" is no longer linked to it.` : ''}`,
+      );
+    }
+    await this.autoLinkLogin();
+  }
+
+  /** Links the account named with the login's email, unless an account is linked already or the user unlinked it. */
+  private async autoLinkLogin(): Promise<void> {
+    const info = this.loginInfo;
+    if (!info?.email || this.loginAccount()) return;
+    if (this.ctx.globalState.get<string>(NO_AUTO_LINK_KEY) === info.uuid) return;
+    const a = accountForEmail(this.store.list(), info.email);
+    if (!a) return;
+    await this.linkLoginAccount(a);
+    this.log.info(`Linked "${a.label}" to Claude Code's own login: same email.`);
+    void vscode.window.showInformationMessage(
+      `"${a.label}" is linked to Claude Code's own login (/login): same email, so a usage limit on one counts for both.`,
+    );
+  }
+
+  /** Links the account to the login. Same account: a limit the login already hit holds for its token too. */
+  private async linkLoginAccount(a: Account): Promise<void> {
+    await this.store.setLoginAccount(a.id);
+    const own = this.loginLimit();
+    if (own && own.until > Date.now() && own.until > (a.limitedUntil ?? 0)) {
+      await this.store.update(a.id, (x) => {
+        x.limitedUntil = own.until;
+        x.limitType = own.type ?? x.limitType;
+      });
+    }
   }
 
   private cfg() {
@@ -195,23 +322,32 @@ class Controller implements vscode.Disposable {
     }
     const autoNote = s.autoSwitch ? 'Auto-switch on limit: on.' : 'Auto-switch on limit: OFF.';
     const autoMark = s.autoSwitch ? '' : ' $(sync-ignored)';
-    if (!current) {
+    const viaLogin = !current && s.using === 'login';
+    if (!current && !viaLogin) {
       this.status.text = `$(pulse) Claude ?${autoMark}`;
-      this.status.tooltip =
-        (this.settingToken()
-          ? 'The token Claude Code uses is not in your list. Click to pick an account.'
-          : 'No account selected. Click to pick one.') + `\n${autoNote}`;
+      this.status.tooltip = `The token Claude Code uses is not in your list. Click to pick an account.\n${autoNote}`;
       this.status.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     } else {
-      const bad = !isAvailable(current, s.now);
-      const entry = s.usage[current.id];
+      // On Claude Code's own login, the linked account is the same Claude account: its usage is the login's usage.
+      const linked = viaLogin ? s.accounts.find((a) => a.login) : undefined;
+      const shown = current ?? linked;
+      const bad = current ? !isAvailable(current, s.now) : !!s.loginBlock;
+      const entry = shown ? s.usage[shown.id] : undefined;
       // Usage of the account in use, like Codex's item: "Claude 38% 2h 10m". The tick re-renders every 30 s, which keeps the countdown current.
       const brief = briefUsage(liveWindows(entry, s.now), s.now);
-      this.status.text = `${bad ? '$(warning)' : '$(pulse)'} Claude${brief ? ` ${brief.text}` : ''}${autoMark}`;
+      this.status.text = `${bad ? '$(warning)' : '$(pulse)'} Claude${viaLogin ? ' login' : ''}${brief ? ` ${brief.text}` : ''}${autoMark}`;
       this.status.backgroundColor =
         bad || (brief && brief.percent >= 90) ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
       const md = new vscode.MarkdownString(undefined, true);
-      md.appendMarkdown(`**Claude** · in use: **${current.label}**\n\n`);
+      if (current) {
+        md.appendMarkdown(`**Claude** · in use: **${current.label}**\n\n`);
+      } else {
+        const email = s.loginEmail && s.loginEmail !== linked?.label ? s.loginEmail : undefined;
+        const who = [linked ? `same account as **${linked.label}**` : '', email ?? ''].filter(Boolean).join(', ');
+        md.appendMarkdown(`**Claude** · in use: **Claude Code login**${who ? ` (${who})` : ''}. Remote Control works.\n\n`);
+        if (s.loginSignedOut) md.appendMarkdown('Nobody is signed in to Claude Code: run `/login` in a Claude chat.\n\n');
+        if (s.loginBlock) md.appendMarkdown(`Out of usage until ${formatTime(s.loginBlock.until, s.now)} (${limitLabel(s.loginBlock.type)}).\n\n`);
+      }
       if (brief) {
         md.appendMarkdown(`${usageLabel(brief.key)}: ${Math.round(brief.percent)}% used${brief.left ? `, resets in ${brief.left}` : ''}\n\n`);
       }
@@ -219,7 +355,7 @@ class Controller implements vscode.Disposable {
         const usage = usageSummary(s.usage[a.id], s.now);
         md.appendMarkdown(`- ${a.id === s.currentId ? '**' + a.label + '**' : a.label}: ${describe(a, s)}${usage ? ` · ${usage}` : ''}\n`);
       }
-      if (brief && entry?.fetchedAt) md.appendMarkdown(`\nUsage of ${current.label} as of ${formatTime(entry.fetchedAt, s.now)}.\n`);
+      if (brief && shown && entry?.fetchedAt) md.appendMarkdown(`\nUsage of ${shown.label} as of ${formatTime(entry.fetchedAt, s.now)}.\n`);
       md.appendMarkdown(`\n${autoNote}\n\nClick to pick another account.`);
       this.status.tooltip = md;
     }
@@ -267,19 +403,60 @@ class Controller implements vscode.Disposable {
     await this.ctx.globalState.update(LAST_SWITCH_KEY, Date.now());
     this.log.info(`Switched account: ${from?.label ?? '(unknown)'} → ${target.label}${reason ? ` (${reason.trim()})` : ''}`);
     this.render();
-    this.afterSwitch(target, reason);
+    const usage = usageSummary(this.usageEntries()[target.id], Date.now());
+    this.afterSwitch(`${reason}Now using "${target.label}"${usage ? ` (${usage})` : ''}. Chats already open keep the old account.`);
     return true;
   }
 
-  private afterSwitch(target: Account, reason: string): void {
+  /**
+   * Takes the token out of claudeCode.environmentVariables, so new sessions use Claude Code's own login (/login).
+   * A setup-token token only has the user:inference scope and cannot start Remote Control; the login can.
+   */
+  private async useClaudeLogin(reason = ''): Promise<void> {
+    if (!this.settingToken()) {
+      void vscode.window.showInformationMessage("New Claude sessions already use Claude Code's own login.");
+      return;
+    }
+    const from = this.store.get(this.currentId ?? '');
+    await this.watcher?.pinBeforeSwitch(this.currentId);
+    const claude = vscode.workspace.getConfiguration(CLAUDE_SECTION);
+    const rest = withoutToken(claude.inspect<unknown>(ENV_KEY)?.globalValue);
+    await claude.update(ENV_KEY, rest.length ? rest : undefined, vscode.ConfigurationTarget.Global);
+    if (this.settingToken()) {
+      // writeToken only writes the user setting; a workspace or folder value replaces the whole list.
+      await this.refreshCurrent();
+      // Not awaited: this runs in the switch queue, which must not wait for the user.
+      void vscode.window
+        .showWarningMessage(
+          "A workspace or folder setting still sets CLAUDE_CODE_OAUTH_TOKEN in claudeCode.environmentVariables. Remove it there to use Claude Code's own login.",
+          'Open Workspace Settings',
+        )
+        .then((pick) => {
+          if (pick) void vscode.commands.executeCommand('workbench.action.openWorkspaceSettingsFile');
+        });
+      return;
+    }
+    this.currentId = undefined;
+    await this.ctx.globalState.update(LAST_SWITCH_KEY, Date.now());
+    this.log.info(`Switched account: ${from?.label ?? '(unknown)'} → Claude Code's own login (no token set)${reason ? ` (${reason.trim()})` : ''}`);
+    this.render();
+    const name = this.loginName();
+    const block = this.loginBlock();
+    this.afterSwitch(
+      `${reason}New Claude sessions now use Claude Code's own login${name ? ` (${name})` : ''}, so Remote Control works.` +
+        (block ? ` It is out of usage until ${formatTime(block.until, Date.now())}.` : '') +
+        (this.loginInfo === null ? ' Nobody is signed in to Claude Code yet: run /login in a chat.' : ' If Claude asks you to sign in, run /login.') +
+        ' Chats already open keep the old account.',
+    );
+  }
+
+  private afterSwitch(msg: string): void {
     const mode = this.cfg().get<string>('afterSwitch', 'notify');
     if (mode === 'reloadWindow') {
       void vscode.commands.executeCommand('workbench.action.reloadWindow');
       return;
     }
     if (mode !== 'notify') return;
-    const usage = usageSummary(this.usageEntries()[target.id], Date.now());
-    const msg = `${reason}Now using "${target.label}"${usage ? ` (${usage})` : ''}. Chats already open keep the old account.`;
     void vscode.window.showInformationMessage(msg, 'New Chat', 'Reload Window').then((pick) => {
       if (pick === 'New Chat') {
         vscode.commands.executeCommand('claude-vscode.newConversation').then(undefined, () => {
@@ -295,7 +472,9 @@ class Controller implements vscode.Disposable {
   private async switchAway(reason: string, step: 1 | -1 = 1): Promise<boolean> {
     const now = Date.now();
     const list = this.store.list();
-    const next = pickNext(list, this.currentId, now, step);
+    // On Claude Code's own login, the linked account is the one in use: same Claude account, same limits.
+    const from = this.currentId ?? (this.using() === 'login' ? this.loginAccount()?.id : undefined);
+    const next = pickNext(list, from, now, step);
     if (next) return this.switchTo(next, reason);
 
     if (now - this.lastNoneLeftWarn > NONE_LEFT_WARN_INTERVAL_MS || !reason) {
@@ -315,8 +494,12 @@ class Controller implements vscode.Disposable {
   private projectsDir(): string {
     const custom = this.cfg().get<string>('projectsDir', '').trim();
     if (custom) return custom.replace(/^~(?=$|[\\/])/, os.homedir());
-    const configDir = readEnvVar(this.settingVars(), 'CLAUDE_CONFIG_DIR') || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-    return path.join(configDir, 'projects');
+    return path.join(this.claudeConfigDir() || path.join(os.homedir(), '.claude'), 'projects');
+  }
+
+  /** CLAUDE_CONFIG_DIR as Claude sessions get it: from claudeCode.environmentVariables, else from VS Code's environment. */
+  private claudeConfigDir(): string | undefined {
+    return readEnvVar(this.settingVars(), 'CLAUDE_CONFIG_DIR') || process.env.CLAUDE_CONFIG_DIR || undefined;
   }
 
   private startWatcher(): void {
@@ -358,21 +541,36 @@ class Controller implements vscode.Disposable {
       return;
     }
     const account = owner.id ? this.store.get(owner.id) : undefined;
-    const who = account ? `"${account.label}"` : 'The active account';
     const isCurrent = owner.id === this.currentId;
+    // A session with no account, while no token is set: it runs on Claude Code's own login.
+    const loginSession = !owner.id && isCurrent && !this.settingToken();
+    const linked = loginSession ? this.loginAccount() : undefined;
+    const loginName = loginSession ? this.loginName() : undefined;
+    const who = account ? `"${account.label}"` : loginSession ? `Claude Code's login${loginName ? ` (${loginName})` : ''}` : 'The active account';
 
     if (ev.kind === 'rate_limit') {
       const until = ev.resetsAt ?? now + this.cfg().get<number>('fallbackCooldownMinutes', 60) * 60_000;
       if (until <= now) return;
-      // Same reset time already recorded on another account: an older session of that account.
+      // Same reset time already recorded on another account: an older session of that account. A login session is new
+      // (older ones were pinned to their account at the switch); a matching account means the login is that same account.
       const twin = this.store.list().find((a) => a.limitedUntil === until && a.id !== owner.id);
-      if (twin) {
+      if (twin && !loginSession) {
         this.log.info(`Ignoring a limit error that matches "${twin.label}".`);
         return;
       }
       const label = limitLabel(ev.limitType, ev.text);
       this.log.warn(`${who} hit its ${label}, resets at ${formatTime(until, now)}. Source: ${path.basename(file)}`);
-      const news = !account || account.limitedUntil !== until;
+      const news = account ? account.limitedUntil !== until : !loginSession || this.loginLimit()?.until !== until;
+      if (loginSession && news) {
+        await this.setLoginLimit({ until, type: ev.limitType });
+        // The linked account is the same Claude account: its token is out of usage too.
+        if (linked) {
+          await this.store.update(linked.id, (a) => {
+            a.limitedUntil = until;
+            a.limitType = ev.limitType ?? a.limitType;
+          });
+        }
+      }
       if (account && news) {
         await this.store.update(account.id, (a) => {
           a.limitedUntil = until;
@@ -410,14 +608,18 @@ class Controller implements vscode.Disposable {
    * open windows do not all announce it, and an unfocused window cannot clear a limit before the focused one acts.
    */
   private async tick(): Promise<void> {
+    await this.refreshLoginInfo();
     this.render();
     if (vscode.window.state.focused) void this.refreshUsage(false);
     if (this.ticking || !vscode.window.state.focused) return;
     this.ticking = true;
     try {
+      await this.syncLoginAccount();
       const now = Date.now();
       const restored = this.store.list().filter((a) => a.limitedUntil !== undefined && a.limitedUntil <= now);
-      if (!restored.length) return;
+      const ownLimit = this.loginLimit();
+      const loginRestored = ownLimit !== undefined && ownLimit.until <= now;
+      if (!restored.length && !loginRestored) return;
       for (const a of restored) {
         await this.store.update(a.id, (x) => {
           delete x.limitedUntil;
@@ -425,14 +627,23 @@ class Controller implements vscode.Disposable {
         });
         this.log.info(`"${a.label}" has usage again.`);
       }
+      if (loginRestored) await this.setLoginLimit(undefined);
+      // The linked account may still be out of usage, for example on a weekly limit its token hit.
+      const loginBack = loginRestored && !this.loginBlock(now);
+      if (loginBack) this.log.info("Claude Code's login has usage again.");
 
       const current = this.store.get(this.currentId ?? '');
-      const blocked = !current || !isAvailable(current, now);
-      const back = this.store.list().filter((a) => restored.some((r) => r.id === a.id) && isAvailable(a, now));
-      if (blocked && back.length && this.autoSwitchOn() && this.cfg().get<boolean>('switchBackWhenReset', true)) {
-        await this.queued(() => this.switchTo(back[0], `"${back[0].label}" has usage again. `));
-      } else if (back.length) {
-        void vscode.window.showInformationMessage(`${back.map((a) => `"${a.label}"`).join(', ')} ${back.length > 1 ? 'have' : 'has'} usage again.`);
+      // On Claude Code's own login, only its own limit or the linked account's blocks it.
+      const blocked = current ? !isAvailable(current, now) : this.using() !== 'login' || !!this.loginBlock(now);
+      let back = this.store.list().filter((a) => restored.some((r) => r.id === a.id) && isAvailable(a, now));
+      // The login comes back as itself, with Remote Control; its linked account is the same account, so it is not offered twice.
+      if (loginBack) back = back.filter((a) => !a.login);
+      const names = [...(loginBack ? ["Claude Code's login"] : []), ...back.map((a) => `"${a.label}"`)];
+      if (blocked && names.length && this.autoSwitchOn() && this.cfg().get<boolean>('switchBackWhenReset', true)) {
+        if (loginBack) await this.queued(() => this.useClaudeLogin("Claude Code's login has usage again. "));
+        else await this.queued(() => this.switchTo(back[0], `"${back[0].label}" has usage again. `));
+      } else if (names.length) {
+        void vscode.window.showInformationMessage(`${names.join(', ')} ${names.length > 1 ? 'have' : 'has'} usage again.`);
       }
     } finally {
       this.ticking = false;
@@ -525,6 +736,8 @@ class Controller implements vscode.Disposable {
       const a = await this.resolve(arg, 'Pick the account to use');
       if (a) await this.useAccount(a);
     });
+    reg('claudeAccounts.useClaudeLogin', () => this.queued(() => this.useClaudeLogin()));
+    reg('claudeAccounts.toggleLoginAccount', (arg) => this.cmdToggleLoginAccount(arg));
     reg('claudeAccounts.switchNext', () => this.queued(() => this.switchAway('')));
     reg('claudeAccounts.switchPrevious', () => this.queued(() => this.switchAway('', -1)));
     reg('claudeAccounts.markLimitedAndSwitch', () => this.cmdMarkLimited());
@@ -725,6 +938,7 @@ class Controller implements vscode.Disposable {
     }
     const account = await this.store.add(label, token);
     await this.refreshCurrent();
+    await this.autoLinkLogin();
     if (this.currentId === account.id) {
       void vscode.window.showInformationMessage(`Added "${label}". It is the account in use.`);
       return;
@@ -748,6 +962,7 @@ class Controller implements vscode.Disposable {
     if (!label) return;
     await this.store.add(label, token);
     await this.refreshCurrent();
+    await this.autoLinkLogin();
   }
 
   private async cmdPick(): Promise<void> {
@@ -758,6 +973,19 @@ class Controller implements vscode.Disposable {
       description: [describe(a, s), usageSummary(s.usage[a.id], s.now)].filter(Boolean).join(' · '),
       account: a,
     }));
+    const linked = s.accounts.find((a) => a.login);
+    items.push({
+      label: `${s.using === 'login' ? '$(pass-filled)' : s.loginBlock ? '$(watch)' : '$(remote)'} Claude Code login`,
+      description: [
+        s.using === 'login' ? 'active' : linked ? `same account as "${linked.label}"` : s.loginEmail ?? 'your /login account',
+        s.using === 'login' && s.loginEmail && s.loginEmail !== linked?.label ? s.loginEmail : '',
+        s.loginSignedOut ? 'nobody signed in' : '',
+        s.loginBlock ? `${limitLabel(s.loginBlock.type)} · resets ${formatTime(s.loginBlock.until, s.now)}` : 'Remote Control works',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      action: 'claudeAccounts.useClaudeLogin',
+    });
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
     items.push({ label: '$(add) Add Account…', action: 'claudeAccounts.add' });
     items.push(
@@ -848,16 +1076,57 @@ class Controller implements vscode.Disposable {
 
   private async cmdMarkLimited(): Promise<void> {
     const current = this.store.get(this.currentId ?? '');
+    const until = Date.now() + this.cfg().get<number>('fallbackCooldownMinutes', 60) * 60_000;
+    if (!current && this.using() === 'login') {
+      await this.setLoginLimit({ until });
+      const linked = this.loginAccount();
+      if (linked) {
+        await this.store.update(linked.id, (a) => {
+          a.limitedUntil = until;
+          delete a.limitType;
+        });
+      }
+      await this.queued(() => this.switchAway(`Marked Claude Code's login out of usage until ${formatTime(until, Date.now())}. `));
+      return;
+    }
     if (!current) {
       void vscode.window.showWarningMessage('No account from the list is in use.');
       return;
     }
-    const until = Date.now() + this.cfg().get<number>('fallbackCooldownMinutes', 60) * 60_000;
     await this.store.update(current.id, (a) => {
       a.limitedUntil = until;
       delete a.limitType;
     });
     await this.queued(() => this.switchAway(`Marked "${current.label}" out of usage until ${formatTime(until, Date.now())}. `));
+  }
+
+  /**
+   * Links an account to Claude Code's own login (/login), or unlinks it. Linked, they are the same Claude account:
+   * a usage limit on one counts for both, and switching away from the login skips that account.
+   */
+  private async cmdToggleLoginAccount(arg: unknown): Promise<void> {
+    const a = await this.resolve(arg, "Pick the account Claude Code's own login (/login) signs in to (the linked one to unlink it)");
+    if (!a) return;
+    const info = this.loginInfo;
+    if (a.login) {
+      await this.store.setLoginAccount(undefined);
+      // Do not link an account named with the login's email again on its own.
+      if (info) await this.ctx.globalState.update(NO_AUTO_LINK_KEY, info.uuid);
+      void vscode.window.showInformationMessage(`"${a.label}" is no longer linked to Claude Code's login.`);
+      return;
+    }
+    // Named with another email than the login's: probably the wrong account.
+    const label = a.label.trim().toLowerCase();
+    if (info?.email && label.includes('@') && label !== info.email.toLowerCase()) {
+      const ok = await this.confirm(`Link "${a.label}" to Claude Code's login?`, `Claude Code's login signs in as ${info.email}`, [
+        { label: `$(link) Link "${a.label}" anyway`, description: 'a usage limit on one will count for both' },
+      ]);
+      if (!ok) return;
+    }
+    await this.linkLoginAccount(a);
+    await this.ctx.globalState.update(NO_AUTO_LINK_KEY, undefined);
+    this.log.info(`Linked "${a.label}" to Claude Code's own login.`);
+    void vscode.window.showInformationMessage(`"${a.label}" is linked to Claude Code's own login (/login): a usage limit on one now counts for both.`);
   }
 
   private async cmdDisable(arg: unknown): Promise<void> {
@@ -874,7 +1143,9 @@ class Controller implements vscode.Disposable {
     const a = await this.resolve(arg, 'Pick the account to rename');
     if (!a) return;
     const label = await this.askLabel(`Rename "${a.label}"`, a.label);
-    if (label) await this.store.update(a.id, (x) => (x.label = label));
+    if (!label) return;
+    await this.store.update(a.id, (x) => (x.label = label));
+    await this.autoLinkLogin();
   }
 
   private async cmdUpdateToken(arg: unknown): Promise<void> {

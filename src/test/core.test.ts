@@ -1,8 +1,11 @@
 import { strict as assert } from 'assert';
 import { test } from 'node:test';
+import * as path from 'path';
 import {
   Account,
+  accountForEmail,
   briefUsage,
+  claudeConfigFile,
   earliestReset,
   findSetupToken,
   formatDuration,
@@ -10,9 +13,11 @@ import {
   health,
   isPlausibleToken,
   lastErrorLine,
+  loginBlock,
   limitLabel,
   limitWindowMs,
   normalizeToken,
+  parseLoginInfo,
   parseSignInUrl,
   parseTranscriptLine,
   parseProbeOutput,
@@ -20,6 +25,7 @@ import {
   readTokenFromEnvVars,
   redactTokens,
   TOKEN_VAR,
+  withoutToken,
   withToken,
 } from '../core';
 
@@ -64,6 +70,71 @@ test('withToken replaces the token and keeps other variables', () => {
     { name: TOKEN_VAR, value: 'new' },
   ]);
   assert.equal(before[1].value, 'old', 'input is not mutated');
+});
+
+test('withoutToken drops every token entry and keeps other variables', () => {
+  const before = [
+    { name: 'A', value: '1' },
+    { name: TOKEN_VAR, value: 'old' },
+    { name: 'B', value: '2' },
+    { name: TOKEN_VAR, value: 'dup' },
+  ];
+  assert.deepEqual(withoutToken(before), [
+    { name: 'A', value: '1' },
+    { name: 'B', value: '2' },
+  ]);
+  assert.deepEqual(withoutToken([{ name: TOKEN_VAR, value: 'old' }]), []);
+  assert.deepEqual(withoutToken(undefined), []);
+  assert.deepEqual(withoutToken('not a list'), []);
+  assert.equal(readTokenFromEnvVars(withoutToken(before)), undefined);
+  assert.equal(before.length, 4, 'input is not mutated');
+});
+
+test("loginBlock takes the later of the login's own limit and the linked account's", () => {
+  const now = 1_000_000;
+  const linked = (limitedUntil?: number, limitType?: string): Account => ({
+    id: 'l',
+    label: 'L',
+    enabled: true,
+    tokenHint: '…llll',
+    addedAt: 0,
+    login: true,
+    limitedUntil,
+    limitType,
+  });
+  assert.equal(loginBlock(undefined, undefined, now), undefined);
+  assert.equal(loginBlock({ until: now - 1 }, linked(now - 1), now), undefined, 'both over');
+  assert.deepEqual(loginBlock({ until: now + 10, type: 'five_hour' }, undefined, now), { until: now + 10, type: 'five_hour' });
+  assert.deepEqual(loginBlock(undefined, linked(now + 20, 'seven_day'), now), { until: now + 20, type: 'seven_day' });
+  assert.deepEqual(loginBlock({ until: now + 10, type: 'five_hour' }, linked(now + 20, 'seven_day'), now), { until: now + 20, type: 'seven_day' });
+  assert.deepEqual(loginBlock({ until: now + 30, type: 'five_hour' }, linked(now + 20, 'seven_day'), now), { until: now + 30, type: 'five_hour' });
+  assert.deepEqual(loginBlock({ until: now - 5 }, linked(now + 20), now), { until: now + 20, type: undefined }, 'own one is over');
+  assert.deepEqual(loginBlock({ until: now + 10 }, linked(), now), { until: now + 10 }, 'linked account is not limited');
+});
+
+test('claudeConfigFile is .claude.json in CLAUDE_CONFIG_DIR, else in the home folder', () => {
+  assert.equal(claudeConfigFile(undefined, path.join('home', 'me')), path.join('home', 'me', '.claude.json'));
+  assert.equal(claudeConfigFile('', path.join('home', 'me')), path.join('home', 'me', '.claude.json'));
+  assert.equal(claudeConfigFile(path.join('cfg', 'claude'), path.join('home', 'me')), path.join('cfg', 'claude', '.claude.json'));
+});
+
+test('parseLoginInfo reads the /login account from the global config', () => {
+  const config = { numStartups: 3, oauthAccount: { accountUuid: 'u-1', emailAddress: ' me@example.com ', organizationUuid: 'o-1' } };
+  assert.deepEqual(parseLoginInfo(JSON.stringify(config)), { uuid: 'u-1', email: 'me@example.com' });
+  assert.deepEqual(parseLoginInfo(JSON.stringify({ oauthAccount: { accountUuid: 'u-2' } })), { uuid: 'u-2', email: undefined });
+  assert.equal(parseLoginInfo(JSON.stringify({ numStartups: 3 })), null, 'nobody signed in');
+  assert.equal(parseLoginInfo(JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } })), null, 'no account id');
+  assert.equal(parseLoginInfo('null'), null);
+  assert.equal(parseLoginInfo('{"oauthAccount": {"accountUu'), undefined, 'half-written file');
+});
+
+test('accountForEmail finds the one account named with the email', () => {
+  const acc = (id: string, label: string): Account => ({ id, label, enabled: true, tokenHint: '…', addedAt: 0 });
+  const list = [acc('a', 'Work'), acc('b', 'Me@Example.com '), acc('c', 'other@example.com')];
+  assert.equal(accountForEmail(list, 'me@example.com')?.id, 'b');
+  assert.equal(accountForEmail(list, 'nobody@example.com'), undefined);
+  assert.equal(accountForEmail(list, undefined), undefined);
+  assert.equal(accountForEmail([...list, acc('d', 'me@example.com')], 'me@example.com'), undefined, 'two accounts match');
 });
 
 test('pickNext goes forward in list order, wraps, and skips unusable accounts', () => {

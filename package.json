@@ -2,7 +2,7 @@
   "name": "claude-auto-switcher",
   "displayName": "Claude Auto Switcher",
   "description": "Keep several Claude Code accounts, sign in with your browser, pick the one in use, and switch automatically when one runs out of usage.",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "publisher": "phamhieus",
   "license": "MIT",
   "repository": {
@@ -95,6 +95,17 @@
         "title": "Use Account…",
         "category": "Claude Accounts",
         "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "claudeAccounts.useClaudeLogin",
+        "title": "Use Claude Code Login (for Remote Control)",
+        "category": "Claude Accounts",
+        "icon": "$(remote)"
+      },
+      {
+        "command": "claudeAccounts.toggleLoginAccount",
+        "title": "Link or Unlink the /login Account…",
+        "category": "Claude Accounts"
       },
       {
         "command": "claudeAccounts.switchNext",
@@ -191,6 +202,11 @@
           "group": "2_switch@2"
         },
         {
+          "command": "claudeAccounts.useClaudeLogin",
+          "when": "view == claudeAccounts.list",
+          "group": "2_switch@1"
+        },
+        {
           "command": "claudeAccounts.disableAutoSwitch",
           "when": "view == claudeAccounts.list && claudeAccounts.autoSwitchOn",
           "group": "2_switch@3"
@@ -238,7 +254,7 @@
         "claudeAccounts.switchBackWhenReset": {
           "type": "boolean",
           "default": true,
-          "description": "When the account in use is still blocked and another account gets its usage back, switch to that account. Needs auto-switch on."
+          "description": "When the account in use is still blocked and another account gets its usage back, switch to that account. Claude Code's own login (/login) counts as one. Needs auto-switch on."
         },
         "claudeAccounts.afterSwitch": {
           "type": "string",

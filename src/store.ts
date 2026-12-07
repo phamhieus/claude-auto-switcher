@@ -90,6 +90,16 @@ export class AccountStore implements vscode.Disposable {
     });
   }
 
+  /** Marks the account that Claude Code's own login (/login) signs in to; undefined clears the mark. At most one account has it. */
+  setLoginAccount(id: string | undefined): Promise<void> {
+    return this.mutate(async (list) => {
+      for (const a of list) {
+        if (a.id === id) a.login = true;
+        else delete a.login;
+      }
+    });
+  }
+
   /** Puts the account at position index (0 = first choice). */
   moveTo(id: string, index: number): Promise<void> {
     return this.mutate(async (list) => {

@@ -10,9 +10,11 @@
    * @typedef {{ windows: UsageWindow[], fetchedAt?: number, error?: string, retryAt?: number }} Usage
    * @typedef {{ id: string, label: string, tokenHint: string, enabled: boolean, current: boolean,
    *   health: 'ready'|'limited'|'rejected'|'disabled', limitLabel?: string, limitedUntil?: number,
-   *   windowMs?: number, authError?: string, checking?: boolean, usage?: Usage }} Card
+   *   windowMs?: number, authError?: string, checking?: boolean, login?: boolean, loginActive?: boolean, usage?: Usage }} Card
+   * @typedef {{ until: number, label: string, windowMs: number | null }} LoginLimit
    * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string }} SignIn
-   * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean }} State
+   * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean,
+   *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginSignedOut?: boolean }} State
    */
 
   /** @type {State | null} */
@@ -49,6 +51,7 @@
     log: S('<path d="M3 4h10M3 8h10M3 12h6"/>'),
     close: S('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
     sync: S('<path d="M2.5 7a5.5 5.5 0 0 1 9.6-2.6M13.5 9a5.5 5.5 0 0 1-9.6 2.6M12.5 1.8v2.8H9.7M3.5 14.2v-2.8h2.8"/>'),
+    link: S('<path d="M6.5 9.5l3-3M7.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M8.5 11.5l-1 1A2.5 2.5 0 0 1 4 9l1-1"/>'),
     // The activity bar icon (media/accounts.svg): a spark inside two turning arrows.
     logo: S(
       '<path fill="currentColor" stroke-width=".5" d="M12.1 12L12.69 7.68Q12.48 5.82 12 6Q11.52 5.82 11.31 7.68L11.9 12ZM12.08 12.06L14.4 10.03Q15.03 8.87 14.57 8.68Q14.27 8.28 13.3 9.19L11.92 11.94ZM12.05 12.09L15.9 10.67Q17.33 9.65 16.95 9.3Q16.87 8.8 15.24 9.45L11.95 11.91ZM11.98 12.1L14.56 13.26Q15.76 13.31 15.75 12.81Q15.97 12.36 14.85 11.91L12.02 11.9ZM11.94 12.08L14.74 14.84Q16.22 15.65 16.37 15.17Q16.79 14.87 15.55 13.72L12.06 11.92ZM11.9 12.02L12.11 15.44Q12.64 16.8 13.08 16.55Q13.58 16.58 13.45 15.12L12.1 11.98ZM11.9 11.98L10.33 16.04Q10.1 17.9 10.61 17.84Q11.04 18.12 11.67 16.36L12.1 12.02ZM11.94 11.92L9.22 13.16Q8.31 14.07 8.7 14.39Q8.88 14.86 10.03 14.28L12.06 12.08ZM11.98 11.9L7.97 12.16Q6.34 12.73 6.6 13.16Q6.54 13.67 8.26 13.51L12.02 12.1ZM12.05 11.91L9.29 9.74Q7.89 9.21 7.78 9.71Q7.43 10.06 8.63 10.95L11.95 12.09ZM12.09 11.94L10.5 8.62Q9.44 7.46 9.13 7.86Q8.65 8.01 9.37 9.41L11.91 12.06Z"/>' +
@@ -170,7 +173,10 @@
     return h('span', { class: 'js-count', 'data-at': at, 'data-prefix': prefix });
   }
 
-  /** The limit Claude Code reported, with a countdown and how far along the wait is. @param {Card} a */
+  /**
+   * The limit Claude Code reported, with a countdown and how far along the wait is.
+   * @param {{ limitedUntil?: number, limitLabel?: string, windowMs?: number | null }} a
+   */
   function limitNote(a) {
     return h(
       'div',
@@ -356,17 +362,88 @@
               h('div', { class: 'now-name', title: `${cur.label}  ·  ${cur.tokenHint}`, text: cur.label }),
             ),
           )
-        : h(
-            'div',
-            { class: 'now-text' },
-            h('div', { class: 'now-name', text: 'No account in use' }),
-            h('div', { class: 'now-sub', text: 'Claude Code is not using any account from this list. Pick one below.' }),
-          ),
+        : s.using === 'login'
+          ? loginHero(s)
+          : h(
+              'div',
+              { class: 'now-text' },
+              h('div', { class: 'now-name', text: 'No account in use' }),
+              h('div', { class: 'now-sub', text: 'Claude Code is not using any account from this list. Pick one below.' }),
+            ),
       cur && cur.health === 'limited' && cur.limitedUntil ? limitNote(cur) : null,
       cur && cur.health === 'rejected' ? h('div', { class: 'now-note', text: cur.authError || REJECTED }) : null,
       cur ? heroUsage(cur) : null,
+      s.using !== 'login'
+        ? h(
+            'button',
+            {
+              class: 'link now-link',
+              'data-key': 'use-login',
+              title: "Remote Control does not work with account tokens. New sessions use the account you signed in to with /login instead.",
+              onClick: () => send('useLogin'),
+            },
+            'Use Claude Code login for Remote Control',
+          )
+        : null,
       autoSwitch(s, ready),
     );
+  }
+
+  /**
+   * Claude Code's own login in use. With a linked account (the same Claude account) it shows that account and its usage.
+   * @param {State} s
+   */
+  function loginHero(s) {
+    const l = s.accounts.find((a) => a.login);
+    const lim = s.loginLimit;
+    const email = s.loginEmail || '';
+    const note = s.loginSignedOut
+      ? h('div', { class: 'now-note', text: 'Nobody is signed in to Claude Code. Run /login in a Claude chat.' })
+      : lim
+        ? limitNote({ limitedUntil: lim.until, limitLabel: lim.label, windowMs: lim.windowMs })
+        : null;
+    if (l) {
+      return [
+        h(
+          'div',
+          { class: 'now-head' },
+          avatar(l, true),
+          h(
+            'div',
+            { class: 'now-text' },
+            h('div', { class: `now-eyebrow ${lim ? 'warn' : ''}`, text: lim ? 'In use through /login · out of usage' : 'In use through /login' }),
+            h('div', { class: 'now-name', title: `${l.label}  ·  Claude Code's own login${email ? `  ·  ${email}` : ''}`, text: l.label }),
+            h('div', {
+              class: 'now-sub',
+              text: email && email.toLowerCase() !== l.label.trim().toLowerCase() ? `Signed in as ${email}. Remote Control works.` : 'Remote Control works.',
+            }),
+          ),
+        ),
+        note,
+        heroUsage(l),
+      ];
+    }
+    return [
+      h(
+        'div',
+        { class: 'now-text' },
+        h('div', { class: `now-eyebrow ${lim ? 'warn' : ''}`, text: lim ? 'In use · Claude Code login · out of usage' : 'In use · Claude Code login' }),
+        h('div', { class: 'now-name', title: email || null, text: email || 'Claude Code login' }),
+        h('div', {
+          class: 'now-sub',
+          text: 'New sessions use the account you signed in to with /login, so Remote Control works. Pick an account below to switch.',
+        }),
+        s.loginSignedOut
+          ? null
+          : h('div', {
+              class: 'now-sub',
+              text: email
+                ? `Is it in the list too? Name it ${email}, or choose "This is my /login account" in its ⋯ menu.`
+                : 'Is that account in the list too? Choose "This is my /login account" in its ⋯ menu.',
+            }),
+      ),
+      note,
+    ];
   }
 
   /** @param {State} s @param {number} ready */
@@ -435,7 +512,7 @@
         draggable: 'true',
         'data-id': a.id,
         'data-key': 'card:' + a.id,
-        'aria-label': `${a.label}. ${statusText(a)}.${a.current ? ' In use.' : ''} Priority ${i + 1} of ${n}.`,
+        'aria-label': `${a.label}. ${statusText(a)}.${a.current ? ' In use.' : a.loginActive ? ' In use through Claude Code login.' : ''}${a.login && !a.loginActive ? ' Linked to Claude Code login.' : ''} Priority ${i + 1} of ${n}.`,
         onContextmenu: (e) => {
           e.preventDefault();
           openMenu(a, i, n, e.clientX, e.clientY, null);
@@ -447,7 +524,17 @@
       },
       h('span', { class: 'grip', title: 'Drag to reorder' }, icon('grip')),
       avatar(a),
-      h('div', { class: 'card-body' }, h('span', { class: 'name', title: `${a.label}  ·  ${a.tokenHint}`, text: a.label }), rowStatus(a)),
+      h(
+        'div',
+        { class: 'card-body' },
+        h(
+          'div',
+          { class: 'name-row' },
+          h('span', { class: 'name', title: `${a.label}  ·  ${a.tokenHint}`, text: a.label }),
+          a.login ? h('span', { class: 'tag', title: "The same account as Claude Code's own login (/login)", text: '/login' }) : null,
+        ),
+        rowStatus(a),
+      ),
       h(
         'div',
         { class: 'card-end' },
@@ -488,7 +575,11 @@
                 'Use',
               ),
         ),
-        a.current ? h('span', { class: 'in-use', text: 'In use' }) : null,
+        a.current
+          ? h('span', { class: 'in-use', text: 'In use' })
+          : a.loginActive
+            ? h('span', { class: 'in-use', title: "In use through Claude Code's own login (/login)", text: 'In use' })
+            : null,
         h(
           'button',
           {
@@ -614,6 +705,7 @@
     const items = [];
     if (!a.current) items.push(['Use this account', 'use', 'swap']);
     items.push(['Rename…', 'rename', 'edit'], ['Update token…', 'updateToken', 'key']);
+    items.push(a.login ? ['Unlink from /login', 'toggleLogin', 'link'] : ['This is my /login account', 'toggleLogin', 'link']);
     items.push(a.enabled ? ['Disable', 'disable', 'ban'] : ['Enable', 'enable', 'check']);
     if (a.health === 'limited' || a.health === 'rejected') items.push(['Clear limit or error', 'clearStatus', 'reset']);
     items.push('-', ['Move up', 'moveUp', 'up', '', i === 0], ['Move down', 'moveDown', 'down', '', i === n - 1], '-', ['Remove…', 'remove', 'trash', 'danger']);
