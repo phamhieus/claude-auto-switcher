@@ -28,7 +28,10 @@
   let menuToggle = null;
   /** @type {{ id: string, to: number } | null} */
   let drag = null;
-  /** The account being renamed in place, and the text typed so far. @type {{ id: string, value: string } | null} */
+  /**
+   * The account being renamed in place, and the text typed so far. fresh: a new account being named; its box starts empty.
+   * @type {{ id: string, value: string, fresh?: boolean } | null}
+   */
   let editing = null;
   /** True while render swaps the content: a text box removed by it is not being left by the user. */
   let rendering = false;
@@ -623,7 +626,7 @@
 
   /** The name of the account being renamed, as a text box in its place. Enter saves, Escape cancels, leaving it saves. @param {Card} a */
   function nameInput(a) {
-    const ed = /** @type {{ id: string, value: string }} */ (editing);
+    const ed = /** @type {{ id: string, value: string, fresh?: boolean }} */ (editing);
     const stop = (/** @type {Event} */ e) => e.stopPropagation(); // the card under it switches on a double click and drags
     return h('input', {
       class: 'name-input',
@@ -632,7 +635,9 @@
       maxlength: '100',
       spellcheck: 'false',
       'data-key': 'rename:' + a.id,
-      'aria-label': `New name for ${a.label}. Enter saves, Escape cancels.`,
+      placeholder: ed.fresh ? 'Account email or a name' : undefined,
+      title: ed.fresh ? `Enter saves. Escape keeps "${a.label}".` : undefined,
+      'aria-label': ed.fresh ? `Name for the new account. Enter saves, Escape keeps "${a.label}".` : `New name for ${a.label}. Enter saves, Escape cancels.`,
       onInput: (/** @type {Event} */ e) => {
         if (editing) editing.value = /** @type {HTMLInputElement} */ (e.currentTarget).value;
       },
@@ -655,11 +660,18 @@
     });
   }
 
-  /** Turns the account's name into a text box, with the name selected. @param {string} id */
-  function startRename(id) {
+  /**
+   * Turns the account's name into a text box, with the name selected; for a new account (fresh), an empty box to name it.
+   * @param {string} id @param {boolean} [fresh]
+   */
+  function startRename(id, fresh = false) {
     const a = state?.accounts.find((x) => x.id === id);
-    if (!a) return;
-    editing = { id, value: a.label };
+    if (!a) {
+      vscode.postMessage({ type: 'renameEnd', id });
+      return;
+    }
+    if (editing && editing.id !== id) finishRename(true, false);
+    editing = { id, value: fresh ? '' : a.label, fresh };
     render();
     const input = /** @type {HTMLInputElement | null} */ (document.querySelector(`[data-key="rename:${CSS.escape(id)}"]`));
     input?.focus();
@@ -681,6 +693,7 @@
       a.label = label; // shown at once; the extension confirms with the next state
       vscode.postMessage({ type: 'rename', id: ed.id, label });
     }
+    vscode.postMessage({ type: 'renameEnd', id: ed.id });
     if (refocus) {
       render();
       /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="card:${CSS.escape(ed.id)}"]`))?.focus();
@@ -1001,7 +1014,10 @@
       app.replaceChildren();
       return;
     }
-    if (editing && !s.accounts.some((a) => a.id === editing?.id)) editing = null; // removed meanwhile
+    if (editing && !s.accounts.some((a) => a.id === editing?.id)) {
+      vscode.postMessage({ type: 'renameEnd', id: editing.id }); // removed meanwhile
+      editing = null;
+    }
     const parts = [];
     if (!s.accounts.length) {
       parts.push(s.signIn ? signInView(s.signIn) : emptyState(), footer(s));
@@ -1030,7 +1046,7 @@
       vscode.setState(state);
       render();
     } else if (m && m.type === 'startRename' && typeof m.id === 'string') {
-      startRename(m.id);
+      startRename(m.id, m.fresh === true);
     }
   });
   setInterval(updateClocks, 20_000);

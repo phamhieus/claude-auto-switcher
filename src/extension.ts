@@ -410,7 +410,7 @@ class Controller implements vscode.Disposable {
     this.status.show();
   }
 
-  private async onViewMessage(m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' }>): Promise<void> {
+  private async onViewMessage(m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' } | { type: 'renameEnd' }>): Promise<void> {
     if (m.type === 'move') {
       await this.store.moveTo(m.id, m.to);
       return;
@@ -993,21 +993,34 @@ class Controller implements vscode.Disposable {
       return;
     }
     const fallback = `Account ${this.store.list().length + 1}`;
-    let label = await this.askLabel('Name the account (for example its email)', fallback);
-    if (!label) {
+    // With the Accounts view open, the new account shows in the list and is named there, like a rename.
+    const inView = this.view.visible;
+    let label = fallback;
+    if (!inView) {
+      const typed = await this.askLabel('Name the account (for example its email)', fallback);
       // A pasted token is still on the clipboard; a token from sign-in exists nowhere else, so keep it.
-      if (source === 'paste') return;
-      label = fallback;
+      if (!typed && source === 'paste') return;
+      label = typed || fallback;
     }
     const account = await this.store.add(label, token);
     await this.refreshCurrent();
-    await this.autoLinkLogin();
+    const naming = inView ? this.nameInView(account.id) : undefined;
+    const named = naming ? await naming : undefined;
+    if (named) label = named; // saved, and checked against the login, by the rename message
+    else await this.autoLinkLogin();
     if (this.currentId === account.id) {
       void vscode.window.showInformationMessage(`Added "${label}". It is the account in use.`);
       return;
     }
     const pick = await vscode.window.showInformationMessage(`Added "${label}".`, 'Use Now');
-    if (pick) await this.useAccount(account);
+    if (pick) await this.useAccount(this.store.get(account.id) ?? account);
+  }
+
+  /** Shows the new account in the view and lets the user name it there. Undefined when the view is not open. */
+  private nameInView(id: string): Promise<string | undefined> | undefined {
+    this.render();
+    if (!this.view.visible) return undefined;
+    return Promise.resolve(vscode.commands.executeCommand(`${AccountsView.id}.focus`)).then(() => this.view.askName(id));
   }
 
   private async cmdImportCurrent(): Promise<void> {

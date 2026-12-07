@@ -489,6 +489,11 @@ button {
   outline: none;
 }
 
+.name-input::placeholder {
+  font-weight: 400;
+  color: var(--vscode-input-placeholderForeground, var(--muted));
+}
+
 .tag {
   flex: none;
   font-size: 11px;

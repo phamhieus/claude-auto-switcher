@@ -95,7 +95,7 @@ To see how much of each account's 5-hour and weekly windows is used, the extensi
    - **Copy sign-in link**: when your browser is signed in to another account. Paste the link into a private window or another browser profile.
    - **Paste a token** (under **Add account** only): see below.
 2. Sign in to **the account you want to add** and click **Authorize**. While you sign in, the view shows **Open browser**, **Copy link** and a way to cancel (a banner above the list, or the whole view while the list is empty).
-3. The extension picks up the token and asks for a display name (the account email is a good choice). Leave it empty to use a default name.
+3. The extension picks up the token and the new account shows in the list, with an empty box in place of its name: type a name (the account email is a good choice) and press Enter. Escape, or leaving the box empty, keeps the default name (`Account 3`). When the Accounts view is closed, for example when you add from the Command Palette, the name is asked at the top of the window instead.
 
 Behind the scenes the extension runs `claude setup-token` out of sight (Windows: under `conhost --headless`; macOS and Linux: under `script`) and reads the token from its screen. The token stays in memory until it is saved to SecretStorage, and the log never shows it. If sign-in fails, the error has a **Run in Terminal** button for the manual way: run `claude setup-token`, copy the token, then use **Paste a token**.
 

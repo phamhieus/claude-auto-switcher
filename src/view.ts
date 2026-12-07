@@ -132,6 +132,8 @@ export type ViewMessage =
   | { type: 'command'; command: string; id?: string }
   | { type: 'move'; id: string; to: number }
   | { type: 'rename'; id: string; label: string }
+  /** Renaming in place ended, with or without a new name. */
+  | { type: 'renameEnd'; id: string }
   | { type: 'signIn'; action: 'open' | 'copy' | 'cancel' };
 
 /** The commands the webview may run, by the short name it uses. */
@@ -165,12 +167,14 @@ export class AccountsView implements vscode.WebviewViewProvider {
   static readonly id = 'claudeAccounts.list';
   private view?: vscode.WebviewView;
   private lastSent = '';
+  /** The new account being named in the view, and the name typed so far. */
+  private naming?: { id: string; label?: string; done: () => void };
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly state: () => ViewState,
     /** Messages that are not plain commands: reordering, renaming in place and the sign-in banner. */
-    private readonly onMessage: (m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' }>) => void,
+    private readonly onMessage: (m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' } | { type: 'renameEnd' }>) => void,
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -182,9 +186,11 @@ export class AccountsView implements vscode.WebviewViewProvider {
     view.webview.onDidReceiveMessage((m: ViewMessage) => this.receive(m));
     view.onDidChangeVisibility(() => {
       if (view.visible) this.update(true);
+      else this.naming?.done(); // a name typed later still arrives as a rename
     });
     view.onDidDispose(() => {
       if (this.view === view) this.view = undefined;
+      this.naming?.done();
     });
   }
 
@@ -198,6 +204,28 @@ export class AccountsView implements vscode.WebviewViewProvider {
     if (!this.view?.visible) return false;
     void this.view.webview.postMessage({ type: 'startRename', id });
     return true;
+  }
+
+  /**
+   * Turns a new account's name in the view into an empty text box. Resolves when naming ends: with the name typed,
+   * or undefined when the default name was kept or the view closed. Undefined at once when the view is not open.
+   * The name typed is saved by the rename message, as for any rename in place.
+   */
+  askName(id: string): Promise<string | undefined> | undefined {
+    const view = this.view;
+    if (!view?.visible) return undefined;
+    this.naming?.done();
+    return new Promise((resolve) => {
+      const n: { id: string; label?: string; done: () => void } = {
+        id,
+        done: () => {
+          if (this.naming === n) this.naming = undefined;
+          resolve(n.label);
+        },
+      };
+      this.naming = n;
+      void view.webview.postMessage({ type: 'startRename', id, fresh: true });
+    });
   }
 
   /** Sends the state to the webview if it changed since the last time (or always, when forced). */
@@ -247,7 +275,13 @@ export class AccountsView implements vscode.WebviewViewProvider {
         if (typeof m.id === 'string' && Number.isInteger(m.to)) this.onMessage(m);
         return;
       case 'rename':
-        if (typeof m.id === 'string' && typeof m.label === 'string' && m.label.trim()) this.onMessage(m);
+        if (typeof m.id === 'string' && typeof m.label === 'string' && m.label.trim()) {
+          if (this.naming?.id === m.id) this.naming.label = m.label.trim().slice(0, 100);
+          this.onMessage(m);
+        }
+        return;
+      case 'renameEnd':
+        if (this.naming?.id === m.id) this.naming.done();
         return;
       case 'signIn':
         if (m.action === 'open' || m.action === 'copy' || m.action === 'cancel') this.onMessage(m);

@@ -1,15 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3B5BDB"/>
-      <stop offset="1" stop-color="#7048E8"/>
-    </linearGradient>
-  </defs>
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#E48C6C"/><stop offset="1" stop-color="#C45A3B"/></linearGradient></defs>
   <rect width="256" height="256" rx="56" fill="url(#bg)"/>
-  <g transform="translate(28 28) scale(8.333)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <g transform="translate(28 28) scale(8.333)">
+    <path d="M11.74 12L11.02 6.1A0.98 0.98 0 0 1 12.98 6.1L12.26 12ZM11.79 11.85L13.85 7.78A0.98 0.98 0 0 1 15.44 8.94L12.21 12.15ZM11.92 11.75L17.31 9.24A0.98 0.98 0 0 1 17.91 11.11L12.08 12.25ZM12.08 11.75L16.58 12.46A0.98 0.98 0 0 1 15.98 14.32L11.92 12.25ZM12.21 11.85L16.26 16.2A0.98 0.98 0 0 1 14.68 17.35L11.79 12.15ZM12.26 12L12.98 16.5A0.98 0.98 0 0 1 11.02 16.5L11.74 12ZM12.21 12.15L9.32 17.35A0.98 0.98 0 0 1 7.74 16.2L11.79 11.85ZM12.08 12.25L8.02 14.32A0.98 0.98 0 0 1 7.42 12.46L11.92 11.75ZM11.92 12.25L6.09 11.11A0.98 0.98 0 0 1 6.69 9.24L12.08 11.75ZM11.79 12.15L8.56 8.94A0.98 0.98 0 0 1 10.15 7.78L12.21 11.85Z" fill="#FBF7F0"/>
+    <g fill="none" stroke="#FBF7F0" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <path d="M3.31 14.33A9 9 0 0 1 18.36 5.64M15.4 5.64h2.96V2.7"/>
     <path d="M20.69 9.67A9 9 0 0 1 5.64 18.36M8.6 18.36H5.64v2.94"/>
-    <circle cx="12" cy="9.7" r="2.5"/>
-    <path d="M7.7 16.3c.9-2.1 2.4-3.1 4.3-3.1s3.4 1 4.3 3.1"/>
+    </g>
   </g>
 </svg>
