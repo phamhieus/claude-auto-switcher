@@ -31,6 +31,7 @@ import {
   withToken,
 } from './core';
 import { SwitchBroadcast } from './broadcast';
+import { BusySessions } from './busy';
 import { SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
 import { fetchUsage } from './usage';
@@ -55,6 +56,8 @@ const USE_LOGIN = 'Use Claude Code Login';
 const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 /** Errors older than this when first read are history, not news. */
 const RECENT_EVENT_MS = 10 * 60 * 1000;
+/** While a restart after a switch waits for Claude sessions to finish their turn, they are checked this often. */
+const RESTART_POLL_MS = 5_000;
 const NONE_LEFT_WARN_INTERVAL_MS = 10 * 60 * 1000;
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 const USAGE_KEY = 'claudeAccounts.usage';
@@ -94,6 +97,8 @@ class Controller implements vscode.Disposable {
   private watcher?: TranscriptWatcher;
   /** Tells the other windows about a switch here, and hears about theirs. */
   private readonly broadcast: SwitchBroadcast;
+  /** Set while a restart after a switch is waiting (see restartWhenIdle). */
+  private restartTimer?: NodeJS.Timeout;
   private currentId: string | undefined;
   private switchQueue: Promise<unknown> = Promise.resolve();
   private lastNoneLeftWarn = 0;
@@ -136,6 +141,7 @@ class Controller implements vscode.Disposable {
       this.store,
       this.status,
       this.broadcast,
+      { dispose: () => clearTimeout(this.restartTimer) },
     );
     this.registerCommands();
     this.broadcast.start();
@@ -550,16 +556,16 @@ class Controller implements vscode.Disposable {
 
   /**
    * What follows a switch, by claudeAccounts.afterSwitch. offerLogin: the switch went to an account token, so offer the login back.
-   * reloadWindow (the default) reloads at once and says nothing: the switch is in the log, and the status bar shows the new account.
-   * No reload loop: the limit error that caused the switch is older than lastSwitchAt, so it is ignored after the reload.
+   * restartExtensions (the default) and reloadWindow restart this window's Claude sessions once they finish their turn,
+   * saying nothing (see restartWhenIdle): the switch is in the log, and the status bar shows the new account.
    * Every switch is announced to the other windows, which follow their own afterSwitch (see onOtherWindowSwitched).
    */
   private afterSwitch(msg: string, offerLogin = false): void {
-    const mode = this.cfg().get<string>('afterSwitch', 'reloadWindow');
+    const mode = this.afterSwitchMode();
     const told = this.broadcast.announce();
-    if (mode === 'reloadWindow') {
-      // After the signal is written: the reload would cut the write short.
-      void told.then(() => vscode.commands.executeCommand('workbench.action.reloadWindow'));
+    if (mode === 'restartExtensions' || mode === 'reloadWindow') {
+      // After the signal is written: the restart would cut the write short.
+      void told.then(() => this.restartWhenIdle());
       return;
     }
     if (mode !== 'notify') return;
@@ -577,20 +583,68 @@ class Controller implements vscode.Disposable {
     });
   }
 
+  private afterSwitchMode(): string {
+    return this.cfg().get<string>('afterSwitch', 'restartExtensions');
+  }
+
   /**
    * Another window switched accounts. Its chats restart there; the ones here still hold the old token, so with
-   * afterSwitch on reloadWindow this window reloads too, saying nothing. The other modes do nothing here: the window
-   * that switched already showed its notification, and the status bar here follows the setting.
+   * afterSwitch on restartExtensions or reloadWindow they restart here too, saying nothing. The other modes do nothing
+   * here: the window that switched already showed its notification, and the status bar here follows the setting.
    */
   private onOtherWindowSwitched(): void {
-    if (this.cfg().get<string>('afterSwitch', 'reloadWindow') !== 'reloadWindow') return;
+    const mode = this.afterSwitchMode();
+    if (mode !== 'restartExtensions' && mode !== 'reloadWindow') return;
     // A workspace value of claudeCode.environmentVariables replaces the user setting the switch wrote: nothing changed here.
     if (vscode.workspace.getConfiguration(CLAUDE_SECTION).inspect<unknown>(ENV_KEY)?.workspaceValue !== undefined) {
-      this.log.info('Another window switched accounts. Not reloading: this workspace sets claudeCode.environmentVariables itself.');
+      this.log.info('Another window switched accounts. No restart here: this workspace sets claudeCode.environmentVariables itself.');
       return;
     }
-    this.log.info('Another window switched accounts: reloading this one, so its Claude sessions restart on the new account.');
-    void vscode.commands.executeCommand('workbench.action.reloadWindow');
+    this.log.info('Another window switched accounts.');
+    this.restartWhenIdle();
+  }
+
+  /**
+   * Restarts this window's Claude sessions, so they run on the token now in the setting: restartExtensions restarts the
+   * extension host (Claude Code reopens its sessions; the window, editors and terminals stay), reloadWindow reloads the
+   * whole window. It waits until no Claude session of this window is in the middle of a turn, so no answer is cut, and
+   * says nothing. No restart loop: the error that caused a switch is older than lastSwitchAt, so it is ignored afterwards.
+   */
+  private restartWhenIdle(): void {
+    if (this.restartTimer !== undefined) return; // already waiting: it restarts on the latest token
+    const busy = new BusySessions(this.projectsDir());
+    let waiting = 0;
+    const attempt = async (): Promise<void> => {
+      const mode = this.afterSwitchMode();
+      if (mode !== 'restartExtensions' && mode !== 'reloadWindow') {
+        this.restartTimer = undefined;
+        this.log.info(`No restart: claudeAccounts.afterSwitch is now "${mode}".`);
+        return;
+      }
+      const working = await busy.working((cwd) => this.ownsCwd(cwd)).catch(() => []);
+      if (working.length) {
+        if (!waiting++) {
+          const names = working.map((f) => path.basename(f, '.jsonl')).join(', ');
+          this.log.info(`Restart waits for ${working.length === 1 ? 'a Claude session' : `${working.length} Claude sessions`} of this window to finish its turn: ${names}`);
+        }
+        this.restartTimer = setTimeout(() => void attempt(), RESTART_POLL_MS);
+        return;
+      }
+      const reload = mode === 'reloadWindow';
+      this.log.info(reload ? 'Reloading the window: Claude sessions restart on the new account.' : 'Restarting extensions: Claude sessions restart on the new account.');
+      const reloadWindow = () => vscode.commands.executeCommand('workbench.action.reloadWindow');
+      await (reload ? reloadWindow() : vscode.commands.executeCommand('workbench.action.restartExtensionHost').then(undefined, reloadWindow)).then(
+        undefined,
+        (e) => this.log.error(`Restart failed: ${String(e)}`),
+      );
+      // The command may return before this extension host goes away. Still here a while later: something refused the
+      // restart. The next switch tries again.
+      this.restartTimer = setTimeout(() => {
+        this.restartTimer = undefined;
+        this.log.warn('The restart did not happen. Claude chats already open keep the old account until they restart.');
+      }, 15_000);
+    };
+    this.restartTimer = setTimeout(() => void attempt(), 0);
   }
 
   /** Switches to the next available account (step -1: the previous one), or explains why there is none. */

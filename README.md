@@ -51,9 +51,9 @@ This extension does that for you:
 2. Click **Sign in with browser**. Your browser opens Claude's sign-in page. Sign in to the account you want to add and click **Authorize**.
 3. The new account appears in the list with an empty name box. Type a name, for example the account's email, and press Enter.
 4. Repeat for every account you want to use. Drag the rows to set the order: auto-switch tries accounts from top to bottom.
-5. Click **Use** on the account you want to start with. The window reloads, and Claude chats start on that account.
+5. Click **Use** on the account you want to start with. Claude chats restart on that account as soon as none of them is in the middle of an answer.
 
-From then on, when that account runs out of usage, the extension switches to the next ready account and reloads the window on its own, without asking, so your chats continue on the new account.
+From then on, when that account runs out of usage, the extension switches to the next ready account on its own, without asking, and your chats continue on the new account.
 
 <br clear="right">
 
@@ -65,7 +65,9 @@ From then on, when that account runs out of usage, the extension switches to the
 
 > **Note:** `claudeCode.environmentVariables` is a normal setting, so the token in use is stored as plain text in your user `settings.json`. The other tokens stay in SecretStorage.
 
-**Open chats keep the token they started with.** A Claude Code session reads the setting once, when it starts. After a switch, chats that are already open still use the old account until they restart. So by default the extension reloads the window right after each switch, without a notification, and every other VS Code window reloads too: every Claude session restarts with the new token. To be asked instead, set `claudeAccounts.afterSwitch` to `notify`: a notification then offers **New Chat** and **Reload Window**.
+**Open chats keep the token they started with.** A Claude Code session reads the setting once, when it starts. After a switch, chats that are already open still use the old account until they restart. So by default, after each switch, every VS Code window restarts its extensions, without a notification, as soon as no Claude session in that window is in the middle of a turn. Claude Code then reopens its sessions, which run with the new token; the window, editors and terminals stay as they are. To be asked instead, set `claudeAccounts.afterSwitch` to `notify`: a notification then offers **New Chat** and **Reload Window**.
+
+**A restart waits for Claude to finish.** A window does not restart while one of its Claude sessions is working: after your prompt, while a tool runs or waits for your permission, while a subagent runs. The extension reads this from the end of each transcript and checks again every 5 seconds. A session that wrote nothing for 15 minutes is not waited for: it was closed, or it crashed mid-turn.
 
 **Limits are noticed in the transcripts.** Claude Code writes every session to a transcript file under `~/.claude/projects/` (or `CLAUDE_CONFIG_DIR/projects`). The extension watches those files. When a session records an API error saying the usage limit was reached (`You've hit your … limit`), the extension:
 
@@ -172,7 +174,7 @@ If sign-in fails, the error has a **Run in Terminal** button for the manual way:
 
 When a session on the account in use hits its limit:
 
-- **With auto-switch on** (the default), the extension marks the account as limited and writes the token of the next ready account below it in the list, wrapping around to the top, then reloads the window so open chats restart on it. The status bar shows the new account, and **Log** says why it switched. With `claudeAccounts.afterSwitch` set to `notify`, a notification tells you which account it switched to, with **New Chat** and **Reload Window** buttons, and open chats keep failing until you start a new chat or reload, because they still hold the old token.
+- **With auto-switch on** (the default), the extension marks the account as limited and writes the token of the next ready account below it in the list, wrapping around to the top. Open chats restart on it once none of them is working (see [How it works](#how-it-works)). The status bar shows the new account, and **Log** says why it switched. With `claudeAccounts.afterSwitch` set to `notify`, a notification tells you which account it switched to, with **New Chat** and **Reload Window** buttons, and open chats keep failing until you start a new chat or reload, because they still hold the old token.
 - **With auto-switch off**, the account is still marked as limited, and a notification offers **Switch Account** instead of switching.
 - **When no account is ready**, the extension tells you so (at most once every 10 minutes) and stays on the current one. The view shows when each account comes back.
 
@@ -213,7 +215,7 @@ Remote Control (`/remote-control` in Claude Code) does not work with the account
 
 The status bar tooltip says so while an account token is in use. With `claudeAccounts.afterSwitch` set to `notify`, the notification after each switch to an account token says it too and offers **Use Claude Code Login**. If **Enable Remote Control for all sessions** is on in Claude Code, every new chat on an account token shows a Remote Control error: turn that option off, or use the login.
 
-**To use Remote Control,** choose **Use Claude Code Login (for Remote Control)**: the link under the account in use, the item in the status bar quick pick, or the Command Palette. It removes `CLAUDE_CODE_OAUTH_TOKEN` from `claudeCode.environmentVariables`, keeping your other variables, so new sessions use Claude Code's own login. If Claude asks you to sign in, run `/login` in a Claude chat. Like any switch, this reloads the window (see `claudeAccounts.afterSwitch`), so open chats restart on the login.
+**To use Remote Control,** choose **Use Claude Code Login (for Remote Control)**: the link under the account in use, the item in the status bar quick pick, or the Command Palette. It removes `CLAUDE_CODE_OAUTH_TOKEN` from `claudeCode.environmentVariables`, keeping your other variables, so new sessions use Claude Code's own login. If Claude asks you to sign in, run `/login` in a Claude chat. Like any switch, this restarts open chats on the login once they finish their turn (see `claudeAccounts.afterSwitch`).
 
 While the login is in use:
 
@@ -265,7 +267,7 @@ When you sign in to another Claude account with `/login`, the extension notices 
 - VS Code has no default binding for these keys. Arrow-key combinations were left alone on purpose: `Ctrl+Alt`, `Shift+Alt`, `Ctrl+Shift` and `Ctrl+Shift+Alt` with Up/Down already add cursors, copy lines, or extend and column-select. `Win+Shift+Up/Down` never reach VS Code on Windows, which uses them to resize the window.
 - When the terminal has focus, the terminal gets the keys. To switch from there, add `claudeAccounts.switchNext` and `claudeAccounts.switchPrevious` to `terminal.integrated.commandsToSkipShell`.
 - On keyboard layouts where `Ctrl+Alt` acts as AltGr and `AltGr+[` types a character, rebind the keys.
-- A switch from the keyboard behaves like any other: `claudeAccounts.afterSwitch` decides between a window reload (the default), a notification or nothing.
+- A switch from the keyboard behaves like any other: `claudeAccounts.afterSwitch` decides between restarting the extensions (the default), reloading the window, a notification or nothing.
 - To change the keys, open **Keyboard Shortcuts** (`Ctrl+K Ctrl+S`) and search for `claudeAccounts.switch`.
 
 ## Commands
@@ -302,7 +304,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 | `claudeAccounts.autoSwitch` | `true` | Switch accounts when the one in use hits a usage limit. The Auto-switch toggle in the view changes this setting. |
 | `claudeAccounts.switchOnAuthError` | `true` | Switch accounts when Claude Code rejects the token in use (expired or revoked). |
 | `claudeAccounts.switchBackWhenReset` | `true` | When the account in use is still blocked and another account gets its usage back, switch to that account. Claude Code's own login counts as one. Needs auto-switch on. |
-| `claudeAccounts.afterSwitch` | `reloadWindow` | What to do after a switch. `reloadWindow`: reload this window and every other VS Code window at once, without a notification, so every Claude session restarts with the new token. `notify`: a notification with New Chat and Reload Window. `none`: nothing. |
+| `claudeAccounts.afterSwitch` | `restartExtensions` | What to do after a switch. `restartExtensions`: in every VS Code window, restart the extensions once no Claude session there is in the middle of a turn, without a notification; Claude Code reopens its sessions with the new token, and the window, editors and terminals stay. `reloadWindow`: the same, but reload the whole window. `notify`: a notification with New Chat and Reload Window. `none`: nothing. |
 | `claudeAccounts.fallbackCooldownMinutes` | `60` | Minutes to treat an account as out of usage when the reset time is unknown, for example when you mark it yourself. |
 | `claudeAccounts.projectsDir` | (empty) | Folder of Claude Code transcripts. Empty means `<CLAUDE_CONFIG_DIR or ~/.claude>/projects`. |
 
@@ -316,7 +318,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 
 ## Troubleshooting
 
-**The extension switched, but Claude still says I'm out of usage.** That chat started before the switch and still holds the old token. Start a new chat, or reload the window. This happens when `claudeAccounts.afterSwitch` is `notify` or `none`. Set it back to `reloadWindow` to reload every window on every switch. A window whose workspace settings set `claudeCode.environmentVariables` is not reloaded: the switch does not change its token.
+**The extension switched, but Claude still says I'm out of usage.** That chat started before the switch and still holds the old token. Start a new chat, or reload the window. This happens when `claudeAccounts.afterSwitch` is `notify` or `none`; set it back to `restartExtensions` to restart every window's chats after each switch. It also happens while another chat of that window is still working: the restart waits for it (**Log** says which session). A window whose workspace settings set `claudeCode.environmentVariables` is not restarted: the switch does not change its token.
 
 **An account shows "Token rejected".** Claude Code refused its token: it expired (tokens last one year), was revoked, or belongs to an account that lost access. Open the account's **⋯** menu and choose **Update token…** to sign in again. If you know the error is stale, **Clear limit or error** removes it.
 
@@ -335,7 +337,8 @@ All commands are in the Command Palette under **Claude Accounts**.
 - It only affects Claude Code sessions run by the VS Code extension, which reads `claudeCode.environmentVariables`. Claude Code running in a separate terminal is not affected.
 - Remote Control works only on Claude Code's own login, not with an account from the list (see [Remote Control](#remote-control-and-claude-codes-own-login)).
 - Each session is tied to the account in use when the extension first sees its transcript. If you reopen an old chat (one active in the last 6 hours) after switching, without reloading the window, a limit error from that chat may be blamed on the old account. Reloading the window after a switch is the safest choice.
-- With several VS Code windows open, only the window that has the session's folder open reacts to that session's errors. After its switch, the other windows reload too (with `claudeAccounts.afterSwitch` on `reloadWindow`), even a window where Claude is in the middle of an answer: that answer stops.
+- With several VS Code windows open, only the window that has the session's folder open reacts to that session's errors. After its switch, every window restarts its own chats, each when its own Claude sessions are done.
+- Whether a session is working is read from its transcript. A session waiting for your permission counts as working, for up to 15 minutes without a write. A restart also restarts the other extensions of the window.
 - Browser sign-in needs the `claude` command on your PATH, and the browser must run on the same machine, because the sign-in page reports back to `localhost`. With VS Code Remote (SSH, WSL, containers), use the manual way. The macOS and Linux path (`script`) follows its documentation but has not been tried yet.
 - When you run `claude setup-token` yourself, use a tall terminal. If its screen is taller than the terminal, `claude` draws only the bottom rows, and in a short terminal panel the token line is never printed. **Run in Terminal** opens the terminal in the editor area for this reason. Browser sign-in is not affected: it uses a hidden 200×60 console.
 - The token is read from the `claude setup-token` screen. If a later Claude Code release changes the text on that screen, sign-in reports an error and you can use the manual way.

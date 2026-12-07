@@ -259,16 +259,18 @@
         "claudeAccounts.afterSwitch": {
           "type": "string",
           "enum": [
-            "notify",
+            "restartExtensions",
             "reloadWindow",
+            "notify",
             "none"
           ],
           "enumDescriptions": [
+            "In every VS Code window, restart the extensions once no Claude session there is in the middle of a turn, without a notification. Claude Code reopens its sessions with the new token; the window, editors and terminals stay as they are.",
+            "Like restartExtensions, but reload the whole window instead of only the extensions.",
             "Show a notification with New Chat and Reload Window buttons.",
-            "Reload this window and every other VS Code window at once, without a notification, so every Claude session restarts with the new token.",
             "Do nothing."
           ],
-          "default": "reloadWindow",
+          "default": "restartExtensions",
           "description": "What to do after switching accounts. Open Claude sessions keep the old token until they restart."
         },
         "claudeAccounts.fallbackCooldownMinutes": {
