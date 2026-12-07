@@ -572,6 +572,11 @@ button {
   opacity: 1;
 }
 
+/* Renaming: they would cover the text box and the /login tag. */
+.card:has(.name-input) .row-actions {
+  display: none;
+}
+
 /* A usage check in progress for this account: a soft streak of the accent sweeping under the row text, and the
    usage line breathing, so the last reading stays readable while the new one loads. */
 .row-progress {
