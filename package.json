@@ -265,10 +265,10 @@
           ],
           "enumDescriptions": [
             "Show a notification with New Chat and Reload Window buttons.",
-            "Reload the window so every Claude session restarts with the new token.",
+            "Reload this window and every other VS Code window at once, without a notification, so every Claude session restarts with the new token.",
             "Do nothing."
           ],
-          "default": "notify",
+          "default": "reloadWindow",
           "description": "What to do after switching accounts. Open Claude sessions keep the old token until they restart."
         },
         "claudeAccounts.fallbackCooldownMinutes": {

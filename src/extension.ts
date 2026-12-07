@@ -30,6 +30,7 @@ import {
   withoutToken,
   withToken,
 } from './core';
+import { SwitchBroadcast } from './broadcast';
 import { SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
 import { fetchUsage } from './usage';
@@ -91,6 +92,8 @@ class Controller implements vscode.Disposable {
   private readonly status = vscode.window.createStatusBarItem('claudeAccounts.status', vscode.StatusBarAlignment.Right, 100);
   private readonly disposables: vscode.Disposable[] = [];
   private watcher?: TranscriptWatcher;
+  /** Tells the other windows about a switch here, and hears about theirs. */
+  private readonly broadcast: SwitchBroadcast;
   private currentId: string | undefined;
   private switchQueue: Promise<unknown> = Promise.resolve();
   private lastNoneLeftWarn = 0;
@@ -106,6 +109,11 @@ class Controller implements vscode.Disposable {
   constructor(private readonly ctx: vscode.ExtensionContext) {
     this.store = new AccountStore(ctx);
     this.view = new AccountsView(ctx.extensionUri, () => this.viewState(), (m) => void this.onViewMessage(m));
+    this.broadcast = new SwitchBroadcast(
+      ctx.globalStorageUri.fsPath,
+      () => this.onOtherWindowSwitched(),
+      (m) => this.log.info(m),
+    );
     this.status.name = 'Claude Accounts';
     this.status.command = 'claudeAccounts.pick';
   }
@@ -127,8 +135,10 @@ class Controller implements vscode.Disposable {
       this.log,
       this.store,
       this.status,
+      this.broadcast,
     );
     this.registerCommands();
+    this.broadcast.start();
 
     this.disposables.push(
       this.store.onDidChange(() => this.render()),
@@ -538,11 +548,18 @@ class Controller implements vscode.Disposable {
     return true;
   }
 
-  /** What follows a switch, by claudeAccounts.afterSwitch. offerLogin: the switch went to an account token, so offer the login back. */
+  /**
+   * What follows a switch, by claudeAccounts.afterSwitch. offerLogin: the switch went to an account token, so offer the login back.
+   * reloadWindow (the default) reloads at once and says nothing: the switch is in the log, and the status bar shows the new account.
+   * No reload loop: the limit error that caused the switch is older than lastSwitchAt, so it is ignored after the reload.
+   * Every switch is announced to the other windows, which follow their own afterSwitch (see onOtherWindowSwitched).
+   */
   private afterSwitch(msg: string, offerLogin = false): void {
-    const mode = this.cfg().get<string>('afterSwitch', 'notify');
+    const mode = this.cfg().get<string>('afterSwitch', 'reloadWindow');
+    const told = this.broadcast.announce();
     if (mode === 'reloadWindow') {
-      void vscode.commands.executeCommand('workbench.action.reloadWindow');
+      // After the signal is written: the reload would cut the write short.
+      void told.then(() => vscode.commands.executeCommand('workbench.action.reloadWindow'));
       return;
     }
     if (mode !== 'notify') return;
@@ -558,6 +575,22 @@ class Controller implements vscode.Disposable {
         void vscode.commands.executeCommand('workbench.action.reloadWindow');
       }
     });
+  }
+
+  /**
+   * Another window switched accounts. Its chats restart there; the ones here still hold the old token, so with
+   * afterSwitch on reloadWindow this window reloads too, saying nothing. The other modes do nothing here: the window
+   * that switched already showed its notification, and the status bar here follows the setting.
+   */
+  private onOtherWindowSwitched(): void {
+    if (this.cfg().get<string>('afterSwitch', 'reloadWindow') !== 'reloadWindow') return;
+    // A workspace value of claudeCode.environmentVariables replaces the user setting the switch wrote: nothing changed here.
+    if (vscode.workspace.getConfiguration(CLAUDE_SECTION).inspect<unknown>(ENV_KEY)?.workspaceValue !== undefined) {
+      this.log.info('Another window switched accounts. Not reloading: this workspace sets claudeCode.environmentVariables itself.');
+      return;
+    }
+    this.log.info('Another window switched accounts: reloading this one, so its Claude sessions restart on the new account.');
+    void vscode.commands.executeCommand('workbench.action.reloadWindow');
   }
 
   /** Switches to the next available account (step -1: the previous one), or explains why there is none. */

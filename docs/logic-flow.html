@@ -392,8 +392,9 @@ pre,.scroll{overflow-x:auto}.scroll a{flex:none}
 
 <h3>After a switch: the afterSwitch setting</h3>
 <ul style="max-width:80ch">
-<li><code>notify</code> (default): a notification with <b>New Chat</b> (runs <code>claude-vscode.newConversation</code>) and <b>Reload Window</b>; after a switch to an account token it also offers <b>Use Claude Code Login</b>.</li>
-<li><code>reloadWindow</code>: reload at once, so every session restarts with the new value.</li>
+<li><code>reloadWindow</code> (default): reload at once, with no notification, so every session in the window restarts with the new value. The reload cannot loop: the error that caused the switch is older than <code>lastSwitchAt</code>, so it is ignored after the reload.</li>
+<li>Every window, whatever its mode, first announces the switch (<code>SwitchBroadcast</code>): it writes <code>switched.json</code> (<code>at</code>, <code>by</code> = the window's random id) in the extension's global storage folder, which all windows share, and only then reloads. Every window watches that file; one that started before <code>at</code>, not the writer, with its own <code>afterSwitch</code> on <code>reloadWindow</code> and no workspace value of <code>claudeCode.environmentVariables</code>, reloads silently too. A signal more than 60 seconds old is ignored.</li>
+<li><code>notify</code>: a notification with <b>New Chat</b> (runs <code>claude-vscode.newConversation</code>) and <b>Reload Window</b>; after a switch to an account token it also offers <b>Use Claude Code Login</b>.</li>
 <li><code>none</code>: nothing.</li>
 </ul>
 
@@ -782,7 +783,7 @@ pre,.scroll{overflow-x:auto}.scroll a{flex:none}
 <tr><td><code>autoSwitch</code></td><td>true</td><td><code>onTranscriptEvent</code>, <code>tick</code></td></tr>
 <tr><td><code>switchOnAuthError</code></td><td>true</td><td><code>onTranscriptEvent</code> (auth)</td></tr>
 <tr><td><code>switchBackWhenReset</code></td><td>true</td><td><code>tick</code></td></tr>
-<tr><td><code>afterSwitch</code></td><td>notify</td><td><code>afterSwitch</code></td></tr>
+<tr><td><code>afterSwitch</code></td><td>reloadWindow</td><td><code>afterSwitch</code></td></tr>
 <tr><td><code>fallbackCooldownMinutes</code></td><td>60</td><td>limit without a reset time, Mark</td></tr>
 <tr><td><code>projectsDir</code></td><td>found automatically</td><td><code>startWatcher</code></td></tr>
 </tbody>
@@ -797,7 +798,7 @@ pre,.scroll{overflow-x:auto}.scroll a{flex:none}
 <div class="wrap">
 <h2>Limits that come from the design itself</h2>
 <ul style="max-width:80ch">
-<li>Open chats keep the old token: after a switch, start a new chat or reload the window.</li>
+<li>Open chats keep the old token until they restart: hence the reload of every window after each switch. A reload stops any answer Claude is writing at that moment, in any window.</li>
 <li>Only Claude Code run by the VS Code extension is affected, because only it reads <code>claudeCode.environmentVariables</code>. <code>claude</code> in a separate terminal is not.</li>
 <li>Remote Control works only on Claude Code's own login, never on an account token.</li>
 <li>Attributing a transcript to an account is a guess: reopening an old chat (active in the last 6 hours) after a switch, without a reload, can blame its errors on the wrong account.</li>
