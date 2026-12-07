@@ -40,6 +40,8 @@ export interface ViewState {
   loginBlock?: Limit;
   /** The email Claude Code's own login signs in with, when known. */
   loginEmail?: string;
+  /** The login's name (displayName, else fullName), when known. */
+  loginDisplayName?: string;
   /** Claude Code's global config has no signed-in account. */
   loginSignedOut: boolean;
 }
@@ -191,6 +193,7 @@ export class AccountsView implements vscode.WebviewViewProvider {
       usageLoading: s.usageLoading,
       using: s.using,
       loginEmail: s.loginEmail ?? null,
+      loginName: s.loginDisplayName ?? null,
       loginSignedOut: s.loginSignedOut,
       loginLimit: s.loginBlock
         ? { until: s.loginBlock.until, label: limitLabel(s.loginBlock.type), windowMs: limitWindowMs(s.loginBlock.type) ?? null }

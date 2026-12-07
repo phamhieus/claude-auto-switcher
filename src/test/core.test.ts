@@ -4,6 +4,7 @@ import * as path from 'path';
 import {
   Account,
   accountForEmail,
+  accountForName,
   briefUsage,
   claudeConfigFile,
   earliestReset,
@@ -119,9 +120,17 @@ test('claudeConfigFile is .claude.json in CLAUDE_CONFIG_DIR, else in the home fo
 });
 
 test('parseLoginInfo reads the /login account from the global config', () => {
-  const config = { numStartups: 3, oauthAccount: { accountUuid: 'u-1', emailAddress: ' me@example.com ', organizationUuid: 'o-1' } };
-  assert.deepEqual(parseLoginInfo(JSON.stringify(config)), { uuid: 'u-1', email: 'me@example.com' });
-  assert.deepEqual(parseLoginInfo(JSON.stringify({ oauthAccount: { accountUuid: 'u-2' } })), { uuid: 'u-2', email: undefined });
+  const config = {
+    numStartups: 3,
+    oauthAccount: { accountUuid: 'u-1', emailAddress: ' me@example.com ', displayName: 'Me ', fullName: 'Me Myself', organizationUuid: 'o-1' },
+  };
+  assert.deepEqual(parseLoginInfo(JSON.stringify(config)), { uuid: 'u-1', email: 'me@example.com', name: 'Me', fullName: 'Me Myself' });
+  assert.deepEqual(parseLoginInfo(JSON.stringify({ oauthAccount: { accountUuid: 'u-2', displayName: '  ' } })), {
+    uuid: 'u-2',
+    email: undefined,
+    name: undefined,
+    fullName: undefined,
+  });
   assert.equal(parseLoginInfo(JSON.stringify({ numStartups: 3 })), null, 'nobody signed in');
   assert.equal(parseLoginInfo(JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } })), null, 'no account id');
   assert.equal(parseLoginInfo('null'), null);
@@ -135,6 +144,15 @@ test('accountForEmail finds the one account named with the email', () => {
   assert.equal(accountForEmail(list, 'nobody@example.com'), undefined);
   assert.equal(accountForEmail(list, undefined), undefined);
   assert.equal(accountForEmail([...list, acc('d', 'me@example.com')], 'me@example.com'), undefined, 'two accounts match');
+});
+
+test('accountForName matches any of the names, and only when one account matches', () => {
+  const acc = (id: string, label: string): Account => ({ id, label, enabled: true, tokenHint: '…', addedAt: 0 });
+  const list = [acc('a', 'Hieu'), acc('b', 'Hieu work'), acc('c', 'Pham Hieu')];
+  assert.equal(accountForName(list, ['hieu ', undefined])?.id, 'a');
+  assert.equal(accountForName(list, ['Nobody', 'Pham Hieu'])?.id, 'c', 'full name');
+  assert.equal(accountForName(list, ['Hieu', 'Pham Hieu']), undefined, 'two accounts match');
+  assert.equal(accountForName(list, [undefined, '']), undefined);
 });
 
 test('pickNext goes forward in list order, wraps, and skips unusable accounts', () => {

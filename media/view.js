@@ -14,7 +14,8 @@
    * @typedef {{ until: number, label: string, windowMs: number | null }} LoginLimit
    * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string }} SignIn
    * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean,
-   *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginSignedOut?: boolean }} State
+   *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
+   *   loginSignedOut?: boolean }} State
    */
 
   /** @type {State | null} */
@@ -397,6 +398,7 @@
     const l = s.accounts.find((a) => a.login);
     const lim = s.loginLimit;
     const email = s.loginEmail || '';
+    const name = s.loginName || '';
     const note = s.loginSignedOut
       ? h('div', { class: 'now-note', text: 'Nobody is signed in to Claude Code. Run /login in a Claude chat.' })
       : lim
@@ -412,11 +414,8 @@
             'div',
             { class: 'now-text' },
             h('div', { class: `now-eyebrow ${lim ? 'warn' : ''}`, text: lim ? 'In use through /login · out of usage' : 'In use through /login' }),
-            h('div', { class: 'now-name', title: `${l.label}  ·  Claude Code's own login${email ? `  ·  ${email}` : ''}`, text: l.label }),
-            h('div', {
-              class: 'now-sub',
-              text: email && email.toLowerCase() !== l.label.trim().toLowerCase() ? `Signed in as ${email}. Remote Control works.` : 'Remote Control works.',
-            }),
+            h('div', { class: 'now-name', title: [l.label, "Claude Code's own login", name, email].filter(Boolean).join('  ·  '), text: l.label }),
+            h('div', { class: 'now-sub', text: signedInAs(l.label) }),
           ),
         ),
         note,
@@ -428,7 +427,8 @@
         'div',
         { class: 'now-text' },
         h('div', { class: `now-eyebrow ${lim ? 'warn' : ''}`, text: lim ? 'In use · Claude Code login · out of usage' : 'In use · Claude Code login' }),
-        h('div', { class: 'now-name', title: email || null, text: email || 'Claude Code login' }),
+        h('div', { class: 'now-name', title: [name, email].filter(Boolean).join('  ·  ') || null, text: name || email || 'Claude Code login' }),
+        name && email ? h('div', { class: 'now-sub', text: email }) : null,
         h('div', {
           class: 'now-sub',
           text: 'New sessions use the account you signed in to with /login, so Remote Control works. Pick an account below to switch.',
@@ -444,6 +444,13 @@
       ),
       note,
     ];
+
+    /** "Signed in as Hieu · me@example.com. Remote Control works.", leaving out what the label already says. @param {string} label */
+    function signedInAs(label) {
+      const same = (/** @type {string} */ x) => x.toLowerCase() === label.trim().toLowerCase();
+      const who = [name, email].filter((x) => x && !same(x)).join(' · ');
+      return who ? `Signed in as ${who}. Remote Control works.` : 'Remote Control works.';
+    }
   }
 
   /** @param {State} s @param {number} ready */

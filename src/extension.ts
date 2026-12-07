@@ -5,6 +5,7 @@ import * as vscode from 'vscode';
 import {
   Account,
   accountForEmail,
+  accountForName,
   briefUsage,
   claudeConfigFile,
   earliestReset,
@@ -43,6 +44,8 @@ const LOGIN_LIMIT_KEY = 'claudeAccounts.loginLimit';
 const LOGIN_ACCOUNT_KEY = 'claudeAccounts.loginAccount';
 /** accountUuid of a login the user unlinked by hand: no account is linked to it on its own again. */
 const NO_AUTO_LINK_KEY = 'claudeAccounts.noAutoLink';
+/** "accountUuid|account id" pairs the user was already asked to link by name: each is asked once. */
+const NAME_LINK_ASKED_KEY = 'claudeAccounts.nameLinkAsked';
 /** Context key the view title and command palette use to show the right auto-switch command. */
 const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 /** Errors older than this when first read are history, not news. */
@@ -165,6 +168,7 @@ class Controller implements vscode.Disposable {
       using: this.using(),
       loginBlock: this.loginBlock(),
       loginEmail: this.loginInfo?.email,
+      loginDisplayName: this.loginInfo?.name ?? this.loginInfo?.fullName,
       loginSignedOut: this.loginInfo === null,
     };
   }
@@ -198,7 +202,10 @@ class Controller implements vscode.Disposable {
   /** How to name the login in messages: the linked account, or the email it signs in with. */
   private loginName(): string | undefined {
     const linked = this.loginAccount();
-    return linked ? `"${linked.label}"` : this.loginInfo?.email;
+    if (linked) return `"${linked.label}"`;
+    const name = this.loginInfo?.name ?? this.loginInfo?.fullName;
+    const email = this.loginInfo?.email;
+    return name && email ? `${name}, ${email}` : (name ?? email);
   }
 
   /** Reads which account Claude Code's /login signs in to, when its global config changed since the last read. */
@@ -222,7 +229,7 @@ class Controller implements vscode.Disposable {
       if (info === undefined) return; // half-written or unreadable: read it again at the next tick
     }
     this.loginInfoStamp = stamp;
-    if (info?.uuid === this.loginInfo?.uuid && info?.email === this.loginInfo?.email && (info === null) === (this.loginInfo === null)) return;
+    if (JSON.stringify(info) === JSON.stringify(this.loginInfo)) return;
     this.loginInfo = info;
     this.render();
   }
@@ -235,7 +242,7 @@ class Controller implements vscode.Disposable {
     const info = this.loginInfo;
     if (!info) return;
     const known = this.ctx.globalState.get<LoginInfo>(LOGIN_ACCOUNT_KEY);
-    if (known?.uuid !== info.uuid || known.email !== info.email) await this.ctx.globalState.update(LOGIN_ACCOUNT_KEY, info);
+    if (JSON.stringify(known) !== JSON.stringify(info)) await this.ctx.globalState.update(LOGIN_ACCOUNT_KEY, info);
     if (known && known.uuid !== info.uuid) {
       const linked = this.loginAccount();
       await this.setLoginLimit(undefined);
@@ -248,18 +255,48 @@ class Controller implements vscode.Disposable {
     await this.autoLinkLogin();
   }
 
-  /** Links the account named with the login's email, unless an account is linked already or the user unlinked it. */
+  /**
+   * Links the account named with the login's email, unless an account is linked already or the user unlinked it.
+   * Without one, an account named with the login's name is offered instead: names are not unique (accounts of one
+   * person share it), so that link waits for the user's yes, and each login and account pair is asked about once.
+   */
   private async autoLinkLogin(): Promise<void> {
     const info = this.loginInfo;
-    if (!info?.email || this.loginAccount()) return;
+    if (!info || this.loginAccount()) return;
     if (this.ctx.globalState.get<string>(NO_AUTO_LINK_KEY) === info.uuid) return;
-    const a = accountForEmail(this.store.list(), info.email);
-    if (!a) return;
-    await this.linkLoginAccount(a);
-    this.log.info(`Linked "${a.label}" to Claude Code's own login: same email.`);
-    void vscode.window.showInformationMessage(
-      `"${a.label}" is linked to Claude Code's own login (/login): same email, so a usage limit on one counts for both.`,
-    );
+    const list = this.store.list();
+    const byEmail = accountForEmail(list, info.email);
+    if (byEmail) {
+      await this.linkLoginAccount(byEmail);
+      this.log.info(`Linked "${byEmail.label}" to Claude Code's own login: same email.`);
+      void vscode.window.showInformationMessage(
+        `"${byEmail.label}" is linked to Claude Code's own login (/login): same email, so a usage limit on one counts for both.`,
+      );
+      return;
+    }
+    const byName = accountForName(list, [info.name, info.fullName]);
+    if (!byName) return;
+    const pair = `${info.uuid}|${byName.id}`;
+    const asked = this.ctx.globalState.get<string[]>(NAME_LINK_ASKED_KEY) ?? [];
+    if (asked.includes(pair)) return;
+    await this.ctx.globalState.update(NAME_LINK_ASKED_KEY, [...asked, pair].slice(-50));
+    const who = [info.name ?? info.fullName, info.email].filter(Boolean).join(', ');
+    // Not awaited: the tick must not wait for the user.
+    void vscode.window
+      .showInformationMessage(
+        `Claude Code's login signs in as ${who}. Is "${byName.label}" the same Claude account? Linked, a usage limit on one counts for both.`,
+        'Link',
+        'Not the Same',
+      )
+      .then(async (pick) => {
+        if (pick !== 'Link') return;
+        const now = this.store.get(byName.id);
+        // The answer may come late: link only if nothing changed meanwhile.
+        if (!now || this.loginAccount() || this.loginInfo?.uuid !== info.uuid) return;
+        await this.linkLoginAccount(now);
+        await this.ctx.globalState.update(NO_AUTO_LINK_KEY, undefined);
+        this.log.info(`Linked "${now.label}" to Claude Code's own login: same name, confirmed.`);
+      });
   }
 
   /** Links the account to the login. Same account: a limit the login already hit holds for its token too. */
@@ -342,8 +379,8 @@ class Controller implements vscode.Disposable {
       if (current) {
         md.appendMarkdown(`**Claude** · in use: **${current.label}**\n\n`);
       } else {
-        const email = s.loginEmail && s.loginEmail !== linked?.label ? s.loginEmail : undefined;
-        const who = [linked ? `same account as **${linked.label}**` : '', email ?? ''].filter(Boolean).join(', ');
+        const other = (x: string | undefined) => (x && x.toLowerCase() !== linked?.label.trim().toLowerCase() ? x : '');
+        const who = [linked ? `same account as **${linked.label}**` : '', other(s.loginDisplayName), other(s.loginEmail)].filter(Boolean).join(', ');
         md.appendMarkdown(`**Claude** · in use: **Claude Code login**${who ? ` (${who})` : ''}. Remote Control works.\n\n`);
         if (s.loginSignedOut) md.appendMarkdown('Nobody is signed in to Claude Code: run `/login` in a Claude chat.\n\n');
         if (s.loginBlock) md.appendMarkdown(`Out of usage until ${formatTime(s.loginBlock.until, s.now)} (${limitLabel(s.loginBlock.type)}).\n\n`);
@@ -977,8 +1014,9 @@ class Controller implements vscode.Disposable {
     items.push({
       label: `${s.using === 'login' ? '$(pass-filled)' : s.loginBlock ? '$(watch)' : '$(remote)'} Claude Code login`,
       description: [
-        s.using === 'login' ? 'active' : linked ? `same account as "${linked.label}"` : s.loginEmail ?? 'your /login account',
-        s.using === 'login' && s.loginEmail && s.loginEmail !== linked?.label ? s.loginEmail : '',
+        s.using === 'login' ? 'active' : linked ? `same account as "${linked.label}"` : '',
+        ...[s.loginDisplayName, s.loginEmail].filter((x) => x && x.toLowerCase() !== linked?.label.trim().toLowerCase()),
+        !linked && !s.loginDisplayName && !s.loginEmail ? 'your /login account' : '',
         s.loginSignedOut ? 'nobody signed in' : '',
         s.loginBlock ? `${limitLabel(s.loginBlock.type)} · resets ${formatTime(s.loginBlock.until, s.now)}` : 'Remote Control works',
       ]

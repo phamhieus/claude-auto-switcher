@@ -17,7 +17,7 @@ Remote Control (`/remote-control` in Claude Code) does not work with the account
 
 To use Remote Control, choose **Use Claude Code Login (for Remote Control)**: the link under the account in use, the item in the status bar quick pick, or the Command Palette. It removes `CLAUDE_CODE_OAUTH_TOKEN` from `claudeCode.environmentVariables` and keeps your other variables, so new sessions use Claude Code's own login. If Claude asks you to sign in, run `/login`. Chats already open keep the old account until you start a new chat or reload the window.
 
-While the login is in use, the status bar shows `Claude login`, and the view shows the email the login signs in with. The extension reads it from Claude Code's global config (`~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR`), on this machine only. If nobody is signed in, the view says so: run `/login` in a Claude chat. Pick an account to switch back to a token. With auto-switch on, a usage limit hit by the login's sessions still switches to the next ready account, and Remote Control stops working until the login is back.
+While the login is in use, the status bar shows `Claude login`, and the view shows the name and email the login signs in with. The extension reads it from Claude Code's global config (`~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR`), on this machine only. If nobody is signed in, the view says so: run `/login` in a Claude chat. Pick an account to switch back to a token. With auto-switch on, a usage limit hit by the login's sessions still switches to the next ready account, and Remote Control stops working until the login is back.
 
 ### When the login runs out of usage
 
@@ -30,6 +30,7 @@ While the login is in use, the status bar shows `Claude login`, and the view sho
 Claude Code holds one `/login` at a time. If that Claude account is also in the list (as a `setup-token` token), the two share one usage quota. The extension knows the login's email, but not the email of a `setup-token` token: the token cannot read the account's profile, and `claude setup-token` does not show it. So it links them in one of two ways:
 
 - **On its own**, when exactly one account is named with the login's email (case ignored). Naming accounts by email is the easy way.
+- **After asking you**, when no account is named with the email but exactly one is named with the login's name (its display name or full name). Accounts of one person often share a name, so the extension asks whether they are the same Claude account, once for each login and account.
 - **By hand**: open the account's **⋯** menu and choose **This is my /login account** (Command Palette: **Link or Unlink the /login Account…**). If the account is named with another email than the login's, the extension asks first.
 
 The row then shows a `/login` tag. Once they are linked:

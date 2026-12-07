@@ -218,6 +218,9 @@ export interface LoginInfo {
   /** accountUuid: tells one Claude account from another. */
   uuid: string;
   email?: string;
+  /** displayName: what the account asks Claude to call it. */
+  name?: string;
+  fullName?: string;
 }
 
 /** Claude Code's global config: .claude.json in CLAUDE_CONFIG_DIR when that is set, otherwise in the home folder. */
@@ -238,16 +241,24 @@ export function parseLoginInfo(text: string): LoginInfo | null | undefined {
   }
   const a = o && typeof o === 'object' ? o.oauthAccount : undefined;
   if (!a || typeof a !== 'object' || typeof a.accountUuid !== 'string' || !a.accountUuid) return null;
-  const email = typeof a.emailAddress === 'string' && a.emailAddress.trim() ? a.emailAddress.trim() : undefined;
-  return { uuid: a.accountUuid, email };
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  return { uuid: a.accountUuid, email: str(a.emailAddress), name: str(a.displayName), fullName: str(a.fullName) };
+}
+
+/**
+ * The one account named with one of these names (case and surrounding spaces ignored). Undefined when none or several
+ * match. An email is unique to an account; a person's name is not, so link on a name only once the user confirms it.
+ */
+export function accountForName(accounts: Account[], names: Array<string | undefined>): Account | undefined {
+  const wanted = new Set(names.map((n) => n?.trim().toLowerCase()).filter((n): n is string => !!n));
+  if (!wanted.size) return undefined;
+  const matches = accounts.filter((a) => wanted.has(a.label.trim().toLowerCase()));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** The one account named with this email (case and spaces ignored), to link it to the login. Undefined when none or several. */
 export function accountForEmail(accounts: Account[], email: string | undefined): Account | undefined {
-  const e = email?.trim().toLowerCase();
-  if (!e) return undefined;
-  const matches = accounts.filter((a) => a.label.trim().toLowerCase() === e);
-  return matches.length === 1 ? matches[0] : undefined;
+  return accountForName(accounts, [email]);
 }
 
 /** The enabled, rate-limited account whose limit resets first. */
