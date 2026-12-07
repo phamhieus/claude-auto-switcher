@@ -20,6 +20,11 @@ export interface Account {
   authError?: string;
   /** The same Claude account as Claude Code's own login (/login): a usage limit on one counts for both. At most one account. */
   login?: boolean;
+  /**
+   * Signed in with `claude auth login` in a Claude Code config folder of its own, kept only to read its usage with /usage,
+   * which costs no quota. email: the account that login signs in to, as Claude Code reported it.
+   */
+  usageLogin?: { email?: string };
 }
 
 /** A usage limit: until when (epoch ms), and the rateLimitType when Claude Code reported one. */
@@ -261,6 +266,27 @@ export function sameName(name: string, label: string): boolean {
   return name.trim().toLowerCase() === label.trim().toLowerCase();
 }
 
+/** The other account (not exceptId) already named with this name, the way sameName compares them. Undefined for an empty name. */
+export function nameTakenBy(accounts: Account[], label: string, exceptId?: string): Account | undefined {
+  return label.trim() ? accounts.find((a) => a.id !== exceptId && sameName(label, a.label)) : undefined;
+}
+
+/** The default name of a new account: "Account N" for the next N, skipping names already in use. */
+export function freeDefaultName(accounts: Account[]): string {
+  for (let n = accounts.length + 1; ; n++) {
+    const name = `Account ${n}`;
+    if (!nameTakenBy(accounts, name)) return name;
+  }
+}
+
+/**
+ * Whether a name is a plain email: letters, digits and . _ + - before the @. Such a name can be filled in on the sign-in
+ * page, and passed on a command line through cmd.exe as it is.
+ */
+export function isPlainEmail(name: string): boolean {
+  return /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(name.trim());
+}
+
 /** The one account named with this email (case and spaces ignored), to link it to the login. Undefined when none or several. */
 export function accountForEmail(accounts: Account[], email: string | undefined): Account | undefined {
   return accountForName(accounts, [email]);
@@ -378,6 +404,37 @@ export interface UsageWindow {
 
 export type ProbeOutcome = { ok: true; windows: UsageWindow[] } | { ok: false; error: string };
 
+/** One account's usage reading, as kept after a check. */
+export interface QuotaReading {
+  windows?: UsageWindow[];
+  /** When windows was read (epoch ms). */
+  fetchedAt?: number;
+}
+
+/** How far apart two readings may be to compare them: the checks of one refresh finish within this. */
+export const SAME_QUOTA_MAX_GAP_MS = 3 * 60 * 1000;
+
+/**
+ * Whether two accounts' readings look like one Claude account's, two tokens sharing one quota. Claude Code cannot
+ * tell which account a setup-token token belongs to, so this is a guess: read within SAME_QUOTA_MAX_GAP_MS of each
+ * other, with the same reset time and the same percent used (within 1 point) in both the 5-hour and the weekly
+ * window, and some usage in one of them. Without usage it cannot tell: usage checks start the windows of idle accounts
+ * together, so different unused accounts get the same reset times.
+ */
+export function sameQuota(a: QuotaReading | undefined, b: QuotaReading | undefined, now: number): boolean {
+  if (!a?.windows || !b?.windows || a.fetchedAt === undefined || b.fetchedAt === undefined) return false;
+  if (Math.abs(a.fetchedAt - b.fetchedAt) > SAME_QUOTA_MAX_GAP_MS) return false;
+  let used = false;
+  for (const key of ['five_hour', 'seven_day']) {
+    const x = a.windows.find((w) => w.key === key);
+    const y = b.windows.find((w) => w.key === key);
+    if (x?.resetsAt === undefined || y?.resetsAt === undefined || x.resetsAt <= now || x.resetsAt !== y.resetsAt) return false;
+    if (Math.abs(x.percent - y.percent) > 1) return false;
+    if (Math.max(x.percent, y.percent) >= 1) used = true;
+  }
+  return used;
+}
+
 /**
  * Reads what `claude -p --output-format stream-json --verbose` printed for one short request. Claude Code reports
  * the plan windows it read from the answer's anthropic-ratelimit-unified-* headers in a rate_limit_event line:
@@ -425,6 +482,117 @@ function probeWindows(info: any): UsageWindow[] {
     out.push({ key, percent: Math.max(0, Math.min(100, w.utilization * 100)), resetsAt: toMs(w.resetsAt) });
   }
   return out;
+}
+
+// ---------- usage, as Claude Code's /usage prints it (claude -p "/usage" --output-format json) ----------
+
+export type UsageCommandOutcome = { ok: true; windows: UsageWindow[] } | { ok: false; error: string; signedOut?: boolean };
+
+/**
+ * Reads what `claude -p "/usage" --output-format json` printed: one result object whose text has a line per window, such as
+ * "Current session: 7% used · resets Dec 8, 1am (Asia/Ho_Chi_Minh)". /usage runs inside Claude Code and asks no model. Without
+ * a Claude subscription login it prints the session's cost instead ("Total cost: …"): signedOut. Returns undefined when
+ * Claude Code printed no result, so the caller can explain from stderr.
+ */
+export function parseUsageCommand(stdout: string, now: number): UsageCommandOutcome | undefined {
+  let o: any;
+  for (const text of [stdout, ...stdout.split('\n').reverse()]) {
+    try {
+      o = JSON.parse(text);
+      if (o && typeof o === 'object' && o.type === 'result') break;
+    } catch {
+      /* not this one */
+    }
+    o = undefined;
+  }
+  if (!o) return undefined;
+  const text: string = typeof o.result === 'string' ? o.result : '';
+  // Older versions of Claude Code send "/usage" to the model as a prompt.
+  if (o.local_command !== 'usage') return { ok: false, error: 'This version of Claude Code cannot run /usage with -p: update Claude Code' };
+  const windows: UsageWindow[] = [];
+  for (const raw of text.split('\n')) {
+    const m = /^\s*(.+?):\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*resets\s+(.+?))?\s*$/.exec(raw);
+    const key = m && usageCommandKey(m[1]);
+    if (!m || !key || windows.some((w) => w.key === key)) continue;
+    windows.push({ key, percent: Math.max(0, Math.min(100, Number(m[2]))), resetsAt: m[3] ? parseResetTime(m[3], now) : undefined });
+  }
+  if (windows.length) return { ok: true, windows };
+  if (/^\s*Total cost:/m.test(text)) return { ok: false, error: 'Not signed in to a Claude subscription', signedOut: true };
+  const why = text
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l && !/^You are currently using/i.test(l));
+  return { ok: false, error: why ? `Claude Code: ${redactTokens(why).slice(0, 150)}` : 'Claude Code showed no usage windows' };
+}
+
+/** The window a /usage line names. Other models' weekly lines ("Current week (Haiku)") are left out. */
+function usageCommandKey(title: string): string | undefined {
+  const t = title.trim().toLowerCase();
+  if (t === 'current session') return 'five_hour';
+  const week = /^current week \((.+)\)$/.exec(t);
+  if (!week) return undefined;
+  if (week[1] === 'all models') return 'seven_day';
+  if (/\bsonnet\b/.test(week[1])) return 'seven_day_sonnet';
+  if (/\bopus\b/.test(week[1])) return 'seven_day_opus';
+  return undefined;
+}
+
+/**
+ * A reset time as /usage prints it: "Dec 8, 1am (Asia/Ho_Chi_Minh)", "Jan 2, 2027, 4:30pm (UTC)", or a time alone.
+ * Claude Code prints it in the system time zone, named in brackets, and adds the year only when it is not this year.
+ * A time alone is the next one to come. Returns epoch ms, or undefined when the text is not a time.
+ */
+export function parseResetTime(text: string, now: number): number | undefined {
+  const m = /^(?:([A-Za-z]{3}) (\d{1,2}),\s*(?:(\d{4}),\s*)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*(?:\(([^)]+)\))?$/i.exec(text.trim());
+  if (!m) return undefined;
+  const month = m[1] ? MONTHS.findIndex((x) => x.toLowerCase() === m[1].toLowerCase()) : -1;
+  if (m[1] && month < 0) return undefined;
+  const hour = (Number(m[4]) % 12) + (m[6].toLowerCase() === 'pm' ? 12 : 0);
+  const minute = m[5] ? Number(m[5]) : 0;
+  let zone: string | undefined = m[7]?.trim();
+  try {
+    if (zone) new Intl.DateTimeFormat('en-US', { timeZone: zone });
+  } catch {
+    zone = undefined; // not a time zone this Node knows: read it as local time
+  }
+  const today = zonedParts(now, zone);
+  const at = (y: number, mo: number, d: number) => zonedTime(y, mo, d, hour, minute, zone);
+  if (month >= 0) return at(m[3] ? Number(m[3]) : today.year, month, Number(m[2]));
+  const t = at(today.year, today.month, today.day);
+  return t > now ? t : at(today.year, today.month, today.day + 1);
+}
+
+/** Year, month (0–11), day, hour, minute and second of an instant in a time zone (local time without one). */
+function zonedParts(ms: number, zone: string | undefined) {
+  if (!zone) {
+    const d = new Date(ms);
+    return { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() };
+  }
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return { year: get('year'), month: get('month') - 1, day: get('day'), hour: get('hour'), minute: get('minute'), second: get('second') };
+}
+
+/** Epoch ms of a wall-clock time in a time zone (local time without one). Day may run past the month's end. */
+function zonedTime(year: number, month: number, day: number, hour: number, minute: number, zone: string | undefined): number {
+  if (!zone) return new Date(year, month, day, hour, minute).getTime();
+  const wall = Date.UTC(year, month, day, hour, minute);
+  const offset = (ms: number) => {
+    const p = zonedParts(ms, zone);
+    return Date.UTC(p.year, p.month, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
+  };
+  // Twice, for a time near a change of the zone's offset (daylight saving time).
+  const first = wall - offset(wall);
+  return wall - offset(first);
 }
 
 export function usageLabel(key: string): string {

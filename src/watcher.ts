@@ -79,6 +79,11 @@ export class TranscriptWatcher {
     return this.owners.get(file) ?? { id: this.opts.currentAccount(), pinned: false };
   }
 
+  /** Sessions attributed to fromId now belong to toId: two entries of one Claude account were merged into toId. */
+  reassign(fromId: string, toId: string): void {
+    for (const owner of this.owners.values()) if (owner.id === fromId) owner.id = toId;
+  }
+
   /**
    * Call just before switching away from `oldId`. Running sessions keep the token they started with,
    * so every transcript known so far, and every recent one not seen yet, stays attributed to the old account.

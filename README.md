@@ -112,9 +112,10 @@ Open **Claude Accounts** in the activity bar. From top to bottom:
 - **Change the order:** drag a row. Auto-switch tries accounts from top to bottom, starting below the one in use.
 - **More actions:** the **⋯** button, or a right-click, opens a menu:
   - **Use this account**
-  - **Rename…** turns the name into a text box right there. Enter saves, Escape cancels, clicking elsewhere saves.
+  - **Rename…** turns the name into a text box right there. Enter saves, Escape cancels, clicking elsewhere saves. Each account needs its own name (case ignored): a name another account has turns the box red, says which account has it, and is not saved.
   - **Update token…** signs in again for that account. Use it when the token was rejected or is about to expire.
   - **This is my /login account** (or **Unlink from /login**). See [The /login account is also in the list](#the-login-account-is-also-in-the-list).
+  - **Check usage for free (sign in)…** (or **Stop free usage checks**). See [Free usage checks with /usage](#free-usage-checks-with-usage).
   - **Enable** or **Disable**. A disabled account is never switched to automatically.
   - **Clear limit or error** removes a usage limit or a token error you know is no longer true.
   - **Move up**, **Move down**
@@ -155,7 +156,10 @@ Click **Add account** below the list (or **Sign in with browser** when the list 
 
 While you sign in, the view shows **Open browser**, **Copy link** and **Cancel**: across the whole view while the list is empty, or as a banner above the list otherwise. Sign in to **the account you want to add** and click **Authorize**. Sign-in gives up after 10 minutes.
 
-When the token arrives, the new account appears in the list with an empty name box. Type a name and press Enter. The account's email is a good name: the extension uses it to recognize the account you signed in to with `/login`. Escape, or leaving the box empty, keeps the default name (`Account 3`). When the view is closed, for example when you add an account from the Command Palette, the name is asked at the top of the window instead.
+When the token arrives, the new account appears in the list with a box in place of its name. Type a name and press Enter. The account's email is a good name: the extension uses it to recognize the account you signed in to with `/login`. Escape, or leaving the box empty, keeps the default name (`Account 3`, the next number no account uses). When the view is closed, for example when you add an account from the Command Palette, the name is asked at the top of the window instead.
+
+- The box holds your `/login` email, selected, when no account has that name and none is linked to the login: the account you just added may be that one. The line under the box says so. Keep it only if you signed in to that account: named with the login's email, the account is linked to the login, and **Use** on it then uses the login. Otherwise type over it.
+- A name another account already has is refused, as in **Rename**.
 
 <br clear="right">
 
@@ -167,6 +171,14 @@ If sign-in fails, the error has a **Run in Terminal** button for the manual way:
 
 - **Import the Token in Use** (Command Palette) adds the token that is already in `claudeCode.environmentVariables`, for example one you pasted there by hand before installing this extension.
 - **Paste a token** is also in the Command Palette: **Claude Accounts: Add Account: Paste a Token**.
+
+### The same account added twice
+
+Each `claude setup-token` run makes a new token, so one Claude account can end up in the list twice, under two names. The token itself cannot tell whose it is (see [The /login account is also in the list](#the-login-account-is-also-in-the-list)), so the extension compares usage instead:
+
+- After you add an account, it checks the usage of every account at once.
+- Two accounts whose readings, taken within 3 minutes of each other, have the same reset time and the same percent used (within 1 point) in both the 5-hour and the weekly window share one quota: they are most likely one Claude account. Accounts with no usage yet are not compared: the usage check starts their windows together, so different accounts get the same reset times.
+- The extension then asks whether to merge them. **Merge** keeps the account added first, with its name, place and `/login` link, gives it the token of the other one, and removes the other one. A usage limit of either one stays. **Not the Same** keeps both, and the extension does not ask about that pair again.
 
 ## When an account runs out of usage
 
@@ -188,13 +200,16 @@ When the reset time passes, the account is ready again. If the account in use is
 
 ## Usage checks
 
-To show how much of each account's 5-hour and weekly windows is used, the extension asks Claude Code. For each account it runs `claude -p` once with that account's token, for a single tiny request to Haiku. Claude Code reports the usage windows it reads from the rate-limit headers of the answer. This is the same information Claude Code uses for its own quota.
+To show how much of each account's 5-hour and weekly windows is used, the extension asks Claude Code, in one of two ways:
 
-The check is made to be as light and as isolated as possible:
+- **With `/usage`, for free.** This works for an account that has a login Claude Code can run `/usage` on: the account linked to Claude Code's own login (`/login`), and any account you signed in to for usage checks (see [Free usage checks with /usage](#free-usage-checks-with-usage)). The extension runs `claude -p "/usage"` on that login. Claude Code answers it itself, without asking a model, so the check costs no quota. When your plan has a weekly Sonnet or Opus window, it shows too.
+- **With a tiny request**, for every other account. The extension runs `claude -p` once with that account's token, for a single tiny request to Haiku. Claude Code reports the usage windows it reads from the rate-limit headers of the answer. This is the same information Claude Code uses for its own quota.
+
+Both are made to be as light and as isolated as possible:
 
 - no tools, and no hooks, plugins, MCP servers or `CLAUDE.md` from your setup (`--safe-mode`, `--strict-mcp-config`, `--tools ""`),
 - no saved session, so it never shows up in your history or in the transcripts the extension watches (`--no-session-persistence`),
-- the token is passed to the `claude` process in its environment, never on its command line, and variables that would override it (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, the Bedrock, Vertex and Foundry switches) are removed for that process.
+- the token is passed to the `claude` process in its environment, never on its command line, and variables that would override it or the login (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, the Bedrock, Vertex and Foundry switches) are removed for that process.
 
 When checks run:
 
@@ -203,9 +218,19 @@ When checks run:
 - The last reading is kept, so the figures show right after a reload. A window whose reset time has passed shows 0% until the next check.
 - When Anthropic answers that the check itself was rate-limited, the extension waits until the time it was given before checking that account again.
 
-Each check costs a few tokens of the account's quota and takes a few seconds. On an account that has not been used for a while, the check also starts its 5-hour window.
+A check with a token costs a few tokens of the account's quota and takes a few seconds. On an account that has not been used for a while, it also starts its 5-hour window. A check with `/usage` costs nothing and starts nothing.
 
-**Why not Anthropic's usage endpoint?** Claude Code's `/usage` command reads `/api/oauth/usage`. That endpoint needs the `user:profile` scope, and tokens made by `claude setup-token` only have `user:inference`, so it refuses them.
+### Free usage checks with /usage
+
+A token made by `claude setup-token` cannot run `/usage`. `/usage` reads Anthropic's usage endpoint (`/api/oauth/usage`), which needs the `user:profile` scope, and these tokens only have `user:inference`. A login made with `/login` or `claude auth login` has that scope. So an account can be signed in a second time, only to check its usage:
+
+1. In the account's **⋯** menu, choose **Check usage for free (sign in)…**.
+2. Choose to open the browser or to copy the link, as when you add an account. The extension runs `claude auth login` out of sight, with `CLAUDE_CONFIG_DIR` set to a folder of that account's own. The login is saved there, and Claude Code's own `/login` is not touched. When the account is named with an email, that email is filled in on the sign-in page.
+3. Sign in to the same Claude account and click **Authorize**.
+
+The extension then asks Claude Code who signed in. If the account is named with another email, it asks before keeping the login, because the usage shown would be the other account's. From then on, the account's usage comes from `/usage`. Its token still does the work in Claude Code. The account linked to `/login` needs none of this: it uses Claude Code's own login.
+
+If the login stops working (signed out, expired or revoked), the extension goes back to checking with the token and offers to sign in again. **Stop free usage checks**, in the same menu, signs the login out (`claude auth logout`) and deletes its folder. Removing the account does the same.
 
 ## Remote Control and Claude Code's own login
 
@@ -294,6 +319,8 @@ All commands are in the Command Palette under **Claude Accounts**.
 | Move Account Up… / Move Account Down… | Changes the priority order |
 | Remove Account… | Removes an account and deletes its saved token |
 | Run setup-token in Terminal | Opens `claude setup-token` in a terminal, for the manual way |
+| Check Usage for Free: Sign In to an Account… | Signs an account in with `claude auth login`, so its usage is checked with `/usage` |
+| Stop Free Usage Checks of an Account… | Signs that login out; the account's usage is checked with its token again |
 | Refresh Usage | Checks every account's usage again |
 | Show Log | Opens the extension's log |
 
@@ -312,7 +339,8 @@ All commands are in the Command Palette under **Claude Accounts**.
 
 - **Tokens** are kept in VS Code SecretStorage, which your operating system encrypts. The one exception is the token in use: it has to be in `claudeCode.environmentVariables` for the Claude Code extension to read it, and that setting is plain text in your user `settings.json`. If you use Settings Sync, check whether it syncs that setting.
 - **Tokens never appear in the log,** in notifications or on a command line. Output from Claude Code is cleaned of anything that looks like a token before it is shown or logged.
-- **The extension itself sends nothing anywhere.** It has no telemetry and no server, and makes no network requests of its own. The only network traffic it causes goes through Claude Code, to Anthropic: the sign-in (`claude setup-token`) and the usage checks (`claude -p`).
+- **The extension itself sends nothing anywhere.** It has no telemetry and no server, and makes no network requests of its own. The only network traffic it causes goes through Claude Code, to Anthropic: the sign-ins (`claude setup-token`, `claude auth login`) and the usage checks (`claude -p`).
+- **Usage logins** (see [Free usage checks with /usage](#free-usage-checks-with-usage)) are saved by Claude Code itself, in a folder of each account in VS Code's storage for this extension (`usage-logins/<account id>`). Like `~/.claude`, that is a `.credentials.json` file in the folder on Windows and Linux, and the Keychain on macOS.
 - **Transcripts are read, not changed.** The extension reads new lines of Claude Code's transcript files to find usage-limit and token errors, and reads `~/.claude.json` for the email and name of the `/login` account. It does not modify either.
 - **Removing an account** deletes its saved token from SecretStorage. If it is the account in use, its token stays in `claudeCode.environmentVariables` until you switch to another account or to the login; the confirmation says so.
 

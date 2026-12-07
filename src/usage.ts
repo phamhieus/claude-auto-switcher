@@ -1,6 +1,6 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
-import { parseProbeOutput, redactTokens, UsageWindow } from './core';
+import { parseProbeOutput, parseUsageCommand, redactTokens, UsageWindow } from './core';
 import { killTree, system32 } from './signin';
 
 const PROBE_TIMEOUT_MS = 60_000;
@@ -29,61 +29,159 @@ const PROBE_ARGS = [
   'quota',
 ];
 
+/**
+ * Claude Code's /usage, which it runs itself without asking a model. The other options only matter to a version of Claude
+ * Code that does not know /usage with -p: it sends the text as a prompt, and they keep that request as small as the probe's.
+ */
+const USAGE_COMMAND_ARGS = [
+  '-p',
+  '--safe-mode',
+  '--strict-mcp-config',
+  '--no-session-persistence',
+  '--tools',
+  '',
+  '--model',
+  'haiku',
+  '--max-turns',
+  '1',
+  '--output-format',
+  'json',
+  '--system-prompt',
+  'Reply with the single word OK.',
+  '/usage',
+];
+
 /** Variables that would win over CLAUDE_CODE_OAUTH_TOKEN, or send the probe to another provider. */
 const PROBE_UNSET = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
 
-export type UsageResult = { ok: true; windows: UsageWindow[] } | { ok: false; error: string; retryAt?: number };
+export type UsageResult = { ok: true; windows: UsageWindow[] } | { ok: false; error: string; retryAt?: number; signedOut?: boolean };
+
+interface ClaudeRun {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+  /** Set when claude could not start or took too long. */
+  failure?: string;
+}
 
 /**
- * Reads how much of its 5-hour and weekly windows an account has used, by running `claude -p` with the account's
- * token for one tiny Haiku request: Claude Code reports the windows from the answer's rate-limit headers.
- *
- * Anthropic's usage endpoint (/api/oauth/usage, what Claude Code's /usage reads) cannot be used: it needs the
- * user:profile scope, and tokens from `claude setup-token` only have user:inference, so it answers 403 (or 429,
- * since its rate limit applies before the token is checked).
- *
- * Each check costs a few tokens of the account's quota and a few seconds. The token goes to the claude process in
- * its environment only, never on its command line. workDir is the process's working folder.
+ * Runs claude with these arguments and environment, in workDir (the extension's storage folder: no project settings),
+ * and collects what it prints. cmd /c also finds claude.cmd installs.
  */
-export function fetchUsage(token: string, workDir: string): Promise<UsageResult> {
+function runClaude(args: string[], env: NodeJS.ProcessEnv, workDir: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<ClaudeRun> {
   return new Promise((resolve) => {
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token };
-    for (const name of PROBE_UNSET) delete env[name];
     try {
       fs.mkdirSync(workDir, { recursive: true });
     } catch {
       /* spawn reports it */
     }
-    // The storage folder as working directory: no project settings. cmd /c also finds claude.cmd installs.
     const child =
       process.platform === 'win32'
-        ? spawn(system32('cmd.exe'), ['/d', '/c', 'claude', ...PROBE_ARGS], { env, cwd: workDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-        : spawn('claude', PROBE_ARGS, { env, cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'] });
+        ? spawn(system32('cmd.exe'), ['/d', '/c', 'claude', ...args], { env, cwd: workDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+        : spawn('claude', args, { env, cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let done = false;
-    const finish = (r: UsageResult) => {
+    const finish = (code: number | null, failure?: string) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve(r);
+      resolve({ stdout, stderr, code, failure });
     };
     const timer = setTimeout(() => {
       killTree(child);
-      finish({ ok: false, error: 'Claude Code took too long to report usage' });
-    }, PROBE_TIMEOUT_MS);
+      finish(null, 'Claude Code took too long to answer');
+    }, timeoutMs);
     child.stdout!.on('data', (d: Buffer) => {
       if (stdout.length < PROBE_MAX_OUTPUT) stdout += d.toString('utf8');
     });
     child.stderr!.on('data', (d: Buffer) => {
       if (stderr.length < 4000) stderr += d.toString('utf8');
     });
-    child.on('error', (e) => finish({ ok: false, error: `Could not start Claude Code (${e.message})` }));
-    child.on('close', (code) => {
-      const r = parseProbeOutput(stdout);
-      if (r) return finish(r);
-      const last = redactTokens(stderr).trim().split('\n').pop()?.trim();
-      finish({ ok: false, error: `Claude Code did not report usage${last ? `: ${last.slice(0, 150)}` : ` (exit ${code})`}` });
-    });
+    child.on('error', (e) => finish(null, `Could not start Claude Code (${e.message})`));
+    child.on('close', (code) => finish(code));
   });
+}
+
+/** The last line Claude Code wrote to stderr, with tokens hidden. */
+function lastLine(stderr: string): string | undefined {
+  return redactTokens(stderr).trim().split('\n').pop()?.trim() || undefined;
+}
+
+/**
+ * The environment for claude on a login: configDir as CLAUDE_CONFIG_DIR (Claude Code's own config when undefined), and
+ * nothing that would win over that login.
+ */
+function loginEnv(configDir: string | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of [...PROBE_UNSET, 'CLAUDE_CODE_OAUTH_TOKEN']) delete env[name];
+  if (configDir) env.CLAUDE_CONFIG_DIR = configDir;
+  else delete env.CLAUDE_CONFIG_DIR;
+  return env;
+}
+
+/**
+ * Reads how much of its 5-hour and weekly windows an account has used, by running `claude -p` with the account's
+ * token for one tiny Haiku request: Claude Code reports the windows from the answer's rate-limit headers.
+ *
+ * A setup-token token cannot run /usage (see fetchLoginUsage): /usage reads Anthropic's usage endpoint
+ * (/api/oauth/usage), which needs the user:profile scope, and these tokens only have user:inference.
+ *
+ * Each check costs a few tokens of the account's quota and a few seconds. The token goes to the claude process in
+ * its environment only, never on its command line. workDir is the process's working folder.
+ */
+export async function fetchUsage(token: string, workDir: string): Promise<UsageResult> {
+  const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token };
+  for (const name of PROBE_UNSET) delete env[name];
+  const run = await runClaude(PROBE_ARGS, env, workDir);
+  if (run.failure) return { ok: false, error: run.failure.replace('to answer', 'to report usage') };
+  const r = parseProbeOutput(run.stdout);
+  if (r) return r;
+  const last = lastLine(run.stderr);
+  return { ok: false, error: `Claude Code did not report usage${last ? `: ${last.slice(0, 150)}` : ` (exit ${run.code})`}` };
+}
+
+/**
+ * Reads an account's usage with Claude Code's /usage, on the login saved in configDir (Claude Code's own login when
+ * undefined). /usage runs inside Claude Code and asks no model, so it costs no quota; it needs a login made with
+ * /login or `claude auth login`, whose token has the user:profile scope. signedOut: that folder has no Claude
+ * subscription login (signed out, or the login expired).
+ */
+export async function fetchLoginUsage(configDir: string | undefined, workDir: string): Promise<UsageResult> {
+  const run = await runClaude(USAGE_COMMAND_ARGS, loginEnv(configDir), workDir);
+  if (run.failure) return { ok: false, error: run.failure.replace('to answer', 'to report usage') };
+  const r = parseUsageCommand(run.stdout, Date.now());
+  if (r) return r;
+  const last = lastLine(run.stderr);
+  return { ok: false, error: `Claude Code did not report usage${last ? `: ${last.slice(0, 150)}` : ` (exit ${run.code})`}` };
+}
+
+export interface LoginStatus {
+  loggedIn: boolean;
+  /** claude.ai for a Claude subscription login. */
+  authMethod?: string;
+  email?: string;
+  subscriptionType?: string;
+}
+
+/** What `claude auth status` says about the login in configDir. Rejects when Claude Code gives no answer. */
+export async function loginStatus(configDir: string, workDir: string): Promise<LoginStatus> {
+  const run = await runClaude(['auth', 'status', '--json'], loginEnv(configDir), workDir);
+  if (run.failure) throw new Error(run.failure);
+  let o: any;
+  try {
+    o = JSON.parse(run.stdout);
+  } catch {
+    const last = lastLine(run.stderr);
+    throw new Error(`claude auth status gave no answer${last ? `: ${last.slice(0, 150)}` : ` (exit ${run.code})`}`);
+  }
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  return { loggedIn: o?.loggedIn === true, authMethod: str(o?.authMethod), email: str(o?.email), subscriptionType: str(o?.subscriptionType) };
+}
+
+/** Signs the login in configDir out (`claude auth logout`), so its credentials are deleted wherever Claude Code keeps them. */
+export async function logout(configDir: string, workDir: string): Promise<void> {
+  const run = await runClaude(['auth', 'logout'], loginEnv(configDir), workDir);
+  if (run.failure) throw new Error(run.failure);
+  if (run.code !== 0) throw new Error(`claude auth logout failed${lastLine(run.stderr) ? `: ${lastLine(run.stderr)!.slice(0, 150)}` : ` (exit ${run.code})`}`);
 }

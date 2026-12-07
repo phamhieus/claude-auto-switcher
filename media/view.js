@@ -10,12 +10,14 @@
    * @typedef {{ windows: UsageWindow[], fetchedAt?: number, error?: string, retryAt?: number }} Usage
    * @typedef {{ id: string, label: string, tokenHint: string, enabled: boolean, current: boolean,
    *   health: 'ready'|'limited'|'rejected'|'disabled', limitLabel?: string, limitedUntil?: number,
-   *   windowMs?: number, authError?: string, checking?: boolean, login?: boolean, loginActive?: boolean, usage?: Usage }} Card
+   *   windowMs?: number, authError?: string, checking?: boolean, login?: boolean, loginActive?: boolean,
+   *   usageLogin?: boolean, usageEmail?: string, usage?: Usage }} Card
    * @typedef {{ until: number, label: string, windowMs: number | null }} LoginLimit
    * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string }} SignIn
    * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean,
    *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
    *   loginSignedOut?: boolean, version?: string }} State
+   * @typedef {{ id: string, value: string, fresh?: boolean, suggested?: string }} Editing
    */
 
   /** @type {State | null} */
@@ -29,8 +31,9 @@
   /** @type {{ id: string, to: number } | null} */
   let drag = null;
   /**
-   * The account being renamed in place, and the text typed so far. fresh: a new account being named; its box starts empty.
-   * @type {{ id: string, value: string, fresh?: boolean } | null}
+   * The account being renamed in place, and the text typed so far. fresh: a new account being named; its box starts empty,
+   * or with suggested (the /login email) in it.
+   * @type {Editing | null}
    */
   let editing = null;
   /** True while render swaps the content: a text box removed by it is not being left by the user. */
@@ -52,6 +55,10 @@
     ban: S('<circle cx="8" cy="8" r="5.5"/><path d="M4.1 11.9l7.8-7.8"/>'),
     reset: S('<path d="M3 8a5 5 0 1 0 1.5-3.5M3 2.5v3h3"/>'),
     refresh: S('<path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"/>'),
+    // Something is loading: a faint ring, and an arc that grows, shrinks and turns (.icon-loader in view.css).
+    loader:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">' +
+      '<circle class="loader-track" cx="8" cy="8" r="5.5"/><circle class="loader-arc" cx="8" cy="8" r="5.5" pathLength="100"/></svg>',
     up: S('<path d="M8 13V3M4 7l4-4 4 4"/>'),
     down: S('<path d="M8 3v10M4 9l4 4 4-4"/>'),
     trash: S('<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>'),
@@ -273,7 +280,7 @@
       h(
         'div',
         { class: 'banner-head' },
-        h('span', { class: 'spinner', 'aria-hidden': 'true' }),
+        h('span', { class: 'loader', 'aria-hidden': 'true' }, icon('loader')),
         h(
           'div',
           { class: 'banner-text' },
@@ -324,7 +331,7 @@
     return h(
       'section',
       { class: 'empty', role: 'status' },
-      h('span', { class: 'spinner lg', 'aria-hidden': 'true' }),
+      h('span', { class: 'loader lg', 'aria-hidden': 'true' }, icon('loader')),
       h('h2', { class: 'empty-title', text: si.title }),
       h('p', {
         class: 'empty-desc',
@@ -432,9 +439,9 @@
           h(
             'div',
             { class: 'now-text' },
-            h('div', { class: `now-eyebrow ${lim ? 'warn' : ''}`, text: lim ? 'In use through /login · out of usage' : 'In use through /login' }),
-            h('div', { class: 'now-name', title: [l.label, "Claude Code's own login", name, email].filter(Boolean).join('  ·  '), text: l.label }),
-            h('div', { class: 'now-sub', text: signedInAs(l.label) }),
+            h('div', { class: `now-eyebrow ${lim ? 'warn' : ''}`, text: lim ? 'In use · Claude Code login · out of usage' : 'In use · Claude Code login' }),
+            h('div', { class: 'now-name', title: [l.label, "Claude Code's own login (/login)", name, email].filter(Boolean).join('  ·  '), text: l.label }),
+            h('div', { class: 'now-sub', title: 'Signed in with /login in Claude Code, so Remote Control works.', text: signedInAs(l.label) }),
           ),
         ),
         note,
@@ -464,11 +471,10 @@
       note,
     ];
 
-    /** "Signed in as Hieu · me@example.com. Remote Control works.", leaving out what the label already says. @param {string} label */
+    /** "Hieu · me@example.com · Remote Control on", leaving out what the label already says. @param {string} label */
     function signedInAs(label) {
       const same = (/** @type {string} */ x) => x.toLowerCase() === label.trim().toLowerCase();
-      const who = [name, email].filter((x) => x && !same(x)).join(' · ');
-      return who ? `Signed in as ${who}. Remote Control works.` : 'Remote Control works.';
+      return [name, email].filter((x) => x && !same(x)).concat('Remote Control on').join(' · ');
     }
   }
 
@@ -517,13 +523,14 @@
       h(
         'button',
         {
-          class: `icon-btn${s.usageLoading ? ' spinning' : ''}`,
+          class: `icon-btn${s.usageLoading ? ' is-loading' : ''}`,
           'data-key': 'refresh',
           title: s.usageLoading ? 'Checking usage…' : 'Refresh usage',
           'aria-label': 'Refresh usage',
+          'aria-busy': s.usageLoading ? 'true' : null,
           onClick: () => send('refreshUsage'),
         },
-        icon('refresh'),
+        icon(s.usageLoading ? 'loader' : 'refresh'),
       ),
     );
   }
@@ -533,7 +540,7 @@
     return h(
       'li',
       {
-        class: `card health-${a.health}${a.current ? ' is-current' : ''}`,
+        class: `card health-${a.health}${a.current ? ' is-current' : ''}${a.checking ? ' is-checking' : ''}`,
         tabindex: '0',
         draggable: editing && editing.id === a.id ? 'false' : 'true',
         'data-id': a.id,
@@ -559,7 +566,7 @@
           editing && editing.id === a.id ? nameInput(a) : nameText(a),
           a.login ? h('span', { class: 'tag', title: "The same account as Claude Code's own login (/login)", text: '/login' }) : null,
         ),
-        rowStatus(a),
+        rowSub(a),
       ),
       h(
         'div',
@@ -633,15 +640,17 @@
 
   /** @param {Card} a */
   function nameText(a) {
-    return h('span', { class: 'name', title: `${a.label}  ·  ${a.tokenHint}`, text: a.label });
+    const free = a.usageLogin ? `  ·  usage checked for free${a.usageEmail ? ` as ${a.usageEmail}` : ''}` : '';
+    return h('span', { class: 'name', title: `${a.label}  ·  ${a.tokenHint}${free}`, text: a.label });
   }
 
   /** The name of the account being renamed, as a text box in its place. Enter saves, Escape cancels, leaving it saves. @param {Card} a */
   function nameInput(a) {
-    const ed = /** @type {{ id: string, value: string, fresh?: boolean }} */ (editing);
+    const ed = /** @type {Editing} */ (editing);
     const stop = (/** @type {Event} */ e) => e.stopPropagation(); // the card under it switches on a double click and drags
+    const taken = !!takenBy(ed);
     return h('input', {
-      class: 'name-input',
+      class: `name-input${taken ? ' invalid' : ''}`,
       type: 'text',
       value: ed.value,
       maxlength: '100',
@@ -650,8 +659,18 @@
       placeholder: ed.fresh ? 'Account email or a name' : undefined,
       title: ed.fresh ? `Enter saves. Escape keeps "${a.label}".` : undefined,
       'aria-label': ed.fresh ? `Name for the new account. Enter saves, Escape keeps "${a.label}".` : `New name for ${a.label}. Enter saves, Escape cancels.`,
+      'aria-invalid': taken ? 'true' : undefined,
+      'aria-describedby': 'name-hint-' + a.id,
       onInput: (/** @type {Event} */ e) => {
-        if (editing) editing.value = /** @type {HTMLInputElement} */ (e.currentTarget).value;
+        if (!editing) return;
+        const input = /** @type {HTMLInputElement} */ (e.currentTarget);
+        editing.value = input.value;
+        // Updated in place: a redraw would move the caret.
+        const bad = !!takenBy(editing);
+        input.classList.toggle('invalid', bad);
+        if (bad) input.setAttribute('aria-invalid', 'true');
+        else input.removeAttribute('aria-invalid');
+        document.querySelector(`[data-key="sub:${CSS.escape(a.id)}"]`)?.replaceWith(rowSub(a));
       },
       onKeydown: (/** @type {KeyboardEvent} */ e) => {
         e.stopPropagation();
@@ -673,17 +692,18 @@
   }
 
   /**
-   * Turns the account's name into a text box, with the name selected; for a new account (fresh), an empty box to name it.
-   * @param {string} id @param {boolean} [fresh]
+   * Turns the account's name into a text box, with the name selected; for a new account (fresh), a box to name it, empty
+   * or holding the suggested name, selected.
+   * @param {string} id @param {boolean} [fresh] @param {string} [suggested]
    */
-  function startRename(id, fresh = false) {
+  function startRename(id, fresh = false, suggested) {
     const a = state?.accounts.find((x) => x.id === id);
     if (!a) {
       vscode.postMessage({ type: 'renameEnd', id });
       return;
     }
     if (editing && editing.id !== id) finishRename(true, false);
-    editing = { id, value: fresh ? '' : a.label, fresh };
+    editing = fresh ? { id, value: suggested || '', fresh, suggested } : { id, value: a.label };
     render();
     const input = /** @type {HTMLInputElement | null} */ (document.querySelector(`[data-key="rename:${CSS.escape(id)}"]`));
     input?.focus();
@@ -698,10 +718,13 @@
   function finishRename(save, refocus) {
     const ed = editing;
     if (!ed || !state) return;
+    // Another account has the name: Enter keeps the box open (the line under it says why); leaving it drops the name.
+    const taken = !!takenBy(ed);
+    if (save && taken && refocus) return;
     editing = null;
     const a = state.accounts.find((x) => x.id === ed.id);
     const label = ed.value.trim();
-    if (save && a && label && label !== a.label) {
+    if (save && !taken && a && label && label !== a.label) {
       a.label = label; // shown at once; the extension confirms with the next state
       vscode.postMessage({ type: 'rename', id: ed.id, label });
     }
@@ -713,7 +736,34 @@
     }
     const input = document.querySelector(`[data-key="rename:${CSS.escape(ed.id)}"]`);
     if (a) input?.replaceWith(nameText(a));
+    if (a) document.querySelector(`[data-key="sub:${CSS.escape(ed.id)}"]`)?.replaceWith(rowSub(a));
     document.querySelector(`[data-key="card:${CSS.escape(ed.id)}"]`)?.setAttribute('draggable', 'true');
+  }
+
+  /** The other account already named with what is typed (case and surrounding spaces ignored). @param {Editing} ed */
+  function takenBy(ed) {
+    const name = ed.value.trim().toLowerCase();
+    return name ? state?.accounts.find((x) => x.id !== ed.id && x.label.trim().toLowerCase() === name) : undefined;
+  }
+
+  /**
+   * The line under the name. While the name is edited it can say why the name cannot be saved, or where the suggested
+   * name comes from; otherwise it is the account's status (rowStatus).
+   * @param {Card} a
+   */
+  function rowSub(a) {
+    const ed = editing && editing.id === a.id ? editing : null;
+    const other = ed ? takenBy(ed) : undefined;
+    const suggested = ed?.suggested && ed.value.trim() === ed.suggested;
+    const text = other
+      ? `"${other.label}" already has this name`
+      : suggested
+        ? 'Suggested: your /login email. Keep it only if you signed in to that account.'
+        : null;
+    const el = text ? h('div', { class: `row-sub${other ? ' err' : ''}`, title: text, text }) : rowStatus(a);
+    el.id = 'name-hint-' + a.id;
+    el.setAttribute('data-key', 'sub:' + a.id);
+    return el;
   }
 
   /** @param {State} s */
@@ -840,6 +890,9 @@
     if (!inUse(a)) items.push(['Use this account', 'use', 'swap']);
     items.push(['Rename…', 'rename', 'edit'], ['Update token…', 'updateToken', 'key']);
     items.push(a.login ? ['Unlink from /login', 'toggleLogin', 'link'] : ['This is my /login account', 'toggleLogin', 'link']);
+    // The account linked to /login already checks its usage through the login, for free.
+    if (a.usageLogin) items.push(['Stop free usage checks', 'usageSignOut', 'close']);
+    else if (!a.login) items.push(['Check usage for free (sign in)…', 'usageSignIn', 'external']);
     items.push(a.enabled ? ['Disable', 'disable', 'ban'] : ['Enable', 'enable', 'check']);
     if (a.health === 'limited' || a.health === 'rejected') items.push(['Clear limit or error', 'clearStatus', 'reset']);
     items.push('-', ['Move up', 'moveUp', 'up', '', i === 0], ['Move down', 'moveDown', 'down', '', i === n - 1], '-', ['Remove…', 'remove', 'trash', 'danger']);
@@ -1058,7 +1111,7 @@
       vscode.setState(state);
       render();
     } else if (m && m.type === 'startRename' && typeof m.id === 'string') {
-      startRename(m.id, m.fresh === true);
+      startRename(m.id, m.fresh === true, typeof m.suggested === 'string' ? m.suggested : undefined);
     }
   });
   setInterval(updateClocks, 20_000);

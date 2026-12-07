@@ -11,20 +11,24 @@ import {
   earliestReset,
   formatDuration,
   formatTime,
+  freeDefaultName,
   isAvailable,
   isLimited,
+  isPlainEmail,
   isPlausibleToken,
   lastErrorLine,
   Limit,
   limitLabel,
   loginBlock,
   LoginInfo,
+  nameTakenBy,
   normalizeToken,
   parseLoginInfo,
   pickNext,
   readEnvVar,
   readTokenFromEnvVars,
   sameName,
+  sameQuota,
   TranscriptEvent,
   usageLabel,
   withoutToken,
@@ -32,9 +36,9 @@ import {
 } from './core';
 import { SwitchBroadcast } from './broadcast';
 import { BusySessions } from './busy';
-import { SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
+import { LoginRun, SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
-import { fetchUsage } from './usage';
+import { fetchLoginUsage, fetchUsage, loginStatus, logout, UsageResult } from './usage';
 import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, Using, ViewMessage, ViewState } from './view';
 import { TranscriptWatcher } from './watcher';
 
@@ -49,6 +53,8 @@ const LOGIN_ACCOUNT_KEY = 'claudeAccounts.loginAccount';
 const NO_AUTO_LINK_KEY = 'claudeAccounts.noAutoLink';
 /** "accountUuid|account id" pairs the user was already asked to link by name: each is asked once. */
 const NAME_LINK_ASKED_KEY = 'claudeAccounts.nameLinkAsked';
+/** "id|id" pairs of accounts the user said are not one Claude account, though their usage looked alike. */
+const NOT_SAME_KEY = 'claudeAccounts.notSameAccount';
 /** Said wherever an account token is in use: Claude Code refuses Remote Control on it (the token only has user:inference). */
 const NO_REMOTE_CONTROL = 'Remote Control does not work with an account token: use Claude Code login for it.';
 const USE_LOGIN = 'Use Claude Code Login';
@@ -78,6 +84,9 @@ function chosenSource(arg: unknown): TokenSource[] | undefined {
 /** One answer of a confirmation (see Controller.confirm); run does what it says. */
 type Choice = vscode.QuickPickItem & { run?: () => Promise<unknown> };
 
+/** A browser sign-in that is running: claude setup-token or claude auth login. */
+type SignInRun = { readonly url: Promise<string>; cancel(): void };
+
 export function activate(ctx: vscode.ExtensionContext): void {
   const controller = new Controller(ctx);
   ctx.subscriptions.push(controller);
@@ -103,13 +112,16 @@ class Controller implements vscode.Disposable {
   private switchQueue: Promise<unknown> = Promise.resolve();
   private lastNoneLeftWarn = 0;
   private ticking = false;
-  private signIn?: { run: SetupTokenRun; state: SignInState };
+  private signIn?: { run: SignInRun; state: SignInState };
   /** Accounts whose usage check is queued or running. */
   private readonly usageChecking = new Set<string>();
   /** Claude Code's /login account, from its global config. undefined: not read yet or unreadable; null: nobody signed in. */
   private loginInfo: LoginInfo | null | undefined;
   /** File, mtime and size of the global config when it was last read. */
   private loginInfoStamp = '';
+  /** Pairs of accounts already asked about this session (see findSameAccounts), and whether a question is open. */
+  private readonly sameAsked = new Set<string>();
+  private sameAsking = false;
 
   constructor(private readonly ctx: vscode.ExtensionContext) {
     this.store = new AccountStore(ctx);
@@ -455,6 +467,13 @@ class Controller implements vscode.Disposable {
       // Renamed where the name is shown in the view.
       const label = m.label.trim().slice(0, 100);
       if (!label || !this.store.get(m.id)) return;
+      // The view refuses such a name already; this catches a list that changed meanwhile.
+      const other = nameTakenBy(this.store.list(), label, m.id);
+      if (other) {
+        void vscode.window.showWarningMessage(`"${other.label}" already has this name. Each account needs its own name.`);
+        this.render();
+        return;
+      }
       await this.store.update(m.id, (x) => (x.label = label));
       await this.autoLinkLogin();
       return;
@@ -857,9 +876,8 @@ class Controller implements vscode.Disposable {
     for (const a of due) this.usageChecking.add(a.id);
     this.render();
     const check = async (a: Account) => {
-      const token = await this.store.getToken(a.id);
-      if (!token) return;
-      const r = await fetchUsage(token, this.ctx.globalStorageUri.fsPath);
+      const r = await this.readUsage(a);
+      if (!r) return;
       // From here to the update call nothing awaits, so checks finishing together cannot overwrite each other's entries.
       const at = Date.now();
       const all = this.usageEntries();
@@ -888,6 +906,141 @@ class Controller implements vscode.Disposable {
     };
     await Promise.all(Array.from({ length: Math.min(USAGE_PARALLEL, queue.length) }, worker));
     this.render();
+    this.findSameAccounts();
+  }
+
+  /**
+   * One account's usage. Where a login of the account exists, Claude Code's /usage reads it without spending quota: the
+   * account's own usage login (see cmdUsageSignIn), or Claude Code's own login for the account linked to it. Otherwise,
+   * or when that login is gone, one Haiku request with its token (fetchUsage). Undefined without a token to fall back on.
+   */
+  private async readUsage(a: Account): Promise<UsageResult | undefined> {
+    const work = this.ctx.globalStorageUri.fsPath;
+    if (a.usageLogin) {
+      const dir = this.usageLoginDir(a.id);
+      const r = await fetchLoginUsage(dir, work);
+      if (r.ok || !r.signedOut) return r;
+      // Only a login Claude Code says is gone is dropped, not one that failed to answer once.
+      const status = await loginStatus(dir, work).catch(() => undefined);
+      if (status?.loggedIn !== false) return { ok: false, error: r.error };
+      // Signed out, expired or revoked: its token reads the usage again, and the user may sign in again.
+      this.log.warn(`The usage sign-in of "${a.label}" no longer works (${r.error}). Its usage is read with its token again.`);
+      await this.store.update(a.id, (x) => delete x.usageLogin);
+      void fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      void vscode.window
+        .showWarningMessage(`The usage sign-in of "${a.label}" no longer works, so checking its usage spends a little of its quota again.`, 'Sign In Again')
+        .then((pick) => {
+          if (pick) void vscode.commands.executeCommand('claudeAccounts.usageSignIn', { id: a.id });
+        });
+    } else if (this.usesLogin(a)) {
+      const r = await fetchLoginUsage(this.claudeConfigDir(), work);
+      if (r.ok || !r.signedOut) return r;
+    }
+    const token = await this.store.getToken(a.id);
+    return token ? fetchUsage(token, work) : undefined;
+  }
+
+  /** The Claude Code config folder (CLAUDE_CONFIG_DIR) that holds an account's usage login. */
+  private usageLoginDir(id: string): string {
+    return path.join(this.ctx.globalStorageUri.fsPath, 'usage-logins', id);
+  }
+
+  /** Signs an account's usage login out and deletes its folder. Errors are logged, not thrown: the account goes on without it. */
+  private async dropUsageLogin(a: Account): Promise<void> {
+    const dir = this.usageLoginDir(a.id);
+    try {
+      await logout(dir, this.ctx.globalStorageUri.fsPath);
+    } catch (e) {
+      this.log.warn(`Usage sign-in of "${a.label}": ${(e as Error).message}`);
+    }
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch((e) => this.log.warn(`Could not delete ${dir}: ${(e as Error).message}`));
+  }
+
+  /**
+   * Looks for two accounts whose latest readings look like one Claude account's (sameQuota): two tokens of one account,
+   * for example one added twice. Claude Code cannot say which account a token belongs to, so this asks before merging:
+   * one pair at a time, each pair once a session, and never again a pair the user said differs.
+   */
+  private findSameAccounts(): void {
+    if (this.sameAsking) return;
+    const entries = this.usageEntries();
+    const list = this.store.list();
+    const notSame = this.ctx.globalState.get<string[]>(NOT_SAME_KEY) ?? [];
+    const now = Date.now();
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        // The account added first keeps its row; the later one is merged into it.
+        const [keep, drop] = (list[j].addedAt ?? 0) < (list[i].addedAt ?? 0) ? [list[j], list[i]] : [list[i], list[j]];
+        const pair = [keep.id, drop.id].sort().join('|');
+        if (notSame.includes(pair) || this.sameAsked.has(pair)) continue;
+        if (!sameQuota(entries[keep.id], entries[drop.id], now)) continue;
+        this.sameAsked.add(pair);
+        this.askMerge(keep, drop, pair);
+        return;
+      }
+    }
+  }
+
+  private askMerge(keep: Account, drop: Account, pair: string): void {
+    this.sameAsking = true;
+    this.log.info(`"${drop.label}" and "${keep.label}" report the same usage and reset times: probably one Claude account.`);
+    // Not awaited: it runs after a usage check, which must not wait for the user.
+    void vscode.window
+      .showWarningMessage(
+        `"${drop.label}" looks like the same Claude account as "${keep.label}": both report the same usage and reset times. ` +
+          `Merge them? "${keep.label}" keeps its name and place and takes the token of "${drop.label}", which is removed.`,
+        'Merge',
+        'Not the Same',
+      )
+      .then(async (pick) => {
+        this.sameAsking = false;
+        if (pick === 'Merge') {
+          await this.queued(() => this.mergeAccounts(keep.id, drop.id));
+        } else if (pick === 'Not the Same') {
+          const notSame = this.ctx.globalState.get<string[]>(NOT_SAME_KEY) ?? [];
+          await this.ctx.globalState.update(NOT_SAME_KEY, [...notSame, pair].slice(-50));
+        }
+        this.findSameAccounts(); // another pair may be waiting
+      });
+  }
+
+  /**
+   * Merges two entries of one Claude account: keep takes drop's token (the newer one, or the one in use) and the limits of
+   * both, since they share one quota; drop is removed. Runs in the switch queue: it may write the token setting.
+   */
+  private async mergeAccounts(keepId: string, dropId: string): Promise<void> {
+    // The answer may come late: both must still be there.
+    const keep = this.store.get(keepId);
+    const drop = this.store.get(dropId);
+    if (!keep || !drop) return;
+    const token = await this.store.getToken(drop.id);
+    if (!token) return;
+    const keepInUse = this.currentId === keep.id;
+    await this.store.setToken(keep.id, token);
+    await this.store.update(keep.id, (x) => {
+      if ((drop.limitedUntil ?? 0) > (x.limitedUntil ?? 0)) {
+        x.limitedUntil = drop.limitedUntil;
+        x.limitType = drop.limitType;
+      }
+      // The token's rejection goes with the token.
+      if (drop.authFailedAt !== undefined) {
+        x.authFailedAt = drop.authFailedAt;
+        x.authError = drop.authError;
+      }
+    });
+    if (drop.login && !keep.login) await this.store.setLoginAccount(keep.id);
+    await this.store.remove(drop.id);
+    // Its usage login lives in a folder named after it; keep can sign in for usage itself.
+    if (drop.usageLogin) await this.dropUsageLogin(drop);
+    // The setting held keep's old token: new sessions get the token keep has now (the same Claude account).
+    if (keepInUse) await this.writeToken(token);
+    this.watcher?.reassign(drop.id, keep.id);
+    const usage = this.usageEntries();
+    delete usage[drop.id];
+    await this.ctx.globalState.update(USAGE_KEY, usage);
+    await this.refreshCurrent();
+    this.log.info(`Merged "${drop.label}" into "${keep.label}": one Claude account.`);
+    void vscode.window.showInformationMessage(`Merged "${drop.label}" into "${keep.label}".`);
   }
 
   // ---------------------------------------------------------------- commands
@@ -949,6 +1102,8 @@ class Controller implements vscode.Disposable {
     reg('claudeAccounts.remove', (arg) => this.cmdRemove(arg));
     reg('claudeAccounts.runSetupToken', () => this.cmdRunSetupToken());
     reg('claudeAccounts.showLog', () => this.log.show());
+    reg('claudeAccounts.usageSignIn', (arg) => this.cmdUsageSignIn(arg));
+    reg('claudeAccounts.usageSignOut', (arg) => this.cmdUsageSignOut(arg));
     // From an account row the webview passes { id }: check only that account. From the title bar or the palette: all of them.
     reg('claudeAccounts.refreshUsage', (arg) => {
       const id = (arg as { id?: unknown } | undefined)?.id;
@@ -987,20 +1142,40 @@ class Controller implements vscode.Disposable {
     return isPlausibleToken(token) ? token : undefined;
   }
 
-  private askLabel(title: string, value: string): Thenable<string | undefined> {
+  /** Asks for an account's name, refusing one another account has. exceptId: the account being renamed. */
+  private askLabel(title: string, value: string, exceptId?: string, prompt = 'Display name, for example the account email'): Thenable<string | undefined> {
     return vscode.window
       .showInputBox({
         title,
-        prompt: 'Display name, for example the account email',
+        prompt,
         value,
         ignoreFocusOut: true,
-        validateInput: (v) => (v.trim() ? null : 'Enter a name'),
+        validateInput: (v) => {
+          if (!v.trim()) return 'Enter a name';
+          const other = nameTakenBy(this.store.list(), v, exceptId);
+          return other ? `"${other.label}" already has this name` : null;
+        },
       })
       .then((v) => v?.trim() || undefined);
   }
 
-  /** Asks how to get the token when there is more than one way. */
-  private async chooseTokenSource(title: string, sources: TokenSource[]): Promise<TokenSource | undefined> {
+  /**
+   * The name offered for a new account: the /login email, when no account has that name and none is linked to the
+   * login, so the account just added may be that one. Named so, it is linked to the login on its own.
+   */
+  private suggestedName(exceptId?: string): string | undefined {
+    const email = this.loginInfo?.email;
+    if (!email) return undefined;
+    const others = this.store.list().filter((a) => a.id !== exceptId);
+    return others.some((a) => a.login) || nameTakenBy(others, email) ? undefined : email;
+  }
+
+  /** Asks how to get the token (or sign in) when there is more than one way. */
+  private async chooseTokenSource(
+    title: string,
+    sources: TokenSource[],
+    placeHolder = 'How do you want to get the token?',
+  ): Promise<TokenSource | undefined> {
     if (sources.length === 1) return sources[0];
     type Item = vscode.QuickPickItem & { source: TokenSource };
     const all: Item[] = [
@@ -1018,7 +1193,7 @@ class Controller implements vscode.Disposable {
     ];
     const picked = await vscode.window.showQuickPick(
       all.filter((i) => sources.includes(i.source)),
-      { title, placeHolder: 'How do you want to get the token?', ignoreFocusOut: true },
+      { title, placeHolder, ignoreFocusOut: true },
     );
     return picked?.source;
   }
@@ -1037,12 +1212,29 @@ class Controller implements vscode.Disposable {
    * Runs `claude setup-token` out of sight, hands its sign-in link to the browser (or the clipboard),
    * and returns the token it prints once the user has signed in.
    */
-  private async signInWithBrowser(title: string, openBrowser: boolean): Promise<string | undefined> {
+  private signInWithBrowser(title: string, openBrowser: boolean): Promise<string | undefined> {
+    return this.browserSignIn(title, openBrowser, 'claude setup-token', () => {
+      const run = new SetupTokenRun(this.ctx.globalStorageUri.fsPath, SIGN_IN_TIMEOUT_MS);
+      return { run, result: run.token };
+    });
+  }
+
+  /**
+   * One sign-in in the browser, shown in a notification and in the Accounts view: start begins the claude command,
+   * whose sign-in link goes to the browser (or the clipboard). Resolves with the command's result, or undefined when the
+   * sign-in was cancelled or failed (the user is told). Only one sign-in runs at a time.
+   */
+  private async browserSignIn<T>(
+    title: string,
+    openBrowser: boolean,
+    program: string,
+    start: () => { run: SignInRun; result: Promise<T> },
+  ): Promise<T | undefined> {
     if (this.signIn) {
       void vscode.window.showInformationMessage('Another sign-in is still running. Finish or cancel it first.');
       return undefined;
     }
-    const run = new SetupTokenRun(this.ctx.globalStorageUri.fsPath, SIGN_IN_TIMEOUT_MS);
+    const { run, result } = start();
     this.signIn = { run, state: { title, stage: 'starting' } };
     this.render();
     try {
@@ -1050,7 +1242,7 @@ class Controller implements vscode.Disposable {
         { location: vscode.ProgressLocation.Notification, title, cancellable: true },
         async (progress, cancel) => {
           cancel.onCancellationRequested(() => run.cancel());
-          progress.report({ message: 'starting claude setup-token…' });
+          progress.report({ message: `starting ${program}…` });
           run.url.then(
             async (url) => {
               this.log.info(`Sign-in link: ${url}`);
@@ -1059,24 +1251,24 @@ class Controller implements vscode.Disposable {
             },
             () => undefined,
           );
-          const token = await run.token;
-          this.log.info('Browser sign-in succeeded.');
-          return token;
+          const value = await result;
+          this.log.info(`Browser sign-in (${program}) succeeded.`);
+          return value;
         },
       );
     } catch (e) {
       if (e instanceof SignInCancelled) {
-        this.log.info('Browser sign-in cancelled.');
+        this.log.info(`Browser sign-in (${program}) cancelled.`);
         return undefined;
       }
       const screen = e instanceof SignInFailed ? e.screen : '';
-      this.log.error(`Browser sign-in failed: ${(e as Error).message}`);
-      if (screen) this.log.info(`claude setup-token screen:\n${screen}`);
+      this.log.error(`Browser sign-in (${program}) failed: ${(e as Error).message}`);
+      if (screen) this.log.info(`${program} screen:\n${screen}`);
       const detail = lastErrorLine(screen);
+      const setupToken = program === 'claude setup-token';
       const pick = await vscode.window.showErrorMessage(
         `Sign-in failed: ${(e as Error).message}${detail ? ` (${detail})` : ''}`,
-        'Run in Terminal',
-        'Show Log',
+        ...(setupToken ? ['Run in Terminal', 'Show Log'] : ['Show Log']),
       );
       if (pick === 'Run in Terminal') await vscode.commands.executeCommand('claudeAccounts.runSetupToken');
       else if (pick === 'Show Log') this.log.show();
@@ -1109,22 +1301,30 @@ class Controller implements vscode.Disposable {
       void vscode.window.showInformationMessage(`This token is already in the list as "${existing.label}".`);
       return;
     }
-    const fallback = `Account ${this.store.list().length + 1}`;
+    const fallback = freeDefaultName(this.store.list());
     // With the Accounts view open, the new account shows in the list and is named there, like a rename.
     const inView = this.view.visible;
     let label = fallback;
     if (!inView) {
-      const typed = await this.askLabel('Name the account (for example its email)', fallback);
+      const suggested = this.suggestedName();
+      const typed = await this.askLabel(
+        'Name the account (for example its email)',
+        suggested ?? fallback,
+        undefined,
+        suggested ? 'Suggested: your /login email. Keep it only if you signed in to that account.' : undefined,
+      );
       // A pasted token is still on the clipboard; a token from sign-in exists nowhere else, so keep it.
       if (!typed && source === 'paste') return;
       label = typed || fallback;
     }
     const account = await this.store.add(label, token);
     await this.refreshCurrent();
-    const naming = inView ? this.nameInView(account.id) : undefined;
+    const naming = inView ? this.nameInView(account.id, this.suggestedName(account.id)) : undefined;
     const named = naming ? await naming : undefined;
-    if (named) label = named; // saved, and checked against the login, by the rename message
+    if (named) label = this.store.get(account.id)?.label ?? label; // saved, and checked against the login, by the rename message
     else await this.autoLinkLogin();
+    // Read every account's usage together, so a token of an account already in the list shows up (findSameAccounts).
+    void this.refreshUsage(true);
     if (this.currentId === account.id) {
       void vscode.window.showInformationMessage(`Added "${label}". It is the account in use.`);
       return;
@@ -1133,11 +1333,11 @@ class Controller implements vscode.Disposable {
     if (pick) await this.useAccount(this.store.get(account.id) ?? account);
   }
 
-  /** Shows the new account in the view and lets the user name it there. Undefined when the view is not open. */
-  private nameInView(id: string): Promise<string | undefined> | undefined {
+  /** Shows the new account in the view and lets the user name it there, offering suggested. Undefined when the view is not open. */
+  private nameInView(id: string, suggested?: string): Promise<string | undefined> | undefined {
     this.render();
     if (!this.view.visible) return undefined;
-    return Promise.resolve(vscode.commands.executeCommand(`${AccountsView.id}.focus`)).then(() => this.view.askName(id));
+    return Promise.resolve(vscode.commands.executeCommand(`${AccountsView.id}.focus`)).then(() => this.view.askName(id, suggested));
   }
 
   private async cmdImportCurrent(): Promise<void> {
@@ -1151,7 +1351,7 @@ class Controller implements vscode.Disposable {
       void vscode.window.showInformationMessage(`The token in use is already in the list as "${existing.label}".`);
       return;
     }
-    const label = await this.askLabel('Name the account in use', `Account ${this.store.list().length + 1}`);
+    const label = await this.askLabel('Name the account in use', freeDefaultName(this.store.list()));
     if (!label) return;
     await this.store.add(label, token);
     await this.refreshCurrent();
@@ -1357,7 +1557,7 @@ class Controller implements vscode.Disposable {
       await vscode.commands.executeCommand(`${AccountsView.id}.focus`);
       if (this.view.startRename(a.id)) return;
     }
-    const label = await this.askLabel(`Rename "${a.label}"`, a.label);
+    const label = await this.askLabel(`Rename "${a.label}"`, a.label, a.id);
     if (!label) return;
     await this.store.update(a.id, (x) => (x.label = label));
     await this.autoLinkLogin();
@@ -1389,11 +1589,84 @@ class Controller implements vscode.Disposable {
     const why =
       a.id === this.currentId
         ? 'It is the account in use: its token stays in claudeCode.environmentVariables until you switch'
-        : 'Its saved token is deleted too. Add it again to undo';
+        : `Its saved token${a.usageLogin ? ' and its usage sign-in are' : ' is'} deleted too. Add it again to undo`;
     const ok = await this.confirm(`Remove "${a.label}"?`, why, [{ label: `Remove "${a.label}"` }]);
     if (!ok) return;
     await this.store.remove(a.id);
+    if (a.usageLogin) await this.dropUsageLogin(a);
     await this.refreshCurrent();
+  }
+
+  /**
+   * Signs an account in a second time, with `claude auth login` in a Claude Code config folder of its own, so its usage is
+   * read with /usage there, which costs no quota (see readUsage). The account's token still does the work in Claude Code.
+   * The login cannot be matched to the token (the token cannot read its profile), so when the account is named with an
+   * email, that email is filled in on the sign-in page, and a login to another email is kept only if the user says so.
+   */
+  private async cmdUsageSignIn(arg: unknown): Promise<void> {
+    const a = await this.resolve(arg, 'Pick the account to sign in to, to check its usage for free', (x) => !x.usageLogin);
+    if (!a) return;
+    // Before the folder below is cleared: a running sign-in may be writing to it.
+    if (this.signIn) {
+      void vscode.window.showInformationMessage('Another sign-in is still running. Finish or cancel it first.');
+      return;
+    }
+    const work = this.ctx.globalStorageUri.fsPath;
+    const dir = this.usageLoginDir(a.id);
+    const title = `Sign In to Check Usage of "${a.label}"`;
+    const source = await this.chooseTokenSource(title, ['openBrowser', 'copyLink'], `How do you want to sign in to "${a.label}"?`);
+    if (!source) return;
+    const email = isPlainEmail(a.label) ? a.label.trim() : undefined;
+    // A folder left from an earlier try may hold another account's login.
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    const ok = await this.browserSignIn(title, source === 'openBrowser', 'claude auth login', () => {
+      const run = new LoginRun(work, dir, email, SIGN_IN_TIMEOUT_MS);
+      return { run, result: run.done.then(() => true) };
+    });
+    if (!ok) {
+      await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      return;
+    }
+    const status = await loginStatus(dir, work).catch((e: Error) => {
+      this.log.error(`Usage sign-in of "${a.label}": ${e.message}`);
+      return undefined;
+    });
+    const now = this.store.get(a.id); // the account may have been removed meanwhile
+    if (!now || !status?.loggedIn || status.authMethod !== 'claude.ai') {
+      await this.dropUsageLogin(a);
+      if (now) {
+        void vscode.window.showErrorMessage(
+          status?.loggedIn ? 'That sign-in is not a Claude subscription (Pro, Max, Team), so it has no usage limits to check.' : 'Claude Code did not save the sign-in.',
+        );
+      }
+      return;
+    }
+    const who = status.email ?? 'an account with no email';
+    if (email && status.email && !sameName(email, status.email)) {
+      const keep = await this.confirm(
+        `Signed in as ${who}, not ${email}. Keep it for "${now.label}"?`,
+        `The usage shown for "${now.label}" would be the usage of ${who}. Keep it only if both are one Claude account.`,
+        [{ label: 'Keep' }],
+      );
+      if (!keep) {
+        await this.dropUsageLogin(now);
+        return;
+      }
+    }
+    await this.store.update(a.id, (x) => (x.usageLogin = { email: status.email }));
+    this.log.info(`Usage sign-in of "${now.label}": ${who}. Its usage is read with /usage from now on.`);
+    void vscode.window.showInformationMessage(`"${now.label}" (${who}) now checks its usage with /usage, without spending its quota.`);
+    await this.refreshUsage(true, a.id);
+  }
+
+  /** Signs an account's usage login out: its usage is read with its token again, which costs a little quota. */
+  private async cmdUsageSignOut(arg: unknown): Promise<void> {
+    const a = await this.resolve(arg, 'Pick the account to stop checking usage for free', (x) => !!x.usageLogin);
+    if (!a?.usageLogin) return;
+    await this.store.update(a.id, (x) => delete x.usageLogin);
+    await this.dropUsageLogin(a);
+    this.log.info(`Usage sign-in of "${a.label}" removed.`);
+    void vscode.window.showInformationMessage(`"${a.label}" checks its usage with its token again, which spends a little of its quota.`);
   }
 
   private async cmdRunSetupToken(): Promise<void> {

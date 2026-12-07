@@ -11,21 +11,27 @@ import {
   findSetupToken,
   formatDuration,
   formatTime,
+  freeDefaultName,
   health,
+  isPlainEmail,
   isPlausibleToken,
   lastErrorLine,
   loginBlock,
   limitLabel,
   limitWindowMs,
+  nameTakenBy,
   normalizeToken,
   parseLoginInfo,
   parseSignInUrl,
   parseTranscriptLine,
   parseProbeOutput,
+  parseResetTime,
+  parseUsageCommand,
   pickNext,
   readTokenFromEnvVars,
   redactTokens,
   sameName,
+  sameQuota,
   TOKEN_VAR,
   withoutToken,
   withToken,
@@ -154,6 +160,38 @@ test('accountForName matches any of the names, and only when one account matches
   assert.equal(accountForName(list, ['Nobody', 'Pham Hieu'])?.id, 'c', 'full name');
   assert.equal(accountForName(list, ['Hieu', 'Pham Hieu']), undefined, 'two accounts match');
   assert.equal(accountForName(list, [undefined, '']), undefined);
+});
+
+test('nameTakenBy finds another account with the name; freeDefaultName skips names in use', () => {
+  const acc = (id: string, label: string): Account => ({ id, label, enabled: true, tokenHint: '…', addedAt: 0 });
+  const list = [acc('a', 'me@example.com'), acc('b', 'Account 3')];
+  assert.equal(nameTakenBy(list, ' ME@example.com')?.id, 'a');
+  assert.equal(nameTakenBy(list, 'me@example.com', 'a'), undefined, 'its own name');
+  assert.equal(nameTakenBy(list, 'other@example.com'), undefined);
+  assert.equal(nameTakenBy(list, '  '), undefined);
+  assert.equal(freeDefaultName(list), 'Account 4', 'Account 3 is taken');
+  assert.equal(freeDefaultName([]), 'Account 1');
+});
+
+test('sameQuota matches two readings of one quota, and not unused or different accounts', () => {
+  const now = 1796630000000;
+  const read = (five: number, week: number, weekReset = 1797195600000, at = now - 60_000) => ({
+    fetchedAt: at,
+    windows: [
+      { key: 'five_hour', percent: five, resetsAt: 1796643600000 },
+      { key: 'seven_day', percent: week, resetsAt: weekReset },
+    ],
+  });
+  assert.equal(sameQuota(read(67, 16), read(67, 16), now), true, 'two tokens of one account, read together');
+  assert.equal(sameQuota(read(67, 16), read(67.8, 16.4, undefined, now - 30_000), now), true, 'within a point');
+  assert.equal(sameQuota(read(67, 16), read(0, 31, 1796990400000), now), false, 'same 5-hour reset, other weekly window');
+  assert.equal(sameQuota(read(67, 16), read(64, 16), now), false, 'different usage');
+  assert.equal(sameQuota(read(0, 0), read(0, 0), now), false, 'unused: windows started together by the checks');
+  assert.equal(sameQuota(read(67, 16), read(67, 16, undefined, now - 10 * 60_000), now), false, 'read too far apart');
+  const fiveOnly = { fetchedAt: now, windows: [{ key: 'five_hour', percent: 67, resetsAt: 1796643600000 }] };
+  assert.equal(sameQuota(read(67, 16), fiveOnly, now), false, 'no weekly window');
+  assert.equal(sameQuota(read(67, 16), undefined, now), false);
+  assert.equal(sameQuota(read(67, 16), read(67, 16), 1796643600000), false, 'the 5-hour window is over');
 });
 
 test('sameName ignores case and surrounding spaces, nothing else', () => {
@@ -391,6 +429,85 @@ test('parseProbeOutput explains failures', () => {
   });
   assert.equal(parseProbeOutput(''), undefined);
   assert.equal(parseProbeOutput("'claude' is not recognized as an internal or external command"), undefined);
+});
+
+/** What `claude -p "/usage" --output-format json` prints, with this text as the result. */
+const usageResult = (text: string, extra: object = {}) =>
+  line({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, total_cost_usd: 0, result: text, local_command: 'usage', ...extra });
+
+test('parseResetTime reads /usage reset times in the time zone they name', () => {
+  const now = Date.UTC(2026, 11, 7, 13, 30); // Dec 7, 2026, 20:30 in Ho Chi Minh City (UTC+7)
+  assert.equal(parseResetTime('Dec 8, 1am (Asia/Ho_Chi_Minh)', now), Date.UTC(2026, 11, 7, 18, 0));
+  assert.equal(parseResetTime('Dec 14, 4:30pm (Asia/Ho_Chi_Minh)', now), Date.UTC(2026, 11, 14, 9, 30));
+  assert.equal(parseResetTime('Dec 9, 12am (UTC)', now), Date.UTC(2026, 11, 9, 0, 0));
+  assert.equal(parseResetTime('Dec 9, 12pm (UTC)', now), Date.UTC(2026, 11, 9, 12, 0));
+  // The year shows only when it is not this year.
+  assert.equal(parseResetTime('Jan 2, 2027, 4am (UTC)', now), Date.UTC(2027, 0, 2, 4, 0));
+  // Daylight saving time: New York is UTC-4 in July, UTC-5 in December.
+  assert.equal(parseResetTime('Jul 4, 9am (America/New_York)', Date.UTC(2026, 6, 1)), Date.UTC(2026, 6, 4, 13, 0));
+  assert.equal(parseResetTime('Dec 24, 9am (America/New_York)', now), Date.UTC(2026, 11, 24, 14, 0));
+  // A time alone is the next one to come.
+  assert.equal(parseResetTime('9pm (UTC)', now), Date.UTC(2026, 11, 7, 21, 0));
+  assert.equal(parseResetTime('1pm (UTC)', now), Date.UTC(2026, 11, 8, 13, 0));
+  // Without a zone this Node knows, local time.
+  assert.equal(parseResetTime('Dec 8, 1am (Nowhere/Nothing)', now), new Date(2026, 11, 8, 1, 0).getTime());
+  assert.equal(parseResetTime('Dec 8, 1am', now), new Date(2026, 11, 8, 1, 0).getTime());
+  assert.equal(parseResetTime('soon', now), undefined);
+  assert.equal(parseResetTime('Foo 8, 1am (UTC)', now), undefined);
+});
+
+test('parseUsageCommand reads the windows /usage prints', () => {
+  const now = Date.UTC(2026, 11, 7, 13, 30);
+  const text = [
+    'You are currently using your subscription to power your Claude Code usage',
+    '',
+    'Current session: 7% used · resets Dec 8, 1am (Asia/Ho_Chi_Minh)',
+    'Current week (all models): 22% used · resets Dec 14, 4am (Asia/Ho_Chi_Minh)',
+    'Current week (Sonnet only): 100% used · resets Dec 14, 4am (Asia/Ho_Chi_Minh)',
+    'Current week (Haiku): 3% used · resets Dec 14, 4am (Asia/Ho_Chi_Minh)',
+    '',
+    "What's contributing to your usage?",
+    'Last 24h · 1693 requests · 10 sessions',
+    '  78%  Start fresh when you switch tasks · run /clear',
+  ].join('\n');
+  assert.deepEqual(parseUsageCommand(usageResult(text), now), {
+    ok: true,
+    windows: [
+      { key: 'five_hour', percent: 7, resetsAt: Date.UTC(2026, 11, 7, 18, 0) },
+      { key: 'seven_day', percent: 22, resetsAt: Date.UTC(2026, 11, 13, 21, 0) },
+      { key: 'seven_day_sonnet', percent: 100, resetsAt: Date.UTC(2026, 11, 13, 21, 0) },
+    ],
+  });
+  // A window not started yet has no reset time.
+  assert.deepEqual(parseUsageCommand(usageResult('Current session: 0% used'), now), { ok: true, windows: [{ key: 'five_hour', percent: 0, resetsAt: undefined }] });
+});
+
+test('parseUsageCommand explains when there is nothing to read', () => {
+  const now = Date.UTC(2026, 11, 7, 13, 30);
+  const cost = 'Total cost:            $0.0000\nTotal duration (API):  0s\nUsage:                 0 input, 0 output, 0 cache read, 0 cache write';
+  assert.deepEqual(parseUsageCommand(usageResult(cost), now), { ok: false, error: 'Not signed in to a Claude subscription', signedOut: true });
+  assert.deepEqual(parseUsageCommand(usageResult('You are currently using your subscription to power your Claude Code usage\n\nFailed to load usage data'), now), {
+    ok: false,
+    error: 'Claude Code: Failed to load usage data',
+  });
+  // An older Claude Code sent "/usage" to the model.
+  assert.deepEqual(parseUsageCommand(line({ type: 'result', is_error: false, num_turns: 1, result: 'OK' }), now), {
+    ok: false,
+    error: 'This version of Claude Code cannot run /usage with -p: update Claude Code',
+  });
+  // The result is found after other output.
+  assert.ok(parseUsageCommand(`warning: something\n${usageResult('Current session: 5% used')}\n`, now)?.ok);
+  assert.equal(parseUsageCommand('', now), undefined);
+  assert.equal(parseUsageCommand("'claude' is not recognized as an internal or external command", now), undefined);
+});
+
+test('isPlainEmail accepts emails safe to fill in and to pass through cmd.exe', () => {
+  assert.equal(isPlainEmail('me.work+claude@example.co'), true);
+  assert.equal(isPlainEmail(' me@example.com '), true);
+  assert.equal(isPlainEmail('Account 1'), false);
+  assert.equal(isPlainEmail('a&b@example.com'), false);
+  assert.equal(isPlainEmail('a%PATH%@example.com'), false);
+  assert.equal(isPlainEmail('me@localhost'), false);
 });
 
 test('formatDuration counts down like the view: minutes, hours and minutes, days and hours', () => {

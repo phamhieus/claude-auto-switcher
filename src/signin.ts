@@ -3,7 +3,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
-import { findSetupToken, parseSignInUrl, redactTokens } from './core';
+import { findSetupToken, isPlainEmail, parseSignInUrl, redactTokens } from './core';
 import { Screen } from './screen';
 
 /** Wide enough that the token (about 110 characters) is drawn on one line. */
@@ -142,9 +142,115 @@ export class SetupTokenRun {
   }
 }
 
+/**
+ * Runs `claude auth login` with CLAUDE_CONFIG_DIR set to configDir and no visible terminal, so the login is saved in that
+ * folder only: Claude Code's own login (/login) is not touched. Unlike setup-token it needs no terminal: it prints the
+ * address and waits for the browser to come back to it. BROWSER hands the address to the extension, as for SetupTokenRun.
+ * Such a login can run /usage (its token has the user:profile scope), which a setup-token token cannot.
+ */
+export class LoginRun {
+  /** Resolves with the sign-in address once claude asks for a browser. */
+  readonly url: Promise<string>;
+  /** Resolves once claude auth login has saved the login. Rejects with SignInCancelled or SignInFailed. */
+  readonly done: Promise<void>;
+  private resolveUrl!: (url: string) => void;
+  private rejectUrl!: (e: Error) => void;
+  private resolveDone!: () => void;
+  private rejectDone!: (e: Error) => void;
+  private output = '';
+  private readonly urlFile: string;
+  private readonly child: ChildProcess;
+  private readonly poll: NodeJS.Timeout;
+  private readonly deadline: NodeJS.Timeout;
+  private gotUrl = false;
+  private finished = false;
+
+  /** email, when given, is filled in on the sign-in page. */
+  constructor(storageDir: string, configDir: string, email: string | undefined, timeoutMs: number) {
+    this.url = new Promise((resolve, reject) => {
+      this.resolveUrl = resolve;
+      this.rejectUrl = reject;
+    });
+    this.done = new Promise((resolve, reject) => {
+      this.resolveDone = resolve;
+      this.rejectDone = reject;
+    });
+    this.url.catch(() => undefined);
+    this.done.catch(() => undefined);
+
+    fs.mkdirSync(storageDir, { recursive: true });
+    fs.mkdirSync(configDir, { recursive: true });
+    this.urlFile = path.join(storageDir, `sign-in-${crypto.randomUUID()}.url`);
+    const env: NodeJS.ProcessEnv = { ...process.env, BROWSER: writeBrowserHelper(storageDir), [URL_FILE_VAR]: this.urlFile, CLAUDE_CONFIG_DIR: configDir };
+    for (const name of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) delete env[name];
+    // Only a plain email goes on the command line: on Windows it passes through cmd.exe.
+    const args = ['auth', 'login', '--claudeai', ...(email && isPlainEmail(email) ? ['--email', email.trim()] : [])];
+    this.child =
+      process.platform === 'win32'
+        ? spawn(system32('cmd.exe'), ['/d', '/c', 'claude', ...args], { env, cwd: storageDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+        : spawn('claude', args, { env, cwd: storageDir, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const collect = (d: Buffer) => {
+      if (this.output.length < 8000) this.output += d.toString('utf8');
+    };
+    this.child.stdout!.on('data', collect);
+    this.child.stderr!.on('data', collect);
+    this.child.on('error', (e) => this.finish(new SignInFailed(`could not start claude auth login (${e.message})`, '')));
+    this.child.on('close', (code) => {
+      if (code === 0) this.finish();
+      else this.finish(new SignInFailed(`claude auth login ended without signing in (exit ${code}).`, this.screenText()));
+    });
+    this.poll = setInterval(() => {
+      if (!this.gotUrl) this.readUrlFile();
+    }, POLL_MS);
+    this.deadline = setTimeout(
+      () => this.finish(new SignInFailed(`no sign-in within ${Math.round(timeoutMs / 60_000)} minutes.`, this.screenText())),
+      timeoutMs,
+    );
+  }
+
+  cancel(): void {
+    this.finish(new SignInCancelled());
+  }
+
+  /** What claude auth login printed, with tokens hidden. */
+  screenText(): string {
+    return redactTokens(this.output).trim();
+  }
+
+  private readUrlFile(): void {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.urlFile, 'utf8');
+    } catch {
+      return;
+    }
+    const url = parseSignInUrl(raw);
+    if (!url) return; // still being written
+    this.gotUrl = true;
+    this.resolveUrl(url);
+    fs.rm(this.urlFile, { force: true }, () => undefined);
+  }
+
+  private finish(error?: Error): void {
+    if (this.finished) return;
+    this.finished = true;
+    clearInterval(this.poll);
+    clearTimeout(this.deadline);
+    fs.rm(this.urlFile, { force: true }, () => undefined);
+    if (error) {
+      this.rejectUrl(error);
+      this.rejectDone(error);
+      killTree(this.child);
+      return;
+    }
+    this.rejectUrl(new SignInCancelled()); // no-op once the address has arrived
+    this.resolveDone();
+  }
+}
+
 /** Writes the program set as BROWSER: it saves the address it is given to the file named by URL_FILE_VAR. */
 function writeBrowserHelper(dir: string): string {
-  const note = 'Claude Auto Switcher: saves the sign-in address from "claude setup-token" for VS Code instead of opening a browser.';
+  const note = 'Claude Auto Switcher: saves the sign-in address from "claude setup-token" or "claude auth login" for VS Code instead of opening a browser.';
   if (process.platform === 'win32') {
     const file = path.join(dir, 'open-url.cmd');
     fs.writeFileSync(file, ['@echo off', `rem ${note}`, 'setlocal DisableDelayedExpansion', `>"%${URL_FILE_VAR}%" echo(%*`, ''].join('\r\n'));

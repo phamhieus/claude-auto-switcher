@@ -91,6 +91,9 @@ interface Card {
   login: boolean;
   /** Linked, and the login is what new sessions use. */
   loginActive: boolean;
+  /** Signed in a second time to read its usage with /usage, for free; the email of that login. */
+  usageLogin: boolean;
+  usageEmail?: string;
   usage?: {
     windows: Array<{ key: string; label: string; percent: number; resetsAt?: number }>;
     fetchedAt?: number;
@@ -116,6 +119,8 @@ function card(a: Account, s: ViewState): Card {
     checking: s.usageChecking.includes(a.id),
     login: !!a.login,
     loginActive: !!a.login && s.using === 'login',
+    usageLogin: !!a.usageLogin,
+    usageEmail: a.usageLogin?.email,
     usage: u
       ? {
           windows: liveWindows(u, s.now).map((w) => ({ ...w, label: usageLabel(w.key) })),
@@ -157,6 +162,8 @@ const COMMANDS: Record<string, string> = {
   refreshUsage: 'claudeAccounts.refreshUsage',
   useLogin: 'claudeAccounts.useClaudeLogin',
   toggleLogin: 'claudeAccounts.toggleLoginAccount',
+  usageSignIn: 'claudeAccounts.usageSignIn',
+  usageSignOut: 'claudeAccounts.usageSignOut',
 };
 
 /** Add account with the way to get the token chosen in the view's Add account popup. */
@@ -207,11 +214,11 @@ export class AccountsView implements vscode.WebviewViewProvider {
   }
 
   /**
-   * Turns a new account's name in the view into an empty text box. Resolves when naming ends: with the name typed,
-   * or undefined when the default name was kept or the view closed. Undefined at once when the view is not open.
-   * The name typed is saved by the rename message, as for any rename in place.
+   * Turns a new account's name in the view into a text box: empty, or holding suggested, selected. Resolves when naming
+   * ends: with the name saved, or undefined when the default name was kept or the view closed. Undefined at once when the
+   * view is not open. The name is saved by the rename message, as for any rename in place.
    */
-  askName(id: string): Promise<string | undefined> | undefined {
+  askName(id: string, suggested?: string): Promise<string | undefined> | undefined {
     const view = this.view;
     if (!view?.visible) return undefined;
     this.naming?.done();
@@ -224,7 +231,7 @@ export class AccountsView implements vscode.WebviewViewProvider {
         },
       };
       this.naming = n;
-      void view.webview.postMessage({ type: 'startRename', id, fresh: true });
+      void view.webview.postMessage({ type: 'startRename', id, fresh: true, suggested });
     });
   }
 

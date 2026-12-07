@@ -2,7 +2,7 @@
   "name": "claude-auto-switcher",
   "displayName": "Claude Auto Switcher",
   "description": "Keep several Claude Code accounts, sign in with your browser, pick the one in use, and switch automatically when one runs out of usage.",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "publisher": "phamhieus",
   "license": "MIT",
   "repository": {
@@ -170,6 +170,16 @@
         "title": "Run setup-token in Terminal",
         "category": "Claude Accounts",
         "icon": "$(terminal)"
+      },
+      {
+        "command": "claudeAccounts.usageSignIn",
+        "title": "Check Usage for Free: Sign In to an Account…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.usageSignOut",
+        "title": "Stop Free Usage Checks of an Account…",
+        "category": "Claude Accounts"
       },
       {
         "command": "claudeAccounts.refreshUsage",
