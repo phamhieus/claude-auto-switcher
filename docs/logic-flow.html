@@ -1,18 +1,18 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Luồng logic Claude Account Switcher</title>
+<title>How Claude Auto Switcher works</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Source+Sans+3:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-/* VOICE: tài liệu kỹ thuật điềm tĩnh, chính xác, cho người đọc và sửa mã.
-   IDEA: một tờ sơ đồ mạch: vòng phản hồi khép kín là trung tâm, các mục sau là chú giải từng khối.
-   PICTURE: sơ đồ vòng lớn Claude Code → transcript → watcher → controller → settings → Claude Code.
-   COLOUR and TYPE: nền trắng, mực đen, terracotta của side bar extension cho đường nóng; Barlow Condensed + Be Vietnam Pro.
-   LAYOUT: tiêu đề và sơ đồ chiếm màn hình đầu, dải tối tóm tắt, rồi các mục theo thứ tự xử lý. */
+/* VOICE: calm, exact technical notes for someone who will read and change the code.
+   IDEA: a circuit sheet: the closed feedback loop is the centrepiece, the sections after it annotate each block.
+   PICTURE: the big loop Claude Code → transcript → watcher → controller → settings → Claude Code.
+   COLOUR and TYPE: white paper, black ink, the extension's terracotta for the hot path; Barlow Condensed + Source Sans 3.
+   LAYOUT: title and loop diagram fill the first screen, a dark summary band, then sections in processing order. */
 :root{color-scheme:light dark;
   --bg:light-dark(#ffffff,#14110f);--ink:light-dark(#171412,#efe9e4);--mut:light-dark(#5e5650,#a99e96);
   --line:light-dark(#e6dfda,#352e2a);--card:light-dark(#ffffff,#1b1714);--soft:light-dark(#f8f3ef,#1c1815);
@@ -21,29 +21,29 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:72px;scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "Be Vietnam Pro",system-ui,"Segoe UI",sans-serif;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Source Sans 3",system-ui,"Segoe UI",sans-serif;overflow-x:clip}
 .band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
 .wrap{max-width:1240px;margin:0 auto}
 h1,h2{font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;text-wrap:balance;margin:0}
 h1{font-size:clamp(34px,5.2vw,52px);max-width:30ch}
 h2{font-size:clamp(28px,3.6vw,38px);margin-bottom:14px}
-h3{font-size:18px;margin:28px 0 8px}
-p{margin:0 0 12px;max-width:70ch}
-.lede{font-size:18px;color:var(--mut);max-width:68ch;margin-top:16px}
-code,pre{font-family:"JetBrains Mono",Consolas,monospace;font-size:.86em}
+h3{font-size:18.5px;margin:28px 0 8px}
+p{margin:0 0 12px;max-width:72ch}
+.lede{font-size:18.5px;color:var(--mut);max-width:70ch;margin-top:16px}
+code,pre{font-family:"JetBrains Mono",Consolas,monospace;font-size:.84em}
 code{background:var(--soft);border:1px solid var(--line);border-radius:5px;padding:0 4px;overflow-wrap:anywhere}
 a{color:var(--acc)}
-.mut{color:var(--mut)}.small{font-size:14px}
+.mut{color:var(--mut)}.small{font-size:14.5px}
 /* figures */
 .dia{margin:28px 0 0;overflow-x:auto}
 .dia svg{display:block;width:100%;height:auto;color:var(--ink)}
 .dia.w1 svg{min-width:720px}.dia.w2 svg{min-width:760px}.dia.w3 svg{min-width:620px}
-figcaption{font-size:14px;color:var(--mut);margin-top:10px;max-width:80ch}
+figcaption{font-size:14.5px;color:var(--mut);margin-top:10px;max-width:80ch}
 .n{fill:var(--card);stroke:currentColor;stroke-opacity:.35;stroke-width:1.5}
 .n.hot{stroke:var(--acc);stroke-opacity:1;stroke-width:2.5}.n.dash{stroke-dasharray:5 5}
-.t{font:700 15px "Be Vietnam Pro",sans-serif;fill:currentColor}
+.t{font:700 15px "Source Sans 3",sans-serif;fill:currentColor}
 .s{font:400 12px "JetBrains Mono",monospace;fill:currentColor;opacity:.72}
-.l,.lm{font:500 12.5px "Be Vietnam Pro",sans-serif;fill:currentColor;paint-order:stroke;stroke:var(--bg);stroke-width:5px;stroke-linejoin:round}
+.l,.lm{font:500 13px "Source Sans 3",sans-serif;fill:currentColor;paint-order:stroke;stroke:var(--bg);stroke-width:5px;stroke-linejoin:round}
 .lm{font:400 11.5px "JetBrains Mono",monospace;opacity:.8}
 .lh{fill:var(--acc)}
 .e{fill:none;stroke:currentColor;stroke-opacity:.5;stroke-width:1.5}
@@ -53,69 +53,78 @@ figcaption{font-size:14px;color:var(--mut);margin-top:10px;max-width:80ch}
 .flow{fill:none;stroke:var(--bg);stroke-width:1.2;stroke-dasharray:5 22;animation:run 1.6s linear infinite}
 @keyframes run{to{stroke-dashoffset:-27}}
 @media(prefers-reduced-motion:reduce){.flow{animation:none;display:none}}
+/* screenshots */
+.split{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:32px;align-items:start}
+@media(max-width:860px){.split{grid-template-columns:1fr}}
+.shots{display:flex;flex-wrap:wrap;gap:20px;margin-top:22px;align-items:flex-start}
+figure.shot{margin:0;flex:0 1 340px}
+figure.shot.wide{flex-basis:560px}
+figure.shot img{display:block;width:100%;max-width:100%;height:auto;border-radius:10px;border:1px solid var(--line)}
+figure.shot figcaption{margin-top:8px}
 /* summary band */
 .dark{background:var(--band);color:var(--bink)}
 .dark h2{color:var(--bink)}
-.pts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:28px;margin-top:22px}
+.pts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:28px;margin-top:22px}
 .pts div{border-top:2px solid #e68c66;padding-top:12px}
-.pts b{display:block;font-size:17px;margin-bottom:6px}
-.pts p{color:var(--bmut);font-size:15.5px;margin:0}
+.pts b{display:block;font-size:17.5px;margin-bottom:6px}
+.pts p{color:var(--bmut);font-size:16px;margin:0}
 .dark code{background:#2a2420;border-color:#3a322d;color:var(--bink)}
 /* nav */
 nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);border-block:1px solid var(--line);background:var(--bg);white-space:nowrap}
-nav a{flex:none;text-decoration:none;color:var(--ink);font-size:14px;padding:8px 12px;border-radius:999px;border:1px solid var(--line);min-height:40px;display:inline-flex;align-items:center}
+nav a{flex:none;text-decoration:none;color:var(--ink);font-size:14.5px;padding:8px 12px;border-radius:999px;border:1px solid var(--line);min-height:40px;display:inline-flex;align-items:center}
 nav a:hover,nav a:focus-visible{border-color:var(--acc);color:var(--acc);outline:none}
 @media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
 section+section{border-top:1px solid var(--line)}
 /* lists, gates, cards */
-ol.steps{padding-left:22px;max-width:78ch}ol.steps li{margin-bottom:8px;padding-left:4px}
+ol.steps{padding-left:22px;max-width:80ch}ol.steps li{margin-bottom:8px;padding-left:4px}
 ol.steps li::marker{color:var(--acc);font-weight:700}
-.gates{list-style:none;padding:0;margin:18px 0 0;max-width:820px;counter-reset:g}
+.gates{list-style:none;padding:0;margin:18px 0 0;max-width:840px;counter-reset:g}
 .gates li{position:relative;padding:0 0 18px 44px;counter-increment:g}
 .gates li::before{content:counter(g);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:var(--accbg);color:var(--acc);font-weight:700;font-size:14px;display:grid;place-items:center}
 .gates li::after{content:"";position:absolute;left:13px;top:30px;bottom:2px;border-left:2px solid var(--line)}
 .gates li:last-child::after{display:none}
-.gates b{display:block}.gates span{color:var(--mut);font-size:15px}
+.gates b{display:block}.gates span{color:var(--mut);font-size:15.5px}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px;margin-top:20px}
 .box{border:1px solid var(--line);border-radius:12px;padding:18px 20px;background:var(--card)}
 .box.hot{border-color:var(--acc);background:var(--accbg)}
-.box h3{margin-top:0}.box p:last-child,.box ul:last-child{margin-bottom:0}
+.box h3{margin-top:0}.box p:last-child,.box ul:last-child,.box ol:last-child{margin-bottom:0}
 .box ul{padding-left:20px;margin:0 0 10px}
+.box li{margin-bottom:4px}
 .ring{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin-top:18px}
-.acct{flex:1 1 150px;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card);font-size:14.5px}
-.acct b{display:block;font-size:16px}
+.acct{flex:1 1 150px;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card);font-size:15px}
+.acct b{display:block;font-size:16.5px}
 .acct .tag{display:inline-block;font-size:12.5px;padding:2px 8px;border-radius:999px;background:var(--soft);border:1px solid var(--line);margin-top:6px}
 .acct.skip{opacity:.6}.acct.pick{border:2px solid var(--acc);background:var(--accbg)}
 .acct.cur{border-style:dashed}
 .arr{align-self:center;color:var(--mut);font-size:20px}
 @media(max-width:600px){.arr{display:none}}
 /* tables and code */
-table{border-collapse:collapse;width:100%;margin-top:14px;font-size:15px}
+table{border-collapse:collapse;width:100%;margin-top:14px;font-size:15.5px}
 th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
-th{font-size:13.5px;color:var(--mut);font-weight:600;white-space:nowrap}
+th{font-size:14px;color:var(--mut);font-weight:600;white-space:nowrap}
 td code{overflow-wrap:break-word}
 td:first-child{white-space:nowrap}
 td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .code{position:relative;margin-top:14px;max-width:760px}
 pre{margin:0;padding:16px 18px;background:var(--soft);border:1px solid var(--line);border-radius:10px;line-height:1.5;overflow-x:auto}
-.copy{position:absolute;top:8px;right:8px;font:500 13px "Be Vietnam Pro",sans-serif;padding:6px 12px;min-height:36px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.copy{position:absolute;top:8px;right:8px;font:500 13.5px "Source Sans 3",sans-serif;padding:6px 12px;min-height:36px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 .copy:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.note{border-left:3px solid var(--acc);padding:4px 0 4px 14px;margin:16px 0;max-width:76ch}
-footer{color:var(--mut);font-size:14px}
+.note{border-left:3px solid var(--acc);padding:4px 0 4px 14px;margin:16px 0;max-width:78ch}
+footer{color:var(--mut);font-size:14.5px}
 pre,.scroll{overflow-x:auto}.scroll a{flex:none}
-@media(max-width:600px){table{font-size:13.5px}td:first-child{white-space:normal}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;white-space:normal;color:var(--mut);font-size:12.5px}.stack td:empty{display:none}}
+@media(max-width:600px){table{font-size:14px}td:first-child{white-space:normal}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;white-space:normal;color:var(--mut);font-size:12.5px}.stack td:empty{display:none}}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
 <body>
 
-<header class="band" id="tong-quan">
+<header class="band" id="overview">
 <div class="wrap">
-<h1>Extension đọc lỗi trong transcript và ghi token mới vào settings</h1>
-<p class="lede">Claude Account Switcher không can thiệp vào Claude Code. Nó chỉ làm hai việc: theo dõi các file transcript mà Claude Code ghi ra, và thay giá trị <code>CLAUDE_CODE_OAUTH_TOKEN</code> trong setting <code>claudeCode.environmentVariables</code>. Phiên chat mới đọc token mới; phiên đang mở vẫn giữ token cũ.</p>
+<h1>The extension reads errors from transcripts and rewrites one setting</h1>
+<p class="lede">Claude Auto Switcher never patches Claude Code. It watches the transcript files Claude Code writes, and it edits a single setting, <code>claudeCode.environmentVariables</code>: it writes an account's token there as <code>CLAUDE_CODE_OAUTH_TOKEN</code>, or removes that entry so new sessions fall back to Claude Code's own login (<code>/login</code>). New chats read the new value; chats already open keep the token they started with. Around that loop it reads each account's usage with one tiny <code>claude -p</code> request, and it follows which Claude account <code>/login</code> is signed in to.</p>
 
 <figure class="dia w1">
-<svg viewBox="0 0 1000 545" role="img" aria-label="Vòng tự chuyển: Claude Code ghi lỗi vào transcript, TranscriptWatcher đọc phần mới, Controller chọn tài khoản kế tiếp và ghi token vào settings, phiên Claude Code mới đọc token đó.">
+<svg viewBox="0 0 1000 670" role="img" aria-label="The switching loop: Claude Code writes an error into a transcript, TranscriptWatcher reads the new bytes, the Controller picks the next account and rewrites claudeCode.environmentVariables, and the next Claude Code session reads it. Side inputs: a 30-second tick, the usage probe through claude -p, and Claude Code's global config that names the /login account.">
 <defs>
 <marker id="m1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
 <marker id="m1h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkh"/></marker>
@@ -129,22 +138,24 @@ pre,.scroll{overflow-x:auto}.scroll a{flex:none}
 <path class="e dash" d="M500 295V419" marker-end="url(#m1a)"/>
 <path class="e" d="M271 475H354" marker-start="url(#m1a)" marker-end="url(#m1a)"/>
 <path class="e" d="M646 475H729" marker-start="url(#m1a)" marker-end="url(#m1a)"/>
+<path class="e" d="M560 521V612H699" marker-start="url(#m1a)" marker-end="url(#m1a)"/>
+<path class="e dash" d="M301 612H440V522" marker-end="url(#m1a)"/>
 
 <rect class="n" x="40" y="40" width="290" height="86" rx="10"/>
 <text class="t" x="185" y="76" text-anchor="middle">Claude Code</text>
-<text class="s" x="185" y="102" text-anchor="middle">phiên chat trong VS Code</text>
+<text class="s" x="185" y="102" text-anchor="middle">chat sessions in VS Code</text>
 <rect class="n" x="670" y="40" width="290" height="86" rx="10"/>
-<text class="t" x="815" y="76" text-anchor="middle">Transcript</text>
+<text class="t" x="815" y="76" text-anchor="middle">Transcripts</text>
 <text class="s" x="815" y="102" text-anchor="middle">~/.claude/projects/**/*.jsonl</text>
 <rect class="n" x="670" y="228" width="290" height="86" rx="10"/>
 <text class="t" x="815" y="264" text-anchor="middle">TranscriptWatcher</text>
-<text class="s" x="815" y="290" text-anchor="middle">watcher.ts · đọc phần mới</text>
+<text class="s" x="815" y="290" text-anchor="middle">watcher.ts · reads new bytes</text>
 <rect class="n" x="40" y="228" width="290" height="86" rx="10"/>
 <text class="t" x="185" y="264" text-anchor="middle">settings.json (User)</text>
 <text class="s" x="185" y="290" text-anchor="middle">claudeCode.environmentVariables</text>
 <rect class="n dash" x="385" y="225" width="230" height="70" rx="10"/>
 <text class="t" x="500" y="255" text-anchor="middle">tick()</text>
-<text class="s" x="500" y="279" text-anchor="middle">mỗi 30 s · khi focus</text>
+<text class="s" x="500" y="279" text-anchor="middle">every 30 s · on focus</text>
 <rect class="n hot" x="355" y="420" width="290" height="100" rx="12"/>
 <text class="t" x="500" y="456" text-anchor="middle">Controller</text>
 <text class="s" x="500" y="480" text-anchor="middle">extension.ts</text>
@@ -155,227 +166,404 @@ pre,.scroll{overflow-x:auto}.scroll a{flex:none}
 <rect class="n" x="730" y="440" width="230" height="70" rx="10"/>
 <text class="t" x="845" y="470" text-anchor="middle">Side bar + status bar</text>
 <text class="s" x="845" y="494" text-anchor="middle">view.ts · media/view.js</text>
+<rect class="n" x="700" y="580" width="260" height="64" rx="10"/>
+<text class="t" x="830" y="607" text-anchor="middle">Usage probe</text>
+<text class="s" x="830" y="629" text-anchor="middle">usage.ts · claude -p · Haiku</text>
+<rect class="n dash" x="40" y="580" width="260" height="64" rx="10"/>
+<text class="t" x="170" y="607" text-anchor="middle">~/.claude.json</text>
+<text class="s" x="170" y="629" text-anchor="middle">the /login account · read only</text>
 
-<text class="l" x="500" y="70" text-anchor="middle">ghi lỗi API</text>
+<text class="l" x="500" y="70" text-anchor="middle">writes API errors</text>
 <text class="lm" x="500" y="104" text-anchor="middle">rate_limit · authentication_failed</text>
-<text class="l" x="805" y="172" text-anchor="end">fs.watch đệ quy</text>
-<text class="l" x="805" y="190" text-anchor="end">debounce 200 ms</text>
+<text class="l" x="805" y="172" text-anchor="end">recursive fs.watch</text>
+<text class="l" x="805" y="190" text-anchor="end">200 ms debounce</text>
 <text class="l" x="702" y="361" text-anchor="middle">TranscriptEvent</text>
-<text class="l" x="297" y="361" text-anchor="middle">writeToken()</text>
-<text class="l" x="196" y="172">đọc token khi</text>
-<text class="l" x="196" y="190">mở phiên chat mới</text>
-<text class="l" x="312" y="466" text-anchor="middle">đọc · ghi</text>
+<text class="l" x="297" y="352" text-anchor="middle">writeToken()</text>
+<text class="l" x="297" y="388" text-anchor="middle">or withoutToken()</text>
+<text class="l" x="196" y="172">read when a</text>
+<text class="l" x="196" y="190">new chat starts</text>
+<text class="l" x="312" y="466" text-anchor="middle">read · write</text>
 <text class="l" x="687" y="466" text-anchor="middle">state</text>
-<text class="l" x="687" y="495" text-anchor="middle">lệnh</text>
+<text class="l" x="687" y="495" text-anchor="middle">commands</text>
+<text class="l" x="632" y="603" text-anchor="middle">token → % used</text>
+<text class="l" x="372" y="603" text-anchor="middle">refreshLoginInfo()</text>
 </svg>
-<figcaption>Đường màu cam đất là vòng tự chuyển: Claude Code ghi lỗi hết usage vào transcript, TranscriptWatcher đọc phần mới, Controller chọn tài khoản kế tiếp và ghi token vào settings, phiên chat mới dùng token đó. Nhánh tick() chạy theo đồng hồ, không theo lỗi.</figcaption>
+<figcaption>The terracotta path is the switching loop: Claude Code writes a usage-limit error into a transcript, TranscriptWatcher reads the new lines, the Controller picks the next account and rewrites the setting, and the next chat uses it. The dashed inputs run on the clock, not on errors: <code>tick()</code> every 30 seconds, which also re-reads <code>~/.claude.json</code> and starts usage checks. The usage probe only fills in percentages; it never triggers a switch.</figcaption>
 </figure>
 </div>
 </header>
 
-<nav class="scroll" aria-label="Các mục">
-<a href="#tom-tat">Tóm tắt</a><a href="#thanh-phan">Thành phần</a><a href="#khoi-dong">Khởi động</a><a href="#du-lieu">Dữ liệu</a><a href="#tu-chuyen">Phát hiện lỗi</a><a href="#chuyen">Chuyển tài khoản</a><a href="#tick">Tick 30 giây</a><a href="#trang-thai">Trạng thái</a><a href="#dang-nhap">Đăng nhập</a><a href="#giao-dien">Giao diện</a><a href="#dong-thoi">Đồng thời và bảo mật</a><a href="#hang-so">Hằng số, cài đặt</a><a href="#gioi-han">Giới hạn</a>
+<nav class="scroll" aria-label="Sections">
+<a href="#summary">Summary</a><a href="#modules">Modules</a><a href="#startup">Startup</a><a href="#data">Data</a><a href="#detection">Detecting errors</a><a href="#switching">Switching</a><a href="#login">/login &amp; Remote Control</a><a href="#tick">30-second tick</a><a href="#usage">Usage</a><a href="#states">States</a><a href="#signin">Sign-in</a><a href="#webview">Side bar</a><a href="#concurrency">Concurrency &amp; secrets</a><a href="#constants">Constants &amp; settings</a><a href="#limits">Limits</a>
 </nav>
 
-<section class="band dark" id="tom-tat">
+<section class="band dark" id="summary">
 <div class="wrap">
-<h2>Bốn điều cần nhớ trước khi đọc mã</h2>
+<h2>Five things to know before reading the code</h2>
 <div class="pts">
-<div><b>Tài khoản đang dùng không được lưu riêng</b><p>Nó là tài khoản có token trùng với token trong setting. <code>refreshCurrent()</code> tính lại mỗi khi setting hoặc SecretStorage đổi.</p></div>
-<div><b>Thông tin hết usage chỉ đến từ transcript</b><p>Extension không gọi API của Anthropic. Nó đọc các dòng lỗi mà Claude Code ghi vào <code>*.jsonl</code>.</p></div>
-<div><b>Chuyển tài khoản là ghi lại một setting</b><p>Phiên đang mở giữ token cũ cho tới khi mở chat mới hoặc reload cửa sổ. Vì vậy mỗi transcript được gán cho tài khoản đã chạy nó.</p></div>
-<div><b>Đồng hồ trả tài khoản về</b><p>Mỗi 30 giây, cửa sổ đang focus gỡ các limit đã qua giờ reset và có thể chuyển về tài khoản vừa có usage lại.</p></div>
+<div><b>The account in use is not stored</b><p>It is the account whose saved token equals the token in the setting. <code>refreshCurrent()</code> recomputes <code>currentId</code> whenever the setting or SecretStorage changes. No token entry at all means Claude Code's login is in use.</p></div>
+<div><b>Limits come only from transcripts</b><p>A switch is triggered by error lines Claude Code writes to <code>*.jsonl</code>, or by Mark Out of Usage. The usage probe fills in percentages for display; it never marks an account limited.</p></div>
+<div><b>A switch rewrites one user setting</b><p>Open chats keep their token until a new chat or a reload. That is why every transcript is attributed to the account that ran it, and pinned to it at each switch.</p></div>
+<div><b>A clock brings accounts back</b><p>Every 30 seconds the focused window clears limits whose reset time has passed, may switch back, re-checks usage older than 10 minutes and re-reads Claude Code's config.</p></div>
+<div><b>The login is a pseudo-account</b><p>Claude Code's own login is not in the list and has no stored token. One account can be linked to it as the same Claude account: limits are shared, and <strong>Use</strong> on it goes through the login, so Remote Control works.</p></div>
 </div>
 </div>
 </section>
 
-<section class="band" id="thanh-phan">
+<section class="band" id="modules">
 <div class="wrap">
-<h2>Mỗi file một trách nhiệm, logic thuần tách khỏi VS Code</h2>
-<p><code>core.ts</code>, <code>watcher.ts</code>, <code>signin.ts</code> và <code>screen.ts</code> không import <code>vscode</code>, nên chạy và kiểm thử được bằng Node thuần (<code>npm test</code>). <code>extension.ts</code> nối mọi thứ lại.</p>
+<h2>One responsibility per file; pure logic kept away from VS Code</h2>
+<p><code>core.ts</code>, <code>watcher.ts</code>, <code>usage.ts</code>, <code>signin.ts</code> and <code>screen.ts</code> never import <code>vscode</code>, so they run and are tested with plain Node (<code>npm test</code> compiles, then runs <code>node --test out/test/*.test.js</code> over <code>core.test.ts</code>, <code>screen.test.ts</code> and <code>watcher.test.ts</code>). <code>extension.ts</code> wires everything together and owns every decision. When you change behaviour, put the rule in <code>core.ts</code> with a test if you can, and keep <code>extension.ts</code> to reading state, calling the rule and acting on the answer.</p>
 <table class="stack">
-<thead><tr><th>File</th><th>Vai trò</th><th>Dùng vscode</th></tr></thead>
+<thead><tr><th>File</th><th>Role</th><th>Uses vscode</th></tr></thead>
 <tbody>
-<tr><td><code>src/extension.ts</code></td><td><b>Controller</b>: <code>activate()</code>, đăng ký lệnh, nghe sự kiện, quyết định khi nào chuyển, vẽ status bar.</td><td>có</td></tr>
-<tr><td><code>src/core.ts</code></td><td>Logic thuần: parse dòng transcript, chọn tài khoản kế tiếp, đọc và sửa mảng biến môi trường, tìm token trên màn hình <code>setup-token</code>, định dạng giờ.</td><td>không</td></tr>
-<tr><td><code>src/store.ts</code></td><td><b>AccountStore</b>: danh sách tài khoản trong <code>globalState</code>, token trong SecretStorage, mọi thao tác ghi đi qua một hàng đợi.</td><td>có</td></tr>
-<tr><td><code>src/watcher.ts</code></td><td><b>TranscriptWatcher</b>: <code>fs.watch</code> thư mục projects, đọc phần mới của từng <code>.jsonl</code>, nhớ transcript nào thuộc tài khoản nào.</td><td>không</td></tr>
-<tr><td><code>src/signin.ts</code></td><td><b>SetupTokenRun</b>: chạy <code>claude setup-token</code> ẩn trong pseudo console, lấy link đăng nhập và token.</td><td>không</td></tr>
-<tr><td><code>src/screen.ts</code></td><td><b>Screen</b>: giả lập màn hình VT tối giản, chỉ giữ chữ, để đọc lại những gì <code>setup-token</code> vẽ ra.</td><td>không</td></tr>
-<tr><td><code>src/view.ts</code></td><td><b>AccountsView</b>: webview provider của side bar, gửi state xuống, nhận message lên.</td><td>có</td></tr>
-<tr><td><code>media/view.js</code></td><td>Giao diện side bar: thẻ tài khoản, đếm ngược, kéo thả, menu, phím tắt. Chạy trong webview.</td><td>webview</td></tr>
+<tr><td><code>src/extension.ts</code></td><td><b>Controller</b>: <code>activate()</code>, the 24 commands, event listeners, every switching decision, the login link, usage refreshes, sign-in orchestration and the status bar.</td><td>yes</td></tr>
+<tr><td><code>src/core.ts</code></td><td>Pure rules: parse a transcript line, <code>pickNext</code>, <code>health</code>, <code>loginBlock</code>, edit the environment-variable list (<code>withToken</code>, <code>withoutToken</code>), find the token on the <code>setup-token</code> screen, read the <code>/login</code> account from <code>.claude.json</code>, parse the probe output, format times and durations.</td><td>no</td></tr>
+<tr><td><code>src/store.ts</code></td><td><b>AccountStore</b>: the account list in <code>globalState</code>, tokens in SecretStorage, every write through one queue.</td><td>yes</td></tr>
+<tr><td><code>src/watcher.ts</code></td><td><b>TranscriptWatcher</b>: <code>fs.watch</code> on the projects folder, reads the new part of each <code>.jsonl</code>, remembers which account each transcript belongs to.</td><td>no</td></tr>
+<tr><td><code>src/usage.ts</code></td><td><code>fetchUsage()</code>: runs <code>claude -p</code> with one account's token for a one-word Haiku answer and returns the 5-hour and weekly windows.</td><td>no</td></tr>
+<tr><td><code>src/signin.ts</code></td><td><b>SetupTokenRun</b>: runs <code>claude setup-token</code> hidden in a pseudo console, captures the sign-in link and the token. Also <code>killTree()</code> and <code>system32()</code>, shared with <code>usage.ts</code>.</td><td>no</td></tr>
+<tr><td><code>src/screen.ts</code></td><td><b>Screen</b>: a minimal VT screen that keeps only characters, to read back what <code>setup-token</code> draws.</td><td>no</td></tr>
+<tr><td><code>src/view.ts</code></td><td><b>AccountsView</b>: the side bar's webview provider. Builds the state payload, routes messages, runs renaming and naming in place. Also <code>describe()</code>, <code>liveWindows()</code>, <code>usageSummary()</code> used by the status bar and quick picks.</td><td>yes</td></tr>
+<tr><td><code>media/view.js</code>, <code>view.css</code></td><td>The side bar UI: the account in use, usage bars, the auto-switch switch, rows, countdowns, drag and drop, menus, the Add account popup, keyboard. Runs inside the webview and only sends commands back.</td><td>webview</td></tr>
 </tbody>
 </table>
 </div>
 </section>
 
-<section class="band" id="khoi-dong">
+<section class="band" id="startup">
 <div class="wrap">
-<h2>Khởi động: đăng ký, nghe sự kiện, rồi đọc trạng thái hiện tại</h2>
-<p>VS Code kích hoạt extension ở <code>onStartupFinished</code>. <code>activate()</code> tạo một <code>Controller</code> và gọi <code>init()</code>:</p>
+<h2>Startup: register, listen, then read the current state</h2>
+<p>VS Code activates the extension on <code>onStartupFinished</code>, so it never delays the window opening. <code>activate()</code> creates one <code>Controller</code> and calls <code>init()</code>. The constructor already made the output channel "Claude Accounts" (a log channel), the <code>AccountStore</code>, the <code>AccountsView</code> and the status bar item (<code>claudeAccounts.status</code>, right side, priority 100, click runs <code>claudeAccounts.pick</code>).</p>
 <ol class="steps">
-<li>Đăng ký webview provider <code>claudeAccounts.list</code>, output channel "Claude Accounts", store và status bar item.</li>
-<li><code>registerCommands()</code>: 22 lệnh <code>claudeAccounts.*</code>. Mỗi lệnh được bọc try/catch: lỗi được ghi log và hiện thông báo. <code>switchPrevious</code> và <code>switchNext</code> gắn với phím tắt <kbd>Ctrl+Alt+[</kbd> / <kbd>Ctrl+Alt+]</kbd>.</li>
-<li>Nghe sự kiện:
+<li>Register the webview provider <code>claudeAccounts.list</code>, and put the log, the store and the status item on the dispose list.</li>
+<li><code>registerCommands()</code>: 24 <code>claudeAccounts.*</code> commands. Each one is wrapped in a try/catch that logs the error and shows <i>Claude Accounts: …</i>, so a failing command never fails silently. <code>switchPrevious</code> and <code>switchNext</code> have the keybindings <kbd>Ctrl+Alt+[</kbd> and <kbd>Ctrl+Alt+]</kbd>.</li>
+<li>Listen:
   <code>store.onDidChange</code> → <code>render()</code>;
   <code>secrets.onDidChange</code> → <code>refreshCurrent()</code>;
-  đổi <code>claudeCode.environmentVariables</code> → <code>refreshCurrent()</code> và khởi động lại watcher nếu thư mục projects đổi theo <code>CLAUDE_CONFIG_DIR</code>;
-  đổi <code>claudeAccounts.projectsDir</code> → <code>startWatcher()</code>;
-  đổi <code>claudeAccounts.autoSwitch</code> → cập nhật context key và <code>render()</code>;
-  cửa sổ được focus → <code>tick()</code>.</li>
-<li><code>setInterval(tick, 30 000)</code>.</li>
-<li><code>syncAutoSwitchContext()</code> đặt context key <code>claudeAccounts.autoSwitchOn</code>, để menu hiện đúng lệnh bật hoặc tắt.</li>
-<li><code>refreshCurrent()</code>: đọc token trong setting, tìm tài khoản có token trùng trong SecretStorage, lưu vào <code>currentId</code>.</li>
-<li><code>startWatcher()</code> theo dõi <code>&lt;claudeAccounts.projectsDir&gt;</code>, hoặc <code>&lt;CLAUDE_CONFIG_DIR hoặc ~/.claude&gt;/projects</code>. <code>CLAUDE_CONFIG_DIR</code> được đọc trong setting của Claude Code trước, rồi tới biến môi trường của tiến trình.</li>
-<li>Chạy <code>tick()</code> lần đầu.</li>
+  a change to <code>claudeCode.environmentVariables</code> → <code>refreshCurrent()</code>, and restart the watcher if <code>CLAUDE_CONFIG_DIR</code> moved the projects folder;
+  <code>claudeAccounts.projectsDir</code> → <code>startWatcher()</code>;
+  <code>claudeAccounts.autoSwitch</code> → <code>syncAutoSwitchContext()</code> and <code>render()</code>;
+  the window gains focus → <code>tick()</code>.</li>
+<li><code>setInterval(tick, 30_000)</code>.</li>
+<li><code>syncAutoSwitchContext()</code> sets the context key <code>claudeAccounts.autoSwitchOn</code>, which the view title menu and the Command Palette use to show either Turn On or Turn Off Auto-Switch.</li>
+<li><code>refreshCurrent()</code>: read the token from the setting, look for the account whose SecretStorage token matches (<code>store.findByToken</code>), keep its id as <code>currentId</code>.</li>
+<li><code>startWatcher()</code> on <code>claudeAccounts.projectsDir</code> (a leading <code>~</code> is expanded) or <code>&lt;CLAUDE_CONFIG_DIR or ~/.claude&gt;/projects</code>. <code>CLAUDE_CONFIG_DIR</code> is read from <code>claudeCode.environmentVariables</code> first, because that is what Claude sessions get, then from VS Code's own environment.</li>
+<li>Run <code>tick()</code> once: it reads <code>~/.claude.json</code>, renders, and in a focused window starts the first usage checks.</li>
 </ol>
 </div>
 </section>
 
-<section class="band" id="du-lieu">
+<section class="band" id="data">
 <div class="wrap">
-<h2>Dữ liệu nằm ở bốn chỗ; token đang dùng là văn bản thường</h2>
+<h2>Where data lives; the token in use is plain text</h2>
 <table class="stack">
-<thead><tr><th>Nơi lưu</th><th>Khóa</th><th>Nội dung</th></tr></thead>
+<thead><tr><th>Where</th><th>Key</th><th>Contents</th></tr></thead>
 <tbody>
-<tr><td>globalState</td><td><code>claudeAccounts.accounts</code></td><td>Mảng <code>Account</code>: <code>id</code>, <code>label</code>, <code>enabled</code>, <code>tokenHint</code> (4 ký tự cuối), <code>addedAt</code>, <code>limitedUntil</code>, <code>limitType</code>, <code>authFailedAt</code>, <code>authError</code>. Thứ tự mảng là thứ tự ưu tiên.</td></tr>
-<tr><td>SecretStorage</td><td><code>claudeAccounts.token.&lt;id&gt;</code></td><td>Token <code>sk-ant-oat01-…</code>, mã hóa bởi VS Code.</td></tr>
-<tr><td>User settings.json</td><td><code>claudeCode.environmentVariables</code></td><td>Mảng <code>{name, value}</code> mà Claude Code đọc khi mở phiên. Mục <code>CLAUDE_CODE_OAUTH_TOKEN</code> là token đang dùng.</td></tr>
-<tr><td>globalState</td><td><code>claudeAccounts.lastSwitchAt</code></td><td>Thời điểm chuyển gần nhất, để bỏ qua lỗi xảy ra trước đó.</td></tr>
-<tr><td>Bộ nhớ Controller</td><td><code>currentId</code></td><td>Id tài khoản đang dùng, luôn tính lại từ setting.</td></tr>
+<tr><td>globalState</td><td><code>claudeAccounts.accounts</code></td><td>Array of <code>Account</code>: <code>id</code> (UUID), <code>label</code>, <code>enabled</code>, <code>tokenHint</code> (<code>…</code> plus the last 4 characters), <code>addedAt</code>, <code>limitedUntil</code>, <code>limitType</code>, <code>authFailedAt</code>, <code>authError</code>, <code>login</code> (linked to <code>/login</code>; at most one account). Array order is priority order.</td></tr>
+<tr><td>SecretStorage</td><td><code>claudeAccounts.token.&lt;id&gt;</code></td><td>The token <code>sk-ant-oat01-…</code>, encrypted by VS Code.</td></tr>
+<tr><td>User settings.json</td><td><code>claudeCode.environmentVariables</code></td><td>Array of <code>{ name, value }</code> the Claude Code extension passes to each new session. The <code>CLAUDE_CODE_OAUTH_TOKEN</code> entry is the token in use; no entry means the login.</td></tr>
+<tr><td>globalState</td><td><code>claudeAccounts.lastSwitchAt</code></td><td>Time of the last switch, to ignore errors written before it.</td></tr>
+<tr><td>globalState</td><td><code>claudeAccounts.usage</code></td><td><code>Record&lt;id, UsageEntry&gt;</code>: <code>windows</code> (key, percent, resetsAt), <code>fetchedAt</code>, <code>checkedAt</code>, <code>error</code>, <code>retryAt</code>. Kept so the bars show at once after a reload; entries of removed accounts are pruned.</td></tr>
+<tr><td>globalState</td><td><code>claudeAccounts.loginLimit</code></td><td>The <code>Limit</code> (<code>until</code>, <code>type</code>) the login's own sessions hit, or that Mark set on the login.</td></tr>
+<tr><td>globalState</td><td><code>claudeAccounts.loginAccount</code></td><td>The <code>LoginInfo</code> last seen, to notice when <code>/login</code> signs in to another Claude account.</td></tr>
+<tr><td>globalState</td><td><code>claudeAccounts.noAutoLink</code></td><td>The <code>accountUuid</code> of a login the user unlinked by hand: no account is linked to it automatically again.</td></tr>
+<tr><td>globalState</td><td><code>claudeAccounts.nameLinkAsked</code></td><td><code>"accountUuid|accountId"</code> pairs already asked about (the last 50), so a link by name is offered once.</td></tr>
+<tr><td>Claude Code's config</td><td><code>~/.claude.json</code></td><td>Or <code>.claude.json</code> in <code>CLAUDE_CONFIG_DIR</code>. Read only: <code>oauthAccount.accountUuid</code>, <code>emailAddress</code>, <code>displayName</code>, <code>fullName</code>.</td></tr>
+<tr><td>globalStorage folder</td><td>files</td><td>The <code>open-url</code> helper, the short-lived <code>sign-in-&lt;uuid&gt;.url</code>, and the working folder of every <code>claude</code> process the extension starts.</td></tr>
+<tr><td>Controller memory</td><td>fields</td><td><code>currentId</code>, <code>loginInfo</code> (<code>undefined</code>: not read; <code>null</code>: nobody signed in), <code>usageChecking</code>, <code>signIn</code>.</td></tr>
 </tbody>
 </table>
-<p style="margin-top:20px">Setting sau khi extension ghi (ví dụ):</p>
+<p style="margin-top:20px">The setting after a switch, for example:</p>
 <div class="code"><button class="copy" type="button" data-for="c1">Copy</button><pre id="c1">"claudeCode.environmentVariables": [
   { "name": "CLAUDE_CONFIG_DIR", "value": "D:\\claude-config" },
   { "name": "CLAUDE_CODE_OAUTH_TOKEN", "value": "sk-ant-oat01-…" }
 ]</pre></div>
-<p style="margin-top:14px"><code>withToken()</code> thay mục token đầu tiên, bỏ các mục token trùng, giữ nguyên các biến khác và ghi vào phạm vi Global. <code>readTokenFromEnvVars()</code> đọc từ cuối mảng lên, vì mục cuối là mục Claude Code dùng.</p>
+<ul style="max-width:80ch;margin-top:16px">
+<li><code>readTokenFromEnvVars()</code> reads from the end of the array, because the last entry with a name is the one Claude Code ends up with.</li>
+<li><code>withToken()</code> replaces the first token entry, drops any duplicate token entries and keeps every other variable in place. <code>withoutToken()</code> drops all token entries; <code>useClaudeLogin()</code> then writes <code>undefined</code> when nothing is left, which removes the setting.</li>
+<li>Both write the <b>user value</b> (<code>inspect().globalValue</code>) back to <code>ConfigurationTarget.Global</code>. Writing the merged value instead would copy workspace variables into user settings. The flip side: a workspace or folder value of <code>claudeCode.environmentVariables</code> replaces the whole list, so <code>useClaudeLogin()</code> reads the setting again after writing and, if a token is still there, warns with <b>Open Workspace Settings</b>.</li>
+</ul>
 </div>
 </section>
 
-<section class="band" id="tu-chuyen">
+<section class="band" id="detection">
 <div class="wrap">
-<h2>Một dòng lỗi phải qua năm bước lọc mới dẫn tới một lần chuyển</h2>
+<h2>An error line passes several gates before it causes a switch</h2>
 
 <div class="grid2">
 <div class="box">
-<h3>TranscriptWatcher đọc gì</h3>
+<h3>What TranscriptWatcher reads</h3>
 <ul>
-<li><code>fs.watch(dir, { recursive: true })</code>, chỉ để ý file <code>.jsonl</code>. Lỗi khi watch thì thử lại sau 60 giây.</li>
-<li>Mỗi file được debounce 200 ms rồi mới đọc.</li>
-<li>Lần đầu thấy một file: chỉ đọc 64 KB cuối (bỏ dòng đầu bị cắt), và gán file đó cho tài khoản đang dùng.</li>
-<li>Những lần sau: đọc từ <code>offset</code> tới cuối file, giữ phần dòng dở dang chờ lần sau. File bị cắt ngắn thì đọc lại từ đầu. Cờ <code>busy</code>/<code>again</code> chặn hai lần đọc chồng nhau.</li>
-<li>Mỗi dòng đi qua <code>parseTranscriptLine()</code>. Sự kiện trùng <code>uuid</code> bị bỏ (nhớ 1000 uuid gần nhất).</li>
+<li><code>fs.watch(dir, { recursive: true })</code>, only for <code>.jsonl</code> names. If watching fails it retries after 60 seconds.</li>
+<li>Each file is debounced 200 ms before it is read, because Claude Code appends in bursts.</li>
+<li>The first time a file changes, only its last 64 KB (<code>TAIL_BYTES</code>) are read and the first, cut line is dropped. The file is attributed to <code>currentAccount()</code>, the account in use at that moment (<code>undefined</code> on the login or on a token not in the list).</li>
+<li>Later reads go from <code>offset</code> to the end; a partial last line waits in <code>rest</code>. Splitting happens at the last newline byte, which can never fall inside a UTF-8 sequence. A file that shrank is read again from the start. <code>busy</code>/<code>again</code> stop two reads of one file from overlapping.</li>
+<li>Each line goes through <code>parseTranscriptLine()</code>. Events whose <code>uuid</code> was already seen are dropped (the last 1000 are remembered), since several reads can cover one line after a truncation.</li>
 </ul>
 </div>
 <div class="box">
-<h3>parseTranscriptLine() nhận gì</h3>
+<h3>What parseTranscriptLine() accepts</h3>
 <ul>
-<li>Lọc nhanh bằng chuỗi: dòng phải chứa <code>"rate_limit"</code> hoặc <code>"authentication_failed"</code> thì mới <code>JSON.parse</code>.</li>
-<li>Cần <code>isApiErrorMessage: true</code> và <code>timestamp</code> hợp lệ.</li>
-<li><code>error: "rate_limit"</code> chỉ tính là hết usage khi <code>quotaLimits.status</code> là <code>"rejected"</code>, hoặc <code>apiError</code> là <code>"usage_limit_reached"</code>, hoặc nội dung khớp "hit your … limit". Lỗi 429 ngắn hạn bị bỏ. Lấy <code>resetsAt</code> (giây, đổi sang ms) và <code>rateLimitType</code>.</li>
-<li><code>error: "authentication_failed"</code>, trừ khi nội dung là "Not logged in": khi đó phiên không có token nào, không nói gì về token đã lưu.</li>
+<li>A cheap string test first: the line must contain <code>"rate_limit"</code> or <code>"authentication_failed"</code> before <code>JSON.parse</code> runs. Most lines are skipped here.</li>
+<li><code>isApiErrorMessage: true</code> and a valid <code>timestamp</code>.</li>
+<li><code>error: "rate_limit"</code> counts as an exhausted quota only when <code>quotaLimits</code> (or <code>apiErrorParams.rate_limit_info</code>) has <code>status: "rejected"</code>, or <code>apiError</code> is <code>"usage_limit_reached"</code>, or the text matches "hit your … limit". A short-lived 429 is ignored. It takes <code>resetsAt</code> (seconds are turned into ms) and <code>rateLimitType</code>.</li>
+<li><code>error: "authentication_failed"</code>, unless the text says "Not logged in": that session got no token at all, which says nothing about a stored token.</li>
+<li>Each event carries the session's <code>cwd</code> and <code>uuid</code>.</li>
 </ul>
 </div>
 </div>
 
-<h3>Controller.onTranscriptEvent(): các bước lọc</h3>
-<p class="small mut">Mỗi sự kiện chạy trong <code>queued()</code>, hàng đợi <code>switchQueue</code>: hai dòng lỗi đến cùng lúc được xử lý lần lượt, không chuyển hai lần chồng nhau.</p>
+<h3>Controller.onTranscriptEvent(): the gates</h3>
+<p class="small mut">The watcher's <code>onEvent</code> runs every event through <code>queued()</code>, the <code>switchQueue</code>: two error lines arriving together are handled one after the other and cannot switch twice in a race.</p>
 <ol class="gates">
-<li><b>Lỗi xảy ra trong 10 phút gần đây</b><span>Cũ hơn thì là lịch sử, ví dụ đoạn 64 KB cuối của một transcript cũ.</span></li>
-<li><b>Cửa sổ này mở thư mục của phiên</b><span><code>ownsCwd(ev.cwd)</code>: <code>cwd</code> nằm trong một workspace folder. Khi có nhiều cửa sổ VS Code, chỉ cửa sổ đó phản ứng.</span></li>
-<li><b>Lỗi thuộc về tài khoản nào, và có mới hơn lần chuyển gần nhất không</b><span><code>watcher.ownerOf(file)</code> cho biết tài khoản chạy transcript. Lỗi trước <code>lastSwitchAt</code> mà transcript chưa được ghim thì bỏ qua.</span></li>
-<li><b>Hết usage: giờ reset còn ở tương lai</b><span><code>until = resetsAt</code>, hoặc <code>now + fallbackCooldownMinutes</code> nếu Claude Code không báo giờ reset.</span></li>
-<li><b>Hết usage: không trùng giờ reset của tài khoản khác</b><span>Nếu một tài khoản khác đã mang đúng giờ reset này thì đây là phiên cũ của tài khoản đó.</span></li>
+<li><b>The error happened in the last 10 minutes</b><span><code>RECENT_EVENT_MS</code>. Older lines are history, for example the 64 KB tail of an old transcript read at startup.</span></li>
+<li><b>This window has the session's folder open</b><span><code>ownsCwd(ev.cwd)</code>: the <code>cwd</code> is a workspace folder or inside one (case-insensitive on Windows). With no <code>cwd</code> or no folder, the window accepts it. With several VS Code windows, only the right one reacts.</span></li>
+<li><b>Whose error is it, and is it newer than the last switch?</b><span><code>watcher.ownerOf(file)</code> says which account ran the transcript. An error older than <code>lastSwitchAt</code> from a transcript that was not pinned is dropped: it describes the previous account.</span></li>
+<li><b>Name the source</b><span>An account from the list (<code>owner.id</code>), a <b>login session</b> (no owner, the owner is "current", and no token is set: the session ran on <code>/login</code>), or "The active account" (a token not in the list).</span></li>
+<li><b>Usage limit: the reset time is in the future</b><span><code>until = resetsAt</code>, or <code>now + fallbackCooldownMinutes</code> when Claude Code gave no reset time.</span></li>
+<li><b>Usage limit: no other account already holds this reset time</b><span>A "twin" means an older session of that other account wrote it. Skipped for login sessions: older ones were pinned at the switch, and a match there just means the linked account is the same Claude account.</span></li>
 </ol>
 
 <div class="grid2">
 <div class="box hot">
-<h3>Kết quả: hết usage</h3>
-<p>Ghi <code>limitedUntil</code> và <code>limitType</code> vào tài khoản nếu đây là tin mới. Nếu đó là tài khoản đang dùng:</p>
+<h3>Outcome: usage limit</h3>
+<p>Store the limit if it is news (a different <code>until</code> than the one already recorded):</p>
 <ul>
-<li>auto-switch bật → <code>switchAway(reason)</code>;</li>
-<li>auto-switch tắt → cảnh báo một lần, có nút <b>Switch Account</b> và <b>Turn On Auto-Switch</b>.</li>
+<li>an account → <code>limitedUntil</code>, <code>limitType</code> on it;</li>
+<li>a login session → <code>setLoginLimit({ until, type })</code>, and the same limit on the linked account, since its token is out of usage too.</li>
+</ul>
+<p>Then, if the source is what new sessions use:</p>
+<ul>
+<li>auto-switch on → <code>switchAway(reason)</code>;</li>
+<li>auto-switch off → one warning (only when the limit is news, because several sessions report the same limit) with <b>Switch Account</b> (runs <code>switchNext</code>) and <b>Turn On Auto-Switch</b>.</li>
 </ul>
 </div>
 <div class="box">
-<h3>Kết quả: token bị từ chối</h3>
-<p>Ghi <code>authFailedAt</code> và <code>authError</code> (tối đa 200 ký tự) nếu chưa có. Nếu đó là tài khoản đang dùng và <code>switchOnAuthError</code> bật → <code>switchAway()</code>.</p>
+<h3>Outcome: token rejected</h3>
+<p>For an account, store <code>authFailedAt</code> and <code>authError</code> (first 200 characters) if not already set. If the source is what new sessions use and <code>switchOnAuthError</code> is on → <code>switchAway()</code>. A rejected token makes the account <b>Rejected</b> until the token is updated or the error cleared.</p>
 </div>
 </div>
 
-<div class="note"><p><b>Vì sao phải ghim transcript.</b> Phiên đang chạy giữ token nó đã mở. Ngay trước mỗi lần chuyển, <code>pinBeforeSwitch(oldId)</code> ghim mọi transcript đã biết vào chủ cũ, rồi quét thư mục (sâu tối đa 4 cấp) và gán các <code>.jsonl</code> chưa thấy nhưng sửa trong 6 giờ qua cho tài khoản cũ. Nhờ vậy lỗi đến muộn từ phiên cũ được tính cho tài khoản cũ, không làm tài khoản mới bị đánh dấu hết usage.</p></div>
+<div class="note"><p><b>Why transcripts are pinned.</b> A running session keeps the token it started with. Just before every switch (in <code>switchTo</code> and in <code>useClaudeLogin</code>), <code>pinBeforeSwitch(oldId)</code> marks every known transcript as pinned to its owner, then walks the folder (at most 4 levels deep) and attributes every <code>.jsonl</code> not seen yet but modified in the last 6 hours to the old account. A late error from an old session then counts for the old account instead of marking the new one out of usage, and the <code>lastSwitchAt</code> gate lets it through because the transcript is pinned.</p></div>
 </div>
 </section>
 
-<section class="band" id="chuyen">
+<section class="band" id="switching">
 <div class="wrap">
-<h2>Tài khoản kế tiếp là tài khoản dùng được đầu tiên sau tài khoản hiện tại</h2>
-<p><code>pickNext(accounts, currentId, now, step)</code> duyệt danh sách theo thứ tự ưu tiên, bắt đầu ngay sau tài khoản hiện tại và vòng lại từ đầu (<code>step = -1</code>: đi ngược lên, dùng cho <kbd>Ctrl+Alt+[</kbd>). Nó chọn tài khoản đầu tiên thỏa <code>isAvailable</code>: đang bật, không bị limit, token không bị từ chối.</p>
-<div class="ring" aria-label="Ví dụ pickNext">
-<div class="acct cur"><b>Work</b>đang dùng<br><span class="tag">vừa hết usage</span></div><span class="arr">→</span>
-<div class="acct skip"><b>Cá nhân</b>bỏ qua<br><span class="tag">Disabled</span></div><span class="arr">→</span>
-<div class="acct skip"><b>Dự phòng</b>bỏ qua<br><span class="tag">Limited tới 14:00</span></div><span class="arr">→</span>
-<div class="acct pick"><b>Team</b>được chọn<br><span class="tag">Ready</span></div><span class="arr">→</span>
-<div class="acct skip"><b>Cũ</b>chưa xét<br><span class="tag">Ready</span></div>
+<h2>The next account is the first usable one after the current one</h2>
+<p><code>pickNext(accounts, currentId, now, step)</code> walks the list in priority order, starting right after the current account and wrapping around (<code>step = -1</code> walks upwards, for <kbd>Ctrl+Alt+[</kbd>). Without a current account it starts from the top (or the bottom for <code>-1</code>). It returns the first account that is not the current one and passes <code>isAvailable</code>: enabled, not limited, token not rejected.</p>
+<div class="ring" aria-label="pickNext example">
+<div class="acct cur"><b>Work</b>in use<br><span class="tag">just hit its limit</span></div><span class="arr">→</span>
+<div class="acct skip"><b>Personal</b>skipped<br><span class="tag">Disabled</span></div><span class="arr">→</span>
+<div class="acct skip"><b>Spare</b>skipped<br><span class="tag">Limited until 14:00</span></div><span class="arr">→</span>
+<div class="acct pick"><b>Team</b>picked<br><span class="tag">Ready</span></div><span class="arr">→</span>
+<div class="acct skip"><b>Old</b>not reached<br><span class="tag">Ready</span></div>
 </div>
-<p class="small mut" style="margin-top:8px">Tên tài khoản là ví dụ. Kéo thẻ trong side bar để đổi thứ tự ưu tiên (<code>store.moveTo</code>).</p>
+<p class="small mut" style="margin-top:8px">Account names are examples. Dragging a row in the side bar changes the priority (<code>store.moveTo</code>).</p>
 
 <div class="grid2">
 <div class="box">
 <h3>switchAway(reason, step)</h3>
-<p>Gọi <code>pickNext</code>. Có tài khoản thì <code>switchTo</code>. Không có thì cảnh báo "No other enabled account has usage left", kèm tài khoản reset sớm nhất (<code>earliestReset</code>) và nút <b>Add Account</b>. Cảnh báo kèm lý do hiện tối đa 10 phút một lần; lời gọi không kèm lý do (nút <b>Switch Account</b>) thì luôn hiện.</p>
+<p>Starts from <code>currentId</code>, or, on Claude Code's login, from the linked account: it is the same Claude account, so it is skipped and the search begins after it. Calls <code>pickNext</code>; a match goes to <code>switchTo</code>. With none, it warns "No other enabled account has usage left", names the account that comes back first (<code>earliestReset</code>) and offers <b>Add Account</b>. With a reason (an automatic switch) that warning shows at most every 10 minutes; without one (a shortcut or a button) it always shows.</p>
 </div>
 <div class="box hot">
 <h3>switchTo(target, reason)</h3>
 <ol class="steps" style="padding-left:20px">
-<li>Lấy token từ SecretStorage; không có thì báo lỗi "Update Token".</li>
+<li>If <code>usesLogin(target)</code> (the account is linked and someone is signed in), hand over to <code>useClaudeLogin(reason, target)</code>.</li>
+<li>Read the token from SecretStorage; if it is missing, show an error pointing to "Update Token".</li>
 <li><code>watcher.pinBeforeSwitch(currentId)</code>.</li>
-<li><code>writeToken(token)</code> vào <code>claudeCode.environmentVariables</code>.</li>
-<li><code>currentId = target.id</code>, lưu <code>lastSwitchAt = now</code>.</li>
-<li>Ghi log, <code>render()</code>, rồi <code>afterSwitch()</code>.</li>
+<li><code>writeToken(token)</code> into <code>claudeCode.environmentVariables</code>.</li>
+<li><code>currentId = target.id</code>; <code>lastSwitchAt = now</code>.</li>
+<li>Log, <code>render()</code>, then <code>afterSwitch(message, offerLogin = true)</code>. The message includes the account's usage and says Remote Control does not work on an account token.</li>
+</ol>
+</div>
+<div class="box">
+<h3>useClaudeLogin(reason, via)</h3>
+<ol class="steps" style="padding-left:20px">
+<li>No token set already → "New Claude sessions already use Claude Code's own login".</li>
+<li><code>pinBeforeSwitch(currentId)</code>, then write <code>withoutToken()</code> of the user value.</li>
+<li>If a token is still in the effective setting, a workspace or folder value sets it: warn and stop.</li>
+<li><code>currentId = undefined</code>; <code>lastSwitchAt = now</code>; log; <code>render()</code>.</li>
+<li><code>afterSwitch()</code> with a message that names the login (or the linked account <code>via</code>), its limit if any, and asks for <code>/login</code> when nobody is signed in.</li>
 </ol>
 </div>
 </div>
 
-<h3>Sau khi chuyển: cài đặt afterSwitch</h3>
-<ul style="max-width:78ch">
-<li><code>notify</code> (mặc định): thông báo có nút <b>New Chat</b> (gọi <code>claude-vscode.newConversation</code>) và <b>Reload Window</b>.</li>
-<li><code>reloadWindow</code>: reload cửa sổ ngay, mọi phiên khởi động lại với token mới.</li>
-<li><code>none</code>: không làm gì.</li>
+<h3>After a switch: the afterSwitch setting</h3>
+<ul style="max-width:80ch">
+<li><code>notify</code> (default): a notification with <b>New Chat</b> (runs <code>claude-vscode.newConversation</code>) and <b>Reload Window</b>; after a switch to an account token it also offers <b>Use Claude Code Login</b>.</li>
+<li><code>reloadWindow</code>: reload at once, so every session restarts with the new value.</li>
+<li><code>none</code>: nothing.</li>
 </ul>
 
-<h3>Chuyển do người dùng</h3>
-<ul style="max-width:78ch">
-<li><b>Use / Pick Account</b> → <code>useAccount()</code>: nếu tài khoản bị tắt, đang hết usage hoặc token bị từ chối, hỏi xác nhận bằng một quick pick của VS Code (<code>confirm()</code>, thay cho hộp thoại modal của hệ điều hành). Quick pick nói lý do (reset lúc nào, còn bao lâu) và đưa ra: <b>Use "…" instead</b> (tài khoản sẵn sàng đầu tiên, kèm % usage), <b>Use "…" anyway</b> hoặc <b>Enable and use</b> (bật lại, xóa cờ lỗi), <b>Update the token…</b> khi token bị từ chối, và <b>Cancel</b>. Sau đó <code>queued(switchTo)</code>. <b>Remove</b> cũng hỏi qua <code>confirm()</code>.</li>
-<li><b>Mark Out of Usage &amp; Switch</b>: đặt <code>limitedUntil = now + fallbackCooldownMinutes</code> cho tài khoản đang dùng, rồi <code>switchAway()</code>.</li>
-<li><b>Disable</b> tài khoản đang dùng: hỏi có <b>Switch Account</b> không.</li>
-<li><b>Update token</b> của tài khoản đang dùng: lưu token mới và ghi lại setting ngay.</li>
-<li><b>Remove</b> tài khoản đang dùng: xóa khỏi danh sách và SecretStorage, nhưng token vẫn nằm trong setting cho tới lần chuyển sau.</li>
+<h3>Switches the user asks for</h3>
+<ul style="max-width:80ch">
+<li><b>Use</b> (the row button, a double-click, Enter, the status bar quick pick, <code>claudeAccounts.setCurrent</code>) → <code>useAccount()</code>. Already in use, or linked while the login is in use → an information message. Usable → <code>queued(switchTo)</code>. Disabled, limited or rejected → <code>confirm()</code>, a modal dialog in the middle of the window that says why (reset time, time left, limit type) and offers <b>Use "…" instead</b> (the first other usable account, with its usage), <b>Use "…" anyway</b> or <b>Enable and use "…"</b> (re-enables it and clears a rejected token), and <b>Update the token of "…"</b> when the token was rejected. The dialog adds Cancel. Through the login, a rejected token does not count: the token is not what gets used.</li>
+<li><b>Switch to Next / Previous Account</b> (<kbd>Ctrl+Alt+]</kbd> / <kbd>Ctrl+Alt+[</kbd>) → <code>queued(switchAway('', ±1))</code>.</li>
+<li><b>Mark Out of Usage &amp; Switch</b>: <code>limitedUntil = now + fallbackCooldownMinutes</code> on the account in use (on the login: <code>loginLimit</code> and the linked account), then <code>switchAway()</code>.</li>
+<li><b>Use Claude Code Login</b> → <code>queued(useClaudeLogin())</code>.</li>
+<li><b>Disable</b> the account in use: it stays in use, and a message offers <b>Switch Account</b>.</li>
+<li><b>Update token</b> of the account in use: <code>store.setToken</code> (which also clears a rejected state) and <code>writeToken</code> at once.</li>
+<li><b>Remove</b> asks with <code>confirm()</code>. Removing the account in use deletes it from the list and SecretStorage, but its token stays in the setting until the next switch.</li>
 </ul>
+</div>
+</section>
+
+<section class="band" id="login">
+<div class="wrap">
+<h2>Claude Code's own login is the only way to Remote Control</h2>
+<div class="split">
+<div>
+<p>A token from <code>claude setup-token</code> has only the <code>user:inference</code> scope. Claude Code refuses Remote Control on it ("Remote Control requires a full-scope login token"), and a <code>CLAUDE_CODE_OAUTH_TOKEN</code> in the environment wins over the account signed in with <code>/login</code>. So the extension cannot switch Remote Control on by writing a token; it can only get out of the way. <b>Use Claude Code Login</b> removes the token entry, and new sessions fall back to the login.</p>
+<p><code>using()</code> sums it up: <code>'login'</code> when the setting has no token, <code>'account'</code> when the token belongs to a listed account, <code>'other'</code> for a token not in the list. The status bar, the side bar's top section and <code>switchAway</code> all branch on it.</p>
+<h3>Knowing who the login is</h3>
+<ul style="max-width:72ch">
+<li><code>refreshLoginInfo()</code> runs at every tick in every window. It stats Claude Code's global config (<code>claudeConfigFile(CLAUDE_CONFIG_DIR, home)</code>) and parses it only when its path, mtime or size changed. <code>parseLoginInfo</code> returns <code>null</code> when nobody is signed in, and <code>undefined</code> for text that is not JSON (Claude Code was mid-write): then the stamp is not saved and the next tick reads again.</li>
+<li><code>syncLoginAccount()</code> runs in the focused tick. It remembers the login in <code>claudeAccounts.loginAccount</code>. When the <code>accountUuid</code> changes, another Claude account signed in: the old login limit and the old link belonged to the previous account, so both are dropped and a message says so. Then it calls <code>autoLinkLogin()</code>.</li>
+</ul>
+</div>
+<figure class="shot">
+<img src="images/remote-control.png" width="340" alt="The Accounts view while Claude Code's login is in use: the linked account shows 'In use through /login', who the login signs in as, and its usage.">
+<figcaption>On the login with a linked account: the top section says "In use through /login" and shows that account's usage.</figcaption>
+</figure>
+</div>
+
+<figure class="dia w3">
+<svg viewBox="0 0 1000 330" role="img" aria-label="The setting decides what a new session uses. With CLAUDE_CODE_OAUTH_TOKEN set, the session uses an account token and Remote Control is refused. Without the entry, it uses Claude Code's own login and Remote Control works. A linked account and the login are the same Claude account and share one quota.">
+<defs>
+<marker id="m4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
+<marker id="m4h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkh"/></marker>
+</defs>
+<path class="e" d="M260 150H315V70H369" marker-end="url(#m4a)"/>
+<path class="e hot" d="M260 180H315V260H369" marker-end="url(#m4h)"/>
+<path class="e" d="M650 70H759" marker-end="url(#m4a)"/>
+<path class="e hot" d="M650 260H759" marker-end="url(#m4h)"/>
+<path class="e dash" d="M510 111V219" marker-start="url(#m4a)" marker-end="url(#m4a)"/>
+<rect class="n" x="30" y="125" width="230" height="80" rx="10"/>
+<text class="t" x="145" y="158" text-anchor="middle">settings.json (User)</text>
+<text class="s" x="145" y="182" text-anchor="middle">environmentVariables</text>
+<rect class="n" x="370" y="30" width="280" height="80" rx="10"/>
+<text class="t" x="510" y="63" text-anchor="middle">An account's token</text>
+<text class="s" x="510" y="87" text-anchor="middle">setup-token · user:inference</text>
+<rect class="n hot" x="370" y="220" width="280" height="80" rx="10"/>
+<text class="t" x="510" y="253" text-anchor="middle">Claude Code's own login</text>
+<text class="s" x="510" y="277" text-anchor="middle">no token entry · /login</text>
+<rect class="n" x="760" y="30" width="210" height="80" rx="10"/>
+<text class="t" x="865" y="63" text-anchor="middle">Remote Control</text>
+<text class="s" x="865" y="87" text-anchor="middle">refused</text>
+<rect class="n hot" x="760" y="220" width="210" height="80" rx="10"/>
+<text class="t" x="865" y="253" text-anchor="middle">Remote Control</text>
+<text class="s" x="865" y="277" text-anchor="middle">works</text>
+<text class="l" x="322" y="40" text-anchor="middle">token set</text>
+<text class="lm" x="322" y="58" text-anchor="middle">switchTo()</text>
+<text class="l" x="322" y="296" text-anchor="middle">no token</text>
+<text class="lm" x="322" y="314" text-anchor="middle">useClaudeLogin()</text>
+<text class="l" x="522" y="158">linked: the same</text>
+<text class="l" x="522" y="176">Claude account,</text>
+<text class="l" x="522" y="194">one shared quota</text>
+</svg>
+<figcaption>The setting alone decides what a new session uses. A link joins one listed account to the login: <b>Use</b> on it takes the lower path, and a limit on either side holds for both.</figcaption>
+</figure>
+
+<div class="grid2">
+<div class="box">
+<h3>Linking an account to the login</h3>
+<p>Claude Code cannot tell which Claude account a <code>setup-token</code> token belongs to (the token cannot read the profile), so the link is a claim, made one of three ways:</p>
+<ul>
+<li><b>On its own</b>: <code>autoLinkLogin()</code> links the one account named with the login's email (<code>accountForEmail</code>, case and spaces ignored) and says so. An email is unique, so no question is asked.</li>
+<li><b>After asking</b>: with no email match, the one account named with the login's display name or full name is offered (<b>Link</b> / <b>Not the Same</b>), once per login-and-account pair. The question is not awaited (the tick must not wait for the user), and the answer is checked again before linking, since it may come late.</li>
+<li><b>By hand</b>: <b>This is my /login account</b> in the row menu (<code>cmdToggleLoginAccount</code>). Unless the account is named with the login's email, a modal first shows who the login signs in as.</li>
+</ul>
+<p><code>autoLinkLogin()</code> does nothing while an account is linked, or when the user unlinked this login by hand (<code>noAutoLink</code>). It runs after each focused tick, a rename, an add and an import. <code>linkLoginAccount()</code> copies a login limit that is still running onto the account. If the account's token was in use, <code>moveToLoginIfInUse()</code> moves new sessions to the login at once.</p>
+</div>
+<div class="box hot">
+<h3>What a link changes</h3>
+<ul>
+<li><code>usesLogin(a)</code> is true for the linked account while someone is signed in (an unknown login counts as signed in). <code>switchTo</code> then calls <code>useClaudeLogin</code>, for every route: Use, double-click, Enter, the quick pick, auto-switch and switch-back.</li>
+<li><code>loginBlock()</code> is the later of the login's own limit and the linked account's limit, so the login is blocked whenever its token is.</li>
+<li>A limit from a login session is copied to the linked account; Mark on the login marks both.</li>
+<li><code>switchAway</code> on the login starts after the linked account, so it never lands on a token that is out of usage too.</li>
+<li>Switch-back prefers the login over the linked account's token and never offers both.</li>
+<li>The status bar and the side bar show the linked account's usage as the login's usage.</li>
+<li>If the linked account's token ends up in use anyway, the side bar says Remote Control does not work on it and offers the login.</li>
+<li><b>Unlink from /login</b> clears the mark and stores the login's uuid in <code>noAutoLink</code>.</li>
+</ul>
+</div>
+</div>
 </div>
 </section>
 
 <section class="band" id="tick">
 <div class="wrap">
-<h2>Tick 30 giây gỡ limit hết hạn và có thể chuyển về</h2>
+<h2>The 30-second tick clears expired limits and can switch back</h2>
+<p><code>tick()</code> runs every 30 seconds and whenever the window gains focus.</p>
 <ol class="steps">
-<li><code>render()</code> luôn chạy, để status bar và tooltip đúng giờ.</li>
-<li>Chỉ cửa sổ đang focus làm tiếp, và không chạy chồng (cờ <code>ticking</code>). Các cửa sổ khác vẫn hiển thị đúng vì <code>isLimited()</code> luôn so với <code>now</code>.</li>
-<li>Tìm các tài khoản có <code>limitedUntil ≤ now</code>, xóa <code>limitedUntil</code> và <code>limitType</code>, ghi log "has usage again".</li>
-<li>Nếu tài khoản đang dùng vẫn bị chặn (không có trong danh sách, hết usage, bị tắt hoặc token lỗi), có tài khoản vừa hồi, và cả <code>autoSwitch</code> lẫn <code>switchBackWhenReset</code> đều bật → <code>queued(switchTo(back[0]))</code>.</li>
-<li>Ngược lại chỉ thông báo tài khoản nào đã có usage lại.</li>
+<li><code>refreshLoginInfo()</code>, in every window (a stat, and a read only when the file changed).</li>
+<li><code>render()</code>, always, so the status bar countdown stays current.</li>
+<li>In the focused window, <code>refreshUsage(false)</code> without waiting for it: accounts whose reading is older than 10 minutes are checked again.</li>
+<li>The rest runs only in the focused window and never twice at once (the <code>ticking</code> flag). Other windows still show expired limits as ready, because <code>isLimited()</code> always compares with <code>now</code>.</li>
+<li><code>syncLoginAccount()</code>.</li>
+<li>Accounts with <code>limitedUntil ≤ now</code> lose <code>limitedUntil</code> and <code>limitType</code> ("has usage again" in the log). An expired <code>loginLimit</code> is cleared too; the login only counts as back if <code>loginBlock()</code> is now empty, since the linked account may still be on a longer limit.</li>
+<li>Is what new sessions use still blocked? An account: <code>!isAvailable</code>. The login: <code>loginBlock()</code>. A token not in the list counts as blocked, so a restored account replaces it.</li>
+<li>Candidates are the restored accounts that are now usable, minus the linked account when the login came back or is already in use.</li>
+<li>Blocked, something came back, <code>autoSwitch</code> and <code>switchBackWhenReset</code> on → <code>queued(useClaudeLogin)</code> when the login came back, otherwise <code>queued(switchTo(first candidate))</code>. Otherwise just a message: "… has usage again".</li>
 </ol>
+<p class="small mut">Why only the focused window: several windows share globalState and the user setting. If each one cleared limits and switched, they would announce the same news several times, and an unfocused window could clear a limit before the focused one acted on it.</p>
 </div>
 </section>
 
-<section class="band" id="trang-thai">
+<section class="band" id="usage">
 <div class="wrap">
-<h2>Mỗi tài khoản hiện một trong bốn trạng thái</h2>
-<p><code>health()</code> chọn trạng thái nghiêm trọng nhất: Rejected, rồi Disabled, rồi Limited, rồi Ready. Các cờ có thể chồng nhau (một tài khoản có thể vừa tắt vừa hết usage); chỉ Ready là dùng được cho <code>pickNext</code>.</p>
+<h2>Usage comes from one tiny request through Claude Code</h2>
+<p>Anthropic's usage endpoint (<code>/api/oauth/usage</code>, what <code>/usage</code> reads) needs the <code>user:profile</code> scope, which <code>setup-token</code> tokens do not have; it answers 403 (or 429, because its rate limit applies before the token is checked). Instead, <code>fetchUsage(token, workDir)</code> asks Claude Code itself: every answer carries <code>anthropic-ratelimit-unified-*</code> headers, and Claude Code reports them in a <code>rate_limit_event</code> line of its <code>stream-json</code> output.</p>
+<div class="grid2">
+<div class="box">
+<h3>The probe process</h3>
+<ul>
+<li><code>claude -p --safe-mode --strict-mcp-config --no-session-persistence --tools "" --model haiku --max-turns 1 --output-format stream-json --verbose --system-prompt "Reply with the single word OK." quota</code>. The prompt comes last because <code>--tools</code> takes several values and would swallow it.</li>
+<li><code>--safe-mode</code> and <code>--strict-mcp-config</code> keep the user's hooks, plugins, MCP servers and <code>CLAUDE.md</code> out. <code>--no-session-persistence</code> writes no transcript, so the watcher never sees the probe.</li>
+<li>The token goes in the environment as <code>CLAUDE_CODE_OAUTH_TOKEN</code>, never on the command line. <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code> and the Bedrock, Vertex and Foundry switches are removed, since they would win over the token or send the request elsewhere.</li>
+<li>Working folder: globalStorage, so no project settings apply. On Windows it runs through <code>cmd.exe /d /c claude</code>, which also finds <code>claude.cmd</code> installs.</li>
+<li>60 s timeout (<code>killTree</code>), stdout capped at 2 MB, stderr at 4000 characters.</li>
+</ul>
+</div>
+<div class="box">
+<h3>Reading the answer</h3>
+<ul>
+<li><code>parseProbeOutput</code> takes <code>rate_limit_info.unifiedWindows.five_hour</code> and <code>seven_day</code>: <code>utilization</code> 0–1 becomes a percent, <code>resetsAt</code> (seconds) becomes ms.</li>
+<li>Without <code>unifiedWindows</code>, <code>rate_limit_info</code> itself describes the one window named by <code>rateLimitType</code>; a refused request (<code>status: "rejected"</code>) counts as 100%.</li>
+<li>Errors: a 401 or <code>authentication_failed</code> → "Anthropic rejected this token"; an error result → its text (tokens redacted, 150 characters); no event and no result → the last stderr line.</li>
+<li>A failed check keeps the last good <code>windows</code> and <code>fetchedAt</code>, and records <code>checkedAt</code> and <code>error</code>. It does <b>not</b> mark the account limited or rejected: only transcripts do that.</li>
+</ul>
+</div>
+</div>
+<h3>refreshUsage(force, onlyId)</h3>
+<ul style="max-width:80ch">
+<li>Without <code>force</code> (the tick), an account is due when it was never checked or its <code>checkedAt</code> is older than <code>USAGE_TTL_MS</code> (10 minutes). An entry with a future <code>retryAt</code> waits for it; current code never sets <code>retryAt</code>, it only honours entries left by older versions that read the rate-limited endpoint.</li>
+<li><code>force</code> checks every account: the refresh button in the side bar, or the command from the Palette. <code>onlyId</code> checks one account: the refresh button on its row.</li>
+<li>Up to <code>USAGE_PARALLEL</code> = 4 checks run at once, in a small worker pool, so one refresh updates all accounts together. An account already queued or running is skipped. Each result is written back between two awaits, so checks that finish together cannot overwrite each other's entries.</li>
+<li>Cost: each check spends a few tokens of the account's quota and a few seconds, and on an idle account it starts the 5-hour window. That is why only the focused window checks, and only every 10 minutes.</li>
+<li>Display: <code>liveWindows()</code> shows a window whose reset time has passed as 0%. Bars turn amber from 70% and red from 90%. The status bar uses <code>briefUsage()</code>: the window closest to its limit (the 5-hour one on a tie), as <code>38% 2h 10m</code>.</li>
+</ul>
+</div>
+</section>
+
+<section class="band" id="states">
+<div class="wrap">
+<h2>Each account shows one of four states</h2>
+<div class="split">
+<div>
+<p><code>health()</code> picks the most serious state: Rejected, then Disabled, then Limited, then Ready. The flags can overlap (an account can be disabled and out of usage at once); only a Ready account passes <code>isAvailable</code> and can be picked by <code>pickNext</code> or switched back to.</p>
+<p>In the side bar a limited account shows its limit and a countdown ("5-hour limit · back in 52m"). When it is the account in use, the top section adds a bar that fills as the wait goes by, scaled to the window's length (<code>limitWindowMs</code>: 5 hours, or 7 days for weekly limits).</p>
+</div>
+<figure class="shot">
+<img src="images/usage-limit.png" width="340" alt="The account in use is out of usage: '5-hour limit reached, back in 52m', 100% on the 5-hour bar, auto-switch off.">
+<figcaption>The account in use hit its 5-hour limit, with auto-switch off: the view counts down to the reset.</figcaption>
+</figure>
+</div>
 <figure class="dia w3">
-<svg viewBox="0 0 900 260" role="img" aria-label="Sơ đồ trạng thái: Ready sang Limited khi báo hết usage, về Ready khi qua giờ reset; Ready sang Rejected khi lỗi xác thực, về Ready khi cập nhật token; Ready và Disabled chuyển qua lại bằng Disable và Enable.">
+<svg viewBox="0 0 900 270" role="img" aria-label="State diagram: Ready becomes Limited on a reported limit or Mark, and returns at the reset time or with Clear. Ready becomes Rejected on an authentication error, and returns with Update token, Clear, or Use anyway. Ready and Disabled switch with Disable and Enable.">
 <defs>
 <marker id="m3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
 </defs>
@@ -387,34 +575,34 @@ pre,.scroll{overflow-x:auto}.scroll a{flex:none}
 <path class="e" d="M475 185V111" marker-end="url(#m3a)"/>
 <rect class="n" x="30" y="40" width="170" height="70" rx="10"/>
 <text class="t" x="115" y="70" text-anchor="middle">Rejected</text>
-<text class="s" x="115" y="94" text-anchor="middle">token bị từ chối</text>
+<text class="s" x="115" y="94" text-anchor="middle">token refused</text>
 <rect class="n hot" x="365" y="40" width="170" height="70" rx="10"/>
 <text class="t" x="450" y="70" text-anchor="middle">Ready</text>
-<text class="s" x="450" y="94" text-anchor="middle">dùng được</text>
+<text class="s" x="450" y="94" text-anchor="middle">usable</text>
 <rect class="n" x="700" y="40" width="170" height="70" rx="10"/>
 <text class="t" x="785" y="70" text-anchor="middle">Limited</text>
-<text class="s" x="785" y="94" text-anchor="middle">chờ giờ reset</text>
+<text class="s" x="785" y="94" text-anchor="middle">waits for reset</text>
 <rect class="n" x="365" y="185" width="170" height="60" rx="10"/>
 <text class="t" x="450" y="211" text-anchor="middle">Disabled</text>
-<text class="s" x="450" y="232" text-anchor="middle">đã tắt</text>
-<text class="l" x="617" y="53" text-anchor="middle">báo hết usage · Mark</text>
-<text class="l" x="617" y="106" text-anchor="middle">qua giờ reset · Clear</text>
-<text class="l" x="282" y="53" text-anchor="middle">lỗi xác thực</text>
+<text class="s" x="450" y="232" text-anchor="middle">turned off</text>
+<text class="l" x="617" y="53" text-anchor="middle">limit reported · Mark</text>
+<text class="l" x="617" y="106" text-anchor="middle">reset passes · Clear</text>
+<text class="l" x="282" y="53" text-anchor="middle">auth error</text>
 <text class="l" x="282" y="106" text-anchor="middle">Update token · Clear</text>
 <text class="l" x="415" y="152" text-anchor="end">Disable</text>
 <text class="l" x="485" y="152">Enable</text>
 </svg>
-<figcaption>Clear là lệnh "Clear Usage Limit or Token Error". Rejected cũng được xóa khi người dùng chọn Use anyway hoặc Enable and use trên tài khoản đó. Limited tự về Ready trong <code>tick()</code>.</figcaption>
+<figcaption>Clear is "Clear Usage Limit or Token Error". Rejected is also cleared by <b>Use anyway</b> or <b>Enable and use</b> on that account. Limited returns to Ready by itself in <code>tick()</code>. A limit reported by a login session also lands on the linked account.</figcaption>
 </figure>
 </div>
 </section>
 
-<section class="band" id="dang-nhap">
+<section class="band" id="signin">
 <div class="wrap">
-<h2>Đăng nhập bằng trình duyệt chạy <span style="white-space:nowrap">claude setup-token</span> ẩn và đọc token trên màn hình của nó</h2>
-<p><code>cmdAdd()</code> hỏi cách lấy token: mở trình duyệt mặc định, copy link đăng nhập (để dán vào cửa sổ ẩn danh khi trình duyệt đang đăng nhập tài khoản khác), hoặc dán token có sẵn. Hai cách đầu đi qua <code>signInWithBrowser()</code>:</p>
+<h2>Browser sign-in runs <span style="white-space:nowrap">claude setup-token</span> out of sight and reads the token off its screen</h2>
+<p><code>cmdAdd()</code> needs a way to get the token: open the default browser, copy the sign-in link (for a private window when the browser is signed in to another account), or paste a token. The side bar's Add account popup passes the choice as <code>{ source }</code>; from the Command Palette a quick pick asks. The first two ways go through <code>signInWithBrowser()</code>:</p>
 <figure class="dia w2">
-<svg viewBox="0 0 1000 640" role="img" aria-label="Sơ đồ tuần tự đăng nhập: Controller tạo SetupTokenRun, nó chạy claude setup-token ẩn với BROWSER trỏ tới helper; helper ghi URL vào file; Controller mở URL; người dùng Authorize; token hiện trên màn hình ảo và được trả về Controller.">
+<svg viewBox="0 0 1000 640" role="img" aria-label="Sign-in sequence: the Controller creates a SetupTokenRun, which runs claude setup-token hidden with BROWSER pointing at a helper; the helper writes the URL to a file; the Controller opens the URL; the user clicks Authorize; the token is drawn on the virtual screen and returned to the Controller, which names and saves the account.">
 <defs>
 <marker id="m2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
 <marker id="m2h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkh"/></marker>
@@ -429,152 +617,207 @@ pre,.scroll{overflow-x:auto}.scroll a{flex:none}
 <rect class="n" x="215" y="16" width="170" height="56" rx="9"/>
 <text class="t" x="300" y="40" text-anchor="middle">SetupTokenRun</text><text class="s" x="300" y="60" text-anchor="middle">signin.ts</text>
 <rect class="n" x="415" y="16" width="170" height="56" rx="9"/>
-<text class="t" x="500" y="40" text-anchor="middle">claude setup-token</text><text class="s" x="500" y="60" text-anchor="middle">console ẩn 200×60</text>
+<text class="t" x="500" y="40" text-anchor="middle">claude setup-token</text><text class="s" x="500" y="60" text-anchor="middle">hidden 200×60</text>
 <rect class="n" x="615" y="16" width="170" height="56" rx="9"/>
-<text class="t" x="700" y="40" text-anchor="middle">open-url helper</text><text class="s" x="700" y="60" text-anchor="middle">biến BROWSER</text>
+<text class="t" x="700" y="40" text-anchor="middle">open-url helper</text><text class="s" x="700" y="60" text-anchor="middle">set as BROWSER</text>
 <rect class="n" x="815" y="16" width="170" height="56" rx="9"/>
-<text class="t" x="900" y="40" text-anchor="middle">Trình duyệt</text><text class="s" x="900" y="60" text-anchor="middle">người dùng</text>
+<text class="t" x="900" y="40" text-anchor="middle">Browser</text><text class="s" x="900" y="60" text-anchor="middle">the user</text>
 
 <path class="e" d="M100 110H299" marker-end="url(#m2a)"/><text class="l" x="200" y="101" text-anchor="middle">new SetupTokenRun()</text>
-<path class="e" d="M300 155H499" marker-end="url(#m2a)"/><text class="l" x="400" y="146" text-anchor="middle">spawn ẩn</text>
-<path class="e" d="M500 200H699" marker-end="url(#m2a)"/><text class="l" x="600" y="191" text-anchor="middle">gọi BROWSER với URL</text>
-<path class="e dash" d="M700 245H301" marker-end="url(#m2a)"/><text class="l" x="500" y="236" text-anchor="middle">ghi URL vào file .url · poll 250 ms</text>
+<path class="e" d="M300 155H499" marker-end="url(#m2a)"/><text class="l" x="400" y="146" text-anchor="middle">spawn hidden</text>
+<path class="e" d="M500 200H699" marker-end="url(#m2a)"/><text class="l" x="600" y="191" text-anchor="middle">runs BROWSER with the URL</text>
+<path class="e dash" d="M700 245H301" marker-end="url(#m2a)"/><text class="l" x="500" y="236" text-anchor="middle">writes the URL to a .url file · polled every 250 ms</text>
 <path class="e" d="M300 290H101" marker-end="url(#m2a)"/><text class="l" x="200" y="281" text-anchor="middle">run.url</text>
-<path class="e" d="M100 335H899" marker-end="url(#m2a)"/><text class="l" x="500" y="326" text-anchor="middle">openExternal(url) hoặc copy link</text>
-<path class="e" d="M900 380H501" marker-end="url(#m2a)"/><text class="l" x="700" y="371" text-anchor="middle">Authorize → callback localhost</text>
-<path class="e hot" d="M500 425H301" marker-end="url(#m2h)"/><text class="l lh" x="400" y="416" text-anchor="middle">vẽ token (chuỗi VT)</text>
+<path class="e" d="M100 335H899" marker-end="url(#m2a)"/><text class="l" x="500" y="326" text-anchor="middle">openExternal(url) or copy the link</text>
+<path class="e" d="M900 380H501" marker-end="url(#m2a)"/><text class="l" x="700" y="371" text-anchor="middle">Authorize → callback on localhost</text>
+<path class="e hot" d="M500 425H301" marker-end="url(#m2h)"/><text class="l lh" x="400" y="416" text-anchor="middle">draws the token (VT output)</text>
 <path class="e" d="M300 462H345V482H302" marker-end="url(#m2a)"/><text class="l" x="355" y="476">Screen → findSetupToken()</text>
 <path class="e hot" d="M300 515H101" marker-end="url(#m2h)"/><text class="l lh" x="200" y="506" text-anchor="middle">run.token</text>
-<path class="e" d="M100 552H145V572H102" marker-end="url(#m2a)"/><text class="l" x="155" y="566">findByToken · đặt tên · store.add</text>
-<path class="e dash" d="M300 610H499" marker-end="url(#m2a)"/><text class="l" x="400" y="601" text-anchor="middle">killTree sau 10 s</text>
+<path class="e" d="M100 552H145V572H102" marker-end="url(#m2a)"/><text class="l" x="155" y="566">findByToken · store.add · name in the view</text>
+<path class="e dash" d="M300 610H499" marker-end="url(#m2a)"/><text class="l" x="400" y="601" text-anchor="middle">killTree after 10 s</text>
 </svg>
-<figcaption>Đường màu là đường đi của token: từ màn hình ảo của setup-token về Controller, không qua file hay log nào.</figcaption>
+<figcaption>The highlighted path is the token's: from setup-token's virtual screen to the Controller and into SecretStorage, through no file and no log.</figcaption>
 </figure>
 
 <div class="grid2">
 <div class="box">
-<h3>SetupTokenRun làm gì</h3>
+<h3>What SetupTokenRun does</h3>
 <ul>
-<li>Ghi script helper (<code>open-url.cmd</code> trên Windows, <code>open-url.sh</code> nơi khác) và đặt làm <code>BROWSER</code>: thay vì mở trình duyệt, nó ghi URL vào file trong globalStorage.</li>
-<li>Bỏ <code>CLAUDE_CODE_OAUTH_TOKEN</code> khỏi env, chạy trong thư mục globalStorage.</li>
-<li>Windows: <code>conhost.exe --headless --width 200 --height 60 -- cmd.exe /d /c claude setup-token</code>. macOS, Linux: <code>script</code> kèm <code>stty cols 200 rows 60</code>.</li>
-<li>Output VT được giải mã UTF-8 và vẽ lên <code>Screen</code> (chỉ giữ chữ, bỏ màu).</li>
-<li>Mỗi 250 ms: đọc file URL (<code>parseSignInUrl</code> cần https và tham số <code>state</code>), và tìm token: các dòng giữa "Your OAuth token" và "Store this token", ghép lại, khớp <code>sk-ant-…</code>.</li>
-<li>Hết 10 phút, hoặc tiến trình đóng mà không có token → <code>SignInFailed</code> kèm nội dung màn hình đã che token. Hủy → <code>SignInCancelled</code>. Lỗi thì kill ngay cả cây tiến trình; thành công thì kill sau 10 s.</li>
+<li>Writes a helper script (<code>open-url.cmd</code> on Windows, <code>open-url.sh</code> elsewhere) and sets it as <code>BROWSER</code>. Instead of opening a browser, it writes the URL it gets into the file named by <code>CLAUDE_ACCOUNTS_URL_FILE</code> (<code>sign-in-&lt;uuid&gt;.url</code> in globalStorage). That lets the extension choose between opening the link and copying it.</li>
+<li>Removes <code>CLAUDE_CODE_OAUTH_TOKEN</code> from the environment (it only adds a warning to the screen) and runs in the globalStorage folder.</li>
+<li><code>setup-token</code> needs a real terminal. Windows: <code>conhost.exe --headless --width 200 --height 60 -- cmd.exe /d /c claude setup-token</code>; conhost is the console host behind ConPTY, and the console's contents come back on stdout as VT sequences. macOS and Linux: <code>script</code> running <code>stty cols 200 rows 60; exec claude setup-token</code>, detached so its process group can be killed.</li>
+<li>200 columns keep the token (about 110 characters) on one line. Output is decoded as UTF-8 and replayed on a <code>Screen</code>: cursor moves, erases, scroll regions, line and character inserts and deletes, wide characters, escape sequences split across writes; colours and modes are dropped, and up to 2000 lines that scroll off the top are kept.</li>
+<li>Every 250 ms it reads the URL file (<code>parseSignInUrl</code> wants https and a <code>state</code> parameter, otherwise the file is still being written) and looks for the token: the lines between "Your OAuth token" and "Store this token", joined, must match <code>sk-ant-…</code>.</li>
+<li>After 10 minutes, or if the process ends without a token → <code>SignInFailed</code> with the screen text, tokens redacted. Cancel → <code>SignInCancelled</code>. On failure the whole process tree is killed at once (<code>taskkill /T /F</code>, or the process group); on success after 10 seconds, since setup-token exits on its own shortly after showing the token.</li>
 </ul>
 </div>
 <div class="box">
-<h3>Controller xử lý quanh nó</h3>
+<h3>What the Controller does around it</h3>
 <ul>
-<li>Mỗi lúc chỉ một phiên đăng nhập. Trạng thái <code>signIn</code> hiện thành banner trong side bar: <code>starting</code>, rồi <code>waiting</code> kèm URL, với nút Open browser, Copy link và hủy. Thông báo tiến trình cũng có nút Cancel.</li>
-<li>Có URL: <code>handOverLink()</code> mở trình duyệt mặc định; với cách "copy link", hoặc khi không mở được trình duyệt, nó copy link vào clipboard.</li>
-<li>Có token: nếu trùng tài khoản đã có thì báo và dừng. Hỏi tên (mặc định "Account N"). Bỏ trống tên với token dán thì hủy; với token từ đăng nhập thì dùng tên mặc định, vì token đó không có ở đâu khác.</li>
-<li><code>store.add</code> → <code>refreshCurrent()</code> → nút <b>Use Now</b>.</li>
-<li>Thất bại: thông báo kèm dòng lỗi cuối trên màn hình (<code>lastErrorLine</code>) và nút <b>Run in Terminal</b>: chạy <code>claude setup-token</code> trong terminal ở vùng editor, rồi <b>Paste Token</b>.</li>
+<li>One sign-in at a time. Its <code>signIn</code> state shows in the side bar: a banner above the list (or the whole view when the list is empty), first <code>starting</code>, then <code>waiting</code> with the URL and <b>Open browser</b>, <b>Copy link</b> and a cancel button. A cancellable progress notification runs alongside.</li>
+<li>When the URL arrives, <code>handOverLink()</code> opens the default browser; for "copy link", or when no browser opens, it copies the link to the clipboard. The link (not a secret) is logged.</li>
+<li>When the token arrives: an existing account with the same token → a message, and stop. Otherwise <code>store.add</code> with the default name <code>Account N</code>, <code>refreshCurrent()</code>, then naming: with the Accounts view open, <code>nameInView()</code> focuses it and <code>view.askName(id)</code> turns the new row's name into an empty text box. With the view closed, an input box asks first; an empty name cancels a pasted token (it is still on the clipboard) but keeps a signed-in one under the default name, because that token exists nowhere else.</li>
+<li>Then <code>autoLinkLogin()</code> (or the rename does it), and <b>Use Now</b> unless the new account is already in use.</li>
+<li>Failure: an error with the last error-like line of the screen (<code>lastErrorLine</code>), and <b>Run in Terminal</b> / <b>Show Log</b>. Run in Terminal opens <code>claude setup-token</code> in a terminal in the editor area (a short panel would never draw the token line), then offers <b>Paste Token</b>.</li>
 </ul>
 </div>
 </div>
-<p style="margin-top:18px">Các cách khác: <b>Paste a Token</b> (<code>askToken</code> chuẩn hóa và kiểm tra dạng <code>sk-ant-…</code>), <b>Import the Token in Use</b> (lấy token đang có trong setting), <b>Update token</b> (cùng luồng lấy token, sau đó <code>store.setToken</code> xóa cờ lỗi).</p>
+<div class="shots">
+<figure class="shot"><img src="images/add-account.png" width="340" alt="The Add account popup under the button: Sign in with browser, Copy sign-in link, Paste a token."><figcaption>Add account opens the three ways under the button and passes the choice as <code>{ source }</code>.</figcaption></figure>
+<figure class="shot"><img src="images/sign-in.png" width="340" alt="Sign-in in progress in an empty list: Add Claude Account, Open browser, Copy link, Cancel."><figcaption>The <code>waiting</code> stage while the list is still empty.</figcaption></figure>
+<figure class="shot"><img src="images/first-run.png" width="340" alt="The empty Accounts view: No accounts yet, Sign in with browser, Paste a token, Import current token."><figcaption>First run: the empty state replaces the list.</figcaption></figure>
+</div>
+<p style="margin-top:18px">Other ways in: <b>Paste a Token</b> (<code>askToken</code> strips whitespace and quotes, then checks the <code>sk-ant-…</code> shape), <b>Import the Token in Use</b> (the token already in the setting), and <b>Update token</b> (the same ways to get a token, then <code>store.setToken</code>, which clears a rejected state; a token that belongs to another account is refused).</p>
 </div>
 </section>
 
-<section class="band" id="giao-dien">
+<section class="band" id="webview">
 <div class="wrap">
-<h2>Side bar chỉ gửi lệnh; mọi quyết định nằm ở Controller</h2>
+<h2>The side bar only sends commands; every decision stays in the Controller</h2>
+<div class="split">
+<div>
+<p><code>AccountsView.update()</code> builds a payload and posts it only when its JSON differs from the last one sent, or when the view becomes visible again. The webview keeps it with <code>setState</code>, so a hidden view redraws at once, and formats every time itself: payload times are epoch ms, and countdowns refresh every 20 seconds.</p>
+<p>The payload: <code>accounts</code> (cards with <code>id</code>, <code>label</code>, <code>tokenHint</code>, <code>enabled</code>, <code>current</code>, <code>health</code>, <code>limitLabel</code>, <code>limitedUntil</code>, <code>windowMs</code>, <code>authError</code>, <code>checking</code>, <code>login</code>, <code>loginActive</code>, <code>usage</code>), <code>autoSwitch</code>, <code>signIn</code>, <code>usageLoading</code>, <code>using</code>, <code>loginEmail</code>, <code>loginName</code>, <code>loginSignedOut</code>, <code>loginLimit</code> and <code>version</code>.</p>
+<p>The page is built with plain DOM calls. Text from the payload is always set as text, never as HTML, and the Content Security Policy allows only the extension's own CSS and one script with a nonce.</p>
+</div>
+<figure class="shot">
+<img src="images/accounts-view.png" width="340" alt="The Accounts view: the account in use with 5-hour and weekly usage, the Auto-switch switch, four account rows in priority order, Add account, Settings and Log.">
+<figcaption>Top to bottom: the account in use, the Remote Control link, Auto-switch, the rows in priority order, Add account, the footer.</figcaption>
+</figure>
+</div>
 <table class="stack">
-<thead><tr><th>Message</th><th>Chiều</th><th>Xử lý</th></tr></thead>
+<thead><tr><th>Message</th><th>Direction</th><th>Handling</th></tr></thead>
 <tbody>
-<tr><td><code>ready</code></td><td>webview → extension</td><td>Gửi state ngay (<code>update(true)</code>).</td></tr>
-<tr><td><code>command</code></td><td>webview → extension</td><td>Tra bảng <code>COMMANDS</code> (use, enable, disable, rename, updateToken, clearStatus, moveUp, moveDown, remove, add, signIn, addWithToken, importCurrent, autoSwitchOn/Off, showLog) rồi <code>executeCommand(cmd, { id })</code>. Lệnh nhận <code>{ id }</code> thì không hỏi quick pick (<code>resolve()</code>). <code>settings</code> mở trang Settings.</td></tr>
-<tr><td><code>move</code></td><td>webview → extension</td><td>Kéo thả: <code>store.moveTo(id, to)</code>.</td></tr>
-<tr><td><code>signIn</code></td><td>webview → extension</td><td><code>open</code>, <code>copy</code> hoặc <code>cancel</code> cho phiên đăng nhập đang chạy.</td></tr>
-<tr><td><code>state</code></td><td>extension → webview</td><td><code>{ accounts: Card[], autoSwitch, signIn }</code>, chỉ gửi khi JSON khác lần trước hoặc khi view hiện lại. Card có <code>health</code>, <code>limitLabel</code>, <code>limitedUntil</code>, <code>windowMs</code>; webview tự đếm ngược và cập nhật đồng hồ mỗi 20 giây.</td></tr>
+<tr><td><code>ready</code></td><td>webview → extension</td><td>Send the state now (<code>update(true)</code>).</td></tr>
+<tr><td><code>command</code></td><td>webview → extension</td><td>Looked up in <code>COMMANDS</code>: use, enable, disable, rename, updateToken, clearStatus, moveUp, moveDown, remove, add, signIn, addWithToken, importCurrent, autoSwitchOn, autoSwitchOff, showLog, refreshUsage, useLogin, toggleLogin, then <code>executeCommand(cmd, { id })</code>. A command given <code>{ id }</code> skips its quick pick (<code>resolve()</code>). <code>settings</code> opens the Settings editor on <code>claudeAccounts</code>. <code>addBrowser</code>, <code>addLink</code>, <code>addPaste</code> (<code>ADD_FROM</code>) run <code>claudeAccounts.add</code> with <code>{ source }</code>. Unknown names are ignored.</td></tr>
+<tr><td><code>move</code></td><td>webview → extension</td><td>Drag and drop: <code>store.moveTo(id, to)</code>. The webview already shows the new order.</td></tr>
+<tr><td><code>rename</code></td><td>webview → extension</td><td>A name typed in place (trimmed, at most 100 characters): <code>store.update</code>, then <code>autoLinkLogin()</code>.</td></tr>
+<tr><td><code>renameEnd</code></td><td>webview → extension</td><td>Renaming ended, saved or not: resolves a pending <code>askName()</code> for a new account.</td></tr>
+<tr><td><code>signIn</code></td><td>webview → extension</td><td><code>open</code>, <code>copy</code> or <code>cancel</code> for the sign-in in progress.</td></tr>
+<tr><td><code>state</code></td><td>extension → webview</td><td>The payload above.</td></tr>
+<tr><td><code>startRename</code></td><td>extension → webview</td><td>Turn a row's name into a text box (<code>fresh: true</code> for a new account: empty box, placeholder "Account email or a name"). Sent by <code>startRename()</code> and <code>askName()</code>, only while the view is visible, since a hidden view would miss it.</td></tr>
 </tbody>
 </table>
+
+<div class="grid2">
+<div class="box">
+<h3>What media/view.js draws</h3>
+<ul>
+<li><b>The top section</b>: the account in use (or the login, through the linked account when there is one), a status dot, a limit countdown bar or the rejection text, the 5-hour and weekly figures, and the "Use Claude Code login for Remote Control" link unless the login is in use.</li>
+<li><b>Auto-switch</b>: a switch, with "N of M ready to take over" or "Asks you before switching".</li>
+<li><b>Rows</b>: avatar initials, name, a <code>/login</code> tag when linked, and one line of usage (<code>5h 62% · 7d 24%</code>) or the problem. On hover or focus: a per-account refresh button and <b>Use</b>. A thin sweeping bar shows a check in progress.</li>
+<li><b>Add account</b> opens a popup right under itself (above it without room). It stays open across a redraw, so a finishing usage check does not close it. In the empty state the popup has no Paste option; Paste and Import are links there.</li>
+<li><b>Footer</b>: Settings, Log, and the version.</li>
+</ul>
+</div>
+<div class="box">
+<h3>Row menu, renaming, keyboard</h3>
+<ul>
+<li>The <b>⋯</b> button or a right-click opens: Use this account (unless in use), Rename…, Update token…, This is my /login account or Unlink from /login, Enable or Disable, Clear limit or error (when limited or rejected), Move up, Move down, Remove…. Menus close on Escape, Tab, a click elsewhere, window blur or resize.</li>
+<li><b>Rename</b> happens in the row: Enter saves, Escape cancels, leaving the box saves. The new name shows at once and the next state confirms it. The <code>claudeAccounts.rename</code> command uses the same box when the view is visible, otherwise an input box.</li>
+<li>Keyboard on a row: arrow keys move, Alt+Up/Down reorder, Enter uses, F2 renames, Delete removes, Shift+F10 or the menu key opens the menu. Double-click uses.</li>
+<li>Drag a row onto the upper or lower half of another to drop it before or after; the order changes in the view at once, then <code>move</code> is sent.</li>
+</ul>
+</div>
+</div>
+<div class="shots">
+<figure class="shot"><img src="images/account-menu.png" width="340" alt="The row menu of an account: Use this account, Rename, Update token, This is my /login account, Disable, Move up, Move down, Remove."><figcaption>The row menu. Remove and other confirmations open as a modal dialog from the extension.</figcaption></figure>
+<figure class="shot wide"><img src="images/themes.png" width="560" alt="The same Accounts view in the dark and light themes."><figcaption>All colours come from the VS Code theme, plus one warm accent for the account in use. High-contrast themes get borders.</figcaption></figure>
+</div>
+
 <h3>Status bar</h3>
-<ul style="max-width:78ch">
-<li>Ẩn khi danh sách trống.</li>
-<li><code>Claude: ?</code> trên nền cảnh báo khi token trong setting không thuộc danh sách, hoặc không có token.</li>
-<li>Biểu tượng cảnh báo khi tài khoản đang dùng không dùng được; thêm biểu tượng sync gạch chéo khi auto-switch tắt.</li>
-<li>Khi biết tài khoản đang dùng, tooltip liệt kê mọi tài khoản và trạng thái. Bấm vào mở <code>claudeAccounts.pick</code>: chọn tài khoản, Add Account, bật hoặc tắt auto-switch.</li>
+<ul style="max-width:80ch">
+<li>Hidden while the list is empty.</li>
+<li><code>$(pulse) Claude ?</code> on a warning background when the token in the setting is not in the list.</li>
+<li>Otherwise <code>$(pulse) Claude 38% 2h 10m</code>: the usage of the account in use, from <code>briefUsage()</code>; on the login it reads <code>Claude login</code> and shows the linked account's usage. <code>$(warning)</code> replaces the pulse when what is in use cannot be used. The background turns to warning at 90% or when blocked. <code>$(sync-ignored)</code> is added while auto-switch is off.</li>
+<li>The tooltip lists every account with its state (<code>describe()</code>) and usage, when the reading was taken, the Remote Control note for account tokens, and the auto-switch state. Clicking opens <code>claudeAccounts.pick</code>: the accounts, Claude Code login, Add Account, and the auto-switch toggle.</li>
 </ul>
 </div>
 </section>
 
-<section class="band" id="dong-thoi">
+<section class="band" id="concurrency">
 <div class="wrap">
-<h2>Hai hàng đợi chống ghi chồng; token không bao giờ vào log</h2>
+<h2>Two queues prevent lost writes; tokens never reach the log</h2>
 <div class="grid2">
-<div class="box"><h3>Hàng đợi</h3><p><code>AccountStore.mutate()</code>: đọc danh sách, sửa, ghi <code>globalState</code>, phát <code>onDidChange</code>, từng việc một. <code>Controller.queued()</code>: mọi lần chuyển (từ lỗi, từ tick, từ người dùng) chạy lần lượt.</p></div>
-<div class="box"><h3>Nhiều cửa sổ VS Code</h3><p><code>globalState</code> và setting User dùng chung. Chỉ cửa sổ mở thư mục của phiên mới phản ứng với lỗi của phiên đó (<code>ownsCwd</code>), và chỉ cửa sổ đang focus chạy phần chuyển về của <code>tick()</code>.</p></div>
-<div class="box"><h3>Token</h3><p>Chỉ nằm trong SecretStorage và trong setting (văn bản thường). <code>tokenHint</code> chỉ giữ 4 ký tự cuối. Màn hình <code>setup-token</code> được che bằng <code>redactTokens()</code> trước khi ghi log.</p></div>
-<div class="box"><h3>Bật, tắt auto-switch</h3><p><code>setAutoSwitch()</code> ghi vào Workspace nếu workspace đang đặt giá trị này, ngược lại ghi Global, và cảnh báo khi một folder setting vẫn ghi đè.</p></div>
+<div class="box"><h3>Queues</h3><p><code>AccountStore.mutate()</code>: read the list, change it, write <code>globalState</code>, fire <code>onDidChange</code>, one change at a time, so two updates can never overwrite each other. <code>Controller.queued()</code>: every switch (from an error, the tick or the user) runs in order. Code inside the queue never awaits the user: questions such as the workspace warning or the link offer are fired without waiting, or the queue would stall.</p></div>
+<div class="box"><h3>Several VS Code windows</h3><p><code>globalState</code>, SecretStorage and the user setting are shared, and a switch made in one window reaches the others through <code>onDidChangeConfiguration</code> and <code>secrets.onDidChange</code>. Only the window that has a session's folder open reacts to that session's errors (<code>ownsCwd</code>), and only the focused window runs the tick's switch-back and the usage checks.</p></div>
+<div class="box"><h3>Tokens</h3><p>Stored in SecretStorage, and in the setting as plain text, since that is what Claude Code reads. <code>tokenHint</code> keeps the last 4 characters. The <code>setup-token</code> screen and probe errors go through <code>redactTokens()</code> before they are logged or shown. A token reaches a <code>claude</code> process only through its environment, never its command line.</p></div>
+<div class="box"><h3>Turning auto-switch on or off</h3><p><code>setAutoSwitch()</code> writes to the workspace if the workspace sets the value, otherwise to user settings, and warns when a folder setting still overrides it. Then it updates the context key and redraws.</p></div>
 </div>
 </div>
 </section>
 
-<section class="band" id="hang-so">
+<section class="band" id="constants">
 <div class="wrap">
-<h2>Hằng số và cài đặt quyết định nhịp của mọi luồng</h2>
+<h2>Constants and settings set the pace of every flow</h2>
 <div class="grid2" style="align-items:start">
 <div>
 <table>
-<thead><tr><th>Hằng số</th><th style="text-align:right">Giá trị</th></tr></thead>
+<thead><tr><th>Constant</th><th style="text-align:right">Value</th></tr></thead>
 <tbody>
-<tr><td>Chu kỳ <code>tick()</code></td><td class="num">30 s</td></tr>
-<tr><td>Bỏ qua lỗi cũ hơn (<code>RECENT_EVENT_MS</code>)</td><td class="num">10 phút</td></tr>
-<tr><td>Cảnh báo "hết tài khoản" tối đa mỗi</td><td class="num">10 phút</td></tr>
-<tr><td>Thời gian chờ đăng nhập</td><td class="num">10 phút</td></tr>
-<tr><td>Debounce mỗi transcript</td><td class="num">200 ms</td></tr>
-<tr><td>Đọc đuôi file lần đầu</td><td class="num">64 KB</td></tr>
-<tr><td>Ghim transcript sửa gần đây</td><td class="num">6 giờ</td></tr>
-<tr><td>Thử watch lại sau</td><td class="num">60 s</td></tr>
-<tr><td>Số uuid nhớ để chống trùng</td><td class="num">1000</td></tr>
-<tr><td>Poll URL và token</td><td class="num">250 ms</td></tr>
-<tr><td>Console ẩn của setup-token</td><td class="num">200×60</td></tr>
+<tr><td><code>tick()</code> interval</td><td class="num">30 s</td></tr>
+<tr><td>Ignore errors older than (<code>RECENT_EVENT_MS</code>)</td><td class="num">10 min</td></tr>
+<tr><td>"No account left" warning at most every</td><td class="num">10 min</td></tr>
+<tr><td>Sign-in timeout (<code>SIGN_IN_TIMEOUT_MS</code>)</td><td class="num">10 min</td></tr>
+<tr><td>Usage reading max age (<code>USAGE_TTL_MS</code>)</td><td class="num">10 min</td></tr>
+<tr><td>Usage checks at once (<code>USAGE_PARALLEL</code>)</td><td class="num">4</td></tr>
+<tr><td>Probe timeout · output cap</td><td class="num">60 s · 2 MB</td></tr>
+<tr><td>Debounce per transcript</td><td class="num">200 ms</td></tr>
+<tr><td>Tail read the first time (<code>TAIL_BYTES</code>)</td><td class="num">64 KB</td></tr>
+<tr><td>Pin recently modified transcripts (<code>RECENT_MS</code>)</td><td class="num">6 h</td></tr>
+<tr><td>Retry watching after</td><td class="num">60 s</td></tr>
+<tr><td>uuids remembered against duplicates</td><td class="num">1000</td></tr>
+<tr><td>Sign-in poll for URL and token</td><td class="num">250 ms</td></tr>
+<tr><td>Hidden setup-token console</td><td class="num">200×60</td></tr>
+<tr><td>Kill setup-token after success</td><td class="num">10 s</td></tr>
+<tr><td>Name-link questions remembered</td><td class="num">50</td></tr>
+<tr><td>View countdown refresh</td><td class="num">20 s</td></tr>
 </tbody>
 </table>
 </div>
 <div>
 <table class="stack">
-<thead><tr><th>Cài đặt</th><th>Mặc định</th><th>Dùng ở</th></tr></thead>
+<thead><tr><th>Setting</th><th>Default</th><th>Used in</th></tr></thead>
 <tbody>
 <tr><td><code>autoSwitch</code></td><td>true</td><td><code>onTranscriptEvent</code>, <code>tick</code></td></tr>
 <tr><td><code>switchOnAuthError</code></td><td>true</td><td><code>onTranscriptEvent</code> (auth)</td></tr>
 <tr><td><code>switchBackWhenReset</code></td><td>true</td><td><code>tick</code></td></tr>
 <tr><td><code>afterSwitch</code></td><td>notify</td><td><code>afterSwitch</code></td></tr>
-<tr><td><code>fallbackCooldownMinutes</code></td><td>60</td><td>limit không rõ giờ reset, Mark</td></tr>
-<tr><td><code>projectsDir</code></td><td>tự tìm</td><td><code>startWatcher</code></td></tr>
+<tr><td><code>fallbackCooldownMinutes</code></td><td>60</td><td>limit without a reset time, Mark</td></tr>
+<tr><td><code>projectsDir</code></td><td>found automatically</td><td><code>startWatcher</code></td></tr>
 </tbody>
 </table>
-<p class="small mut" style="margin-top:8px">Tất cả nằm dưới <code>claudeAccounts.*</code>.</p>
+<p class="small mut" style="margin-top:8px">All under <code>claudeAccounts.*</code>.</p>
 </div>
 </div>
 </div>
 </section>
 
-<section class="band" id="gioi-han">
+<section class="band" id="limits">
 <div class="wrap">
-<h2>Giới hạn đến từ chính cách thiết kế</h2>
-<ul style="max-width:78ch">
-<li>Phiên đang mở giữ token cũ: chuyển xong cần mở chat mới hoặc reload cửa sổ.</li>
-<li>Chỉ ảnh hưởng Claude Code chạy qua extension VS Code (đọc <code>claudeCode.environmentVariables</code>), không ảnh hưởng <code>claude</code> chạy trong terminal riêng.</li>
-<li>Việc gán transcript cho tài khoản là suy đoán: mở lại một chat cũ (hoạt động trong 6 giờ qua) sau khi chuyển mà không reload có thể làm lỗi bị tính cho tài khoản cũ.</li>
-<li>Chỉ cửa sổ mở thư mục của phiên mới phản ứng với lỗi của phiên đó.</li>
-<li>Đăng nhập bằng trình duyệt cần lệnh <code>claude</code> trong PATH và trình duyệt chạy cùng máy (callback về <code>localhost</code>). Token được đọc từ chữ trên màn hình; nếu Claude Code đổi chữ đó, đăng nhập báo lỗi và phải dùng cách thủ công.</li>
+<h2>Limits that come from the design itself</h2>
+<ul style="max-width:80ch">
+<li>Open chats keep the old token: after a switch, start a new chat or reload the window.</li>
+<li>Only Claude Code run by the VS Code extension is affected, because only it reads <code>claudeCode.environmentVariables</code>. <code>claude</code> in a separate terminal is not.</li>
+<li>Remote Control works only on Claude Code's own login, never on an account token.</li>
+<li>Attributing a transcript to an account is a guess: reopening an old chat (active in the last 6 hours) after a switch, without a reload, can blame its errors on the wrong account.</li>
+<li>Only the window that has a session's folder open reacts to that session's errors.</li>
+<li>A link to <code>/login</code> is the user's claim (or a name match); the extension cannot verify that a token and the login are the same Claude account.</li>
+<li>Each usage check spends a little of the account's quota, and on an idle account starts its 5-hour window.</li>
+<li>Browser sign-in needs <code>claude</code> on the PATH and a browser on the same machine (the sign-in page calls back to <code>localhost</code>). The token is read from the text on the screen: if a Claude Code release changes that text, sign-in fails and the manual way remains. The macOS and Linux path through <code>script</code> follows its documentation but has not been tried.</li>
 </ul>
 </div>
 </section>
 
-<footer class="band"><div class="wrap">Viết từ mã nguồn phiên bản 0.3.1: <code>src/extension.ts</code>, <code>core.ts</code>, <code>store.ts</code>, <code>watcher.ts</code>, <code>signin.ts</code>, <code>screen.ts</code>, <code>view.ts</code>.</div></footer>
+<footer class="band"><div class="wrap">Written from the source of version 0.5.2 (commit 9dd4457): <code>src/extension.ts</code>, <code>core.ts</code>, <code>store.ts</code>, <code>watcher.ts</code>, <code>usage.ts</code>, <code>signin.ts</code>, <code>screen.ts</code>, <code>view.ts</code>, <code>media/view.js</code>.</div></footer>
 
 <script>
 {
   for (const b of document.querySelectorAll('.copy')) {
     b.addEventListener('click', async () => {
       const text = document.getElementById(b.dataset.for)?.textContent || '';
-      try { await navigator.clipboard.writeText(text); b.textContent = 'Đã copy'; }
-      catch { b.textContent = 'Không copy được'; }
+      try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; }
+      catch { b.textContent = 'Could not copy'; }
       setTimeout(() => { b.textContent = 'Copy'; }, 1600);
     });
   }
