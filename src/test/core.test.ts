@@ -25,6 +25,7 @@ import {
   pickNext,
   readTokenFromEnvVars,
   redactTokens,
+  sameName,
   TOKEN_VAR,
   withoutToken,
   withToken,
@@ -153,6 +154,12 @@ test('accountForName matches any of the names, and only when one account matches
   assert.equal(accountForName(list, ['Nobody', 'Pham Hieu'])?.id, 'c', 'full name');
   assert.equal(accountForName(list, ['Hieu', 'Pham Hieu']), undefined, 'two accounts match');
   assert.equal(accountForName(list, [undefined, '']), undefined);
+});
+
+test('sameName ignores case and surrounding spaces, nothing else', () => {
+  assert.equal(sameName('Me@Example.com', ' me@example.com '), true);
+  assert.equal(sameName('me@example.com', 'Phamhieutb.dev'), false);
+  assert.equal(sameName('me@example.com', 'me@example.co'), false);
 });
 
 test('pickNext goes forward in list order, wraps, and skips unusable accounts', () => {

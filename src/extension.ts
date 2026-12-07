@@ -24,6 +24,7 @@ import {
   pickNext,
   readEnvVar,
   readTokenFromEnvVars,
+  sameName,
   TranscriptEvent,
   usageLabel,
   withoutToken,
@@ -209,13 +210,31 @@ class Controller implements vscode.Disposable {
     return loginBlock(this.loginLimit(), this.loginAccount(), now);
   }
 
-  /** How to name the login in messages: the linked account, or the email it signs in with. */
+  /**
+   * How to name the login in messages: the linked account, or the email it signs in with. With a link, the email is
+   * added when the account is named otherwise: the login signs in to that email whatever the link says.
+   */
   private loginName(): string | undefined {
     const linked = this.loginAccount();
-    if (linked) return `"${linked.label}"`;
     const name = this.loginInfo?.name ?? this.loginInfo?.fullName;
     const email = this.loginInfo?.email;
+    if (linked) return email && !sameName(email, linked.label) ? `"${linked.label}", ${email}` : `"${linked.label}"`;
     return name && email ? `${name}, ${email}` : (name ?? email);
+  }
+
+  /**
+   * Whether using this account means using Claude Code's own login: it is the account /login signs in to, and someone
+   * is signed in. The login is the same Claude account as its token, and only the login can start Remote Control.
+   */
+  private usesLogin(a: Account): boolean {
+    return !!a.login && this.loginInfo !== null;
+  }
+
+  /** After the account in use was linked to the login: new sessions move from its token to the login. */
+  private async moveToLoginIfInUse(a: Account, reason: string): Promise<boolean> {
+    const linked = this.store.get(a.id); // read again: the copy from before the link has no login mark
+    if (!linked || linked.id !== this.currentId || !this.usesLogin(linked)) return false;
+    return this.queued(() => this.useClaudeLogin(reason, linked));
   }
 
   /** Reads which account Claude Code's /login signs in to, when its global config changed since the last read. */
@@ -306,6 +325,7 @@ class Controller implements vscode.Disposable {
         await this.linkLoginAccount(now);
         await this.ctx.globalState.update(NO_AUTO_LINK_KEY, undefined);
         this.log.info(`Linked "${now.label}" to Claude Code's own login: same name, confirmed.`);
+        await this.moveToLoginIfInUse(now, `Linked "${now.label}" to Claude Code's login. `);
       });
   }
 
@@ -447,6 +467,8 @@ class Controller implements vscode.Disposable {
   }
 
   private async switchTo(target: Account, reason: string): Promise<boolean> {
+    // The account /login signs in to: the login is the same Claude account, and Remote Control works on it, not on the token.
+    if (this.usesLogin(target)) return this.useClaudeLogin(reason, target);
     const token = await this.store.getToken(target.id);
     if (!token) {
       void vscode.window.showErrorMessage(`No saved token for "${target.label}". Use "Update Token".`);
@@ -470,11 +492,12 @@ class Controller implements vscode.Disposable {
   /**
    * Takes the token out of claudeCode.environmentVariables, so new sessions use Claude Code's own login (/login).
    * A setup-token token only has the user:inference scope and cannot start Remote Control; the login can.
+   * via: the account linked to the login, when the switch was to that account. Returns whether new sessions use the login.
    */
-  private async useClaudeLogin(reason = ''): Promise<void> {
+  private async useClaudeLogin(reason = '', via?: Account): Promise<boolean> {
     if (!this.settingToken()) {
       void vscode.window.showInformationMessage("New Claude sessions already use Claude Code's own login.");
-      return;
+      return true;
     }
     const from = this.store.get(this.currentId ?? '');
     await this.watcher?.pinBeforeSwitch(this.currentId);
@@ -493,20 +516,26 @@ class Controller implements vscode.Disposable {
         .then((pick) => {
           if (pick) void vscode.commands.executeCommand('workbench.action.openWorkspaceSettingsFile');
         });
-      return;
+      return false;
     }
     this.currentId = undefined;
     await this.ctx.globalState.update(LAST_SWITCH_KEY, Date.now());
-    this.log.info(`Switched account: ${from?.label ?? '(unknown)'} → Claude Code's own login (no token set)${reason ? ` (${reason.trim()})` : ''}`);
+    const to = via ? `"${via.label}" through Claude Code's own login` : "Claude Code's own login";
+    this.log.info(`Switched account: ${from?.label ?? '(unknown)'} → ${to} (no token set)${reason ? ` (${reason.trim()})` : ''}`);
     this.render();
     const name = this.loginName();
+    const email = this.loginInfo?.email;
     const block = this.loginBlock();
     this.afterSwitch(
-      `${reason}New Claude sessions now use Claude Code's own login${name ? ` (${name})` : ''}, so Remote Control works.` +
+      reason +
+        (via
+          ? `New Claude sessions now use "${via.label}" through Claude Code's own login${email && !sameName(email, via.label) ? ` (${email})` : ''}, not its token, so Remote Control works.`
+          : `New Claude sessions now use Claude Code's own login${name ? ` (${name})` : ''}, so Remote Control works.`) +
         (block ? ` It is out of usage until ${formatTime(block.until, Date.now())}.` : '') +
         (this.loginInfo === null ? ' Nobody is signed in to Claude Code yet: run /login in a chat.' : ' If Claude asks you to sign in, run /login.') +
         ' Chats already open keep the old account.',
     );
+    return true;
   }
 
   /** What follows a switch, by claudeAccounts.afterSwitch. offerLogin: the switch went to an account token, so offer the login back. */
@@ -699,8 +728,9 @@ class Controller implements vscode.Disposable {
       // On Claude Code's own login, only its own limit or the linked account's blocks it.
       const blocked = current ? !isAvailable(current, now) : this.using() !== 'login' || !!this.loginBlock(now);
       let back = this.store.list().filter((a) => restored.some((r) => r.id === a.id) && isAvailable(a, now));
-      // The login comes back as itself, with Remote Control; its linked account is the same account, so it is not offered twice.
-      if (loginBack) back = back.filter((a) => !a.login);
+      // The login comes back as itself, with Remote Control; its linked account is the same account, so it is not offered
+      // twice. On the login already, switching to the linked account would change nothing.
+      if (loginBack || this.using() === 'login') back = back.filter((a) => !a.login);
       const names = [...(loginBack ? ["Claude Code's login"] : []), ...back.map((a) => `"${a.label}"`)];
       if (blocked && names.length && this.autoSwitchOn() && this.cfg().get<boolean>('switchBackWhenReset', true)) {
         if (loginBack) await this.queued(() => this.useClaudeLogin("Claude Code's login has usage again. "));
@@ -1103,8 +1133,14 @@ class Controller implements vscode.Disposable {
       void vscode.window.showInformationMessage(`"${a.label}" is already in use.`);
       return;
     }
+    const viaLogin = this.usesLogin(a);
+    if (viaLogin && this.using() === 'login') {
+      void vscode.window.showInformationMessage(`"${a.label}" is already in use, through Claude Code's own login.`);
+      return;
+    }
     const limited = isLimited(a, now);
-    const rejected = a.authFailedAt !== undefined;
+    // Through the login, its token is not used: Claude Code rejecting the token says nothing about the login.
+    const rejected = a.authFailedAt !== undefined && !viaLogin;
     if (a.enabled && !limited && !rejected) {
       await this.queued(() => this.switchTo(a, ''));
       return;
@@ -1196,17 +1232,23 @@ class Controller implements vscode.Disposable {
       void vscode.window.showInformationMessage(`"${a.label}" is no longer linked to Claude Code's login.`);
       return;
     }
-    // Named with another email than the login's: probably the wrong account.
-    const label = a.label.trim().toLowerCase();
-    if (info?.email && label.includes('@') && label !== info.email.toLowerCase()) {
-      const ok = await this.confirm(`Link "${a.label}" to Claude Code's login?`, `Claude Code's login signs in as ${info.email}`, [
-        { label: `$(link) Link "${a.label}" anyway`, description: 'a usage limit on one will count for both' },
-      ]);
+    // The login signs in to one Claude account whatever the link says, and Use on the linked account switches to the
+    // login. So unless the account is named with the login's email, say who the login is before linking.
+    const who = [info?.name ?? info?.fullName, info?.email].filter(Boolean).join(', ');
+    if (info && who && !(info.email && sameName(info.email, a.label))) {
+      const ok = await this.confirm(
+        `Is "${a.label}" the account Claude Code's login signs in to?`,
+        `Claude Code's login (/login) signs in as ${who}. Link only that same Claude account: Use on "${a.label}" will then switch to the login, ` +
+          `and a usage limit on one counts for both.\nTo use another account through the login, run /login in a Claude chat and sign in to it.`,
+        [{ label: `$(link) Link "${a.label}"` }],
+      );
       if (!ok) return;
     }
     await this.linkLoginAccount(a);
     await this.ctx.globalState.update(NO_AUTO_LINK_KEY, undefined);
     this.log.info(`Linked "${a.label}" to Claude Code's own login.`);
+    // Its token was in use: the login is the same account, and only the login can start Remote Control.
+    if (await this.moveToLoginIfInUse(a, `Linked "${a.label}" to Claude Code's login: a usage limit on one now counts for both. `)) return;
     void vscode.window.showInformationMessage(`"${a.label}" is linked to Claude Code's own login (/login): a usage limit on one now counts for both.`);
   }
 

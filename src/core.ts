@@ -256,6 +256,11 @@ export function accountForName(accounts: Account[], names: Array<string | undefi
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** Whether an account's name is this name or email, the way accountForName compares them (case and surrounding spaces ignored). */
+export function sameName(name: string, label: string): boolean {
+  return name.trim().toLowerCase() === label.trim().toLowerCase();
+}
+
 /** The one account named with this email (case and spaces ignored), to link it to the login. Undefined when none or several. */
 export function accountForEmail(accounts: Account[], email: string | undefined): Account | undefined {
   return accountForName(accounts, [email]);

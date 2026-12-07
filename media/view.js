@@ -166,6 +166,9 @@
     return HEALTH[a.health].text;
   }
 
+  /** In use by its token, or through Claude Code's login it is linked to: Use has nothing to switch to. @param {Card} a */
+  const inUse = (a) => a.current || !!a.loginActive;
+
   // ------------------------------------------------------------------ pieces
 
   /** Initials on a neutral disc; the large one carries a status dot. @param {Card} a @param {boolean} [large] */
@@ -382,6 +385,13 @@
             ),
       cur && cur.health === 'limited' && cur.limitedUntil ? limitNote(cur) : null,
       cur && cur.health === 'rejected' ? h('div', { class: 'now-note', text: cur.authError || REJECTED }) : null,
+      // The /login account on its token: the same account, but Remote Control works only through the login.
+      cur && cur.login
+        ? h('div', {
+            class: 'now-note',
+            text: 'Its token is in use, not /login, so Remote Control does not work. Use Claude Code login below: it is the same account.',
+          })
+        : null,
       cur ? heroUsage(cur) : null,
       s.using !== 'login'
         ? h(
@@ -535,7 +545,7 @@
         },
         onKeydown: (e) => cardKey(e, a, i, n),
         onDblclick: () => {
-          if (!a.current) send('use', a.id);
+          if (!inUse(a)) send('use', a.id);
         },
       },
       h('span', { class: 'grip', title: 'Drag to reorder' }, icon('grip')),
@@ -575,14 +585,16 @@
                 },
                 icon('refresh'),
               ),
-          a.current
+          inUse(a)
             ? null
             : h(
                 'button',
                 {
                   class: 'btn small use',
                   'data-key': 'use:' + a.id,
-                  title: `Use ${a.label} in Claude Code`,
+                  title: a.login
+                    ? `Use ${a.label} through Claude Code's own login (/login), so Remote Control works`
+                    : `Use ${a.label} in Claude Code`,
                   onClick: (e) => {
                     e.stopPropagation();
                     send('use', a.id);
@@ -825,7 +837,7 @@
     closeMenu();
     /** @type {Array<'-' | [string, string, keyof typeof ICONS, string?, boolean?]>} */
     const items = [];
-    if (!a.current) items.push(['Use this account', 'use', 'swap']);
+    if (!inUse(a)) items.push(['Use this account', 'use', 'swap']);
     items.push(['Rename…', 'rename', 'edit'], ['Update token…', 'updateToken', 'key']);
     items.push(a.login ? ['Unlink from /login', 'toggleLogin', 'link'] : ['This is my /login account', 'toggleLogin', 'link']);
     items.push(a.enabled ? ['Disable', 'disable', 'ban'] : ['Enable', 'enable', 'check']);
@@ -977,7 +989,7 @@
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       cards[e.key === 'ArrowDown' ? Math.min(i + 1, n - 1) : Math.max(i - 1, 0)]?.focus();
-    } else if (e.key === 'Enter' && !a.current) {
+    } else if (e.key === 'Enter' && !inUse(a)) {
       e.preventDefault();
       send('use', a.id);
     } else if (e.key === 'Delete') {

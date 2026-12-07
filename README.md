@@ -17,7 +17,7 @@ Remote Control (`/remote-control` in Claude Code) does not work with the account
 
 After each switch to an account token, the notification says that Remote Control does not work with it and has a **Use Claude Code Login** button; the status bar tooltip says it too. If **Enable Remote Control for all sessions** is on in Claude Code, every new chat on an account token shows a Remote Control error: turn that option off, or use the login.
 
-To use Remote Control, choose **Use Claude Code Login (for Remote Control)**: the link under the account in use, the item in the status bar quick pick, or the Command Palette. It removes `CLAUDE_CODE_OAUTH_TOKEN` from `claudeCode.environmentVariables` and keeps your other variables, so new sessions use Claude Code's own login. If Claude asks you to sign in, run `/login`. Chats already open keep the old account until you start a new chat or reload the window.
+To use Remote Control, choose **Use Claude Code Login (for Remote Control)**: the link under the account in use, the item in the status bar quick pick, or the Command Palette. It removes `CLAUDE_CODE_OAUTH_TOKEN` from `claudeCode.environmentVariables` and keeps your other variables, so new sessions use Claude Code's own login. **Use** on the account linked to the login does the same (see [The /login account is also in the list](#the-login-account-is-also-in-the-list)). If Claude asks you to sign in, run `/login`. Chats already open keep the old account until you start a new chat or reload the window.
 
 While the login is in use, the status bar shows `Claude login`, and the view shows the name and email the login signs in with. The extension reads it from Claude Code's global config (`~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR`), on this machine only. If nobody is signed in, the view says so: run `/login` in a Claude chat. Pick an account to switch back to a token. With auto-switch on, a usage limit hit by the login's sessions still switches to the next ready account, and Remote Control stops working until the login is back.
 
@@ -33,11 +33,15 @@ Claude Code holds one `/login` at a time. If that Claude account is also in the 
 
 - **On its own**, when exactly one account is named with the login's email (case ignored). Naming accounts by email is the easy way.
 - **After asking you**, when no account is named with the email but exactly one is named with the login's name (its display name or full name). Accounts of one person often share a name, so the extension asks whether they are the same Claude account, once for each login and account.
-- **By hand**: open the account's **⋯** menu and choose **This is my /login account** (Command Palette: **Link or Unlink the /login Account…**). If the account is named with another email than the login's, the extension asks first.
+- **By hand**: open the account's **⋯** menu and choose **This is my /login account** (Command Palette: **Link or Unlink the /login Account…**). Unless the account is named with the login's email, the extension first shows the name and email the login signs in with and asks whether it is the same account.
+
+Linking does not change which account the login signs in to: that is the account you chose with `/login`. To use another account through the login (for Remote Control), run `/login` in a Claude chat and sign in to it.
 
 The row then shows a `/login` tag. Once they are linked:
 
-- A limit on one counts for both. When the login runs out, auto-switch skips the linked account and goes to the next one, so you don't land on a token that is already out of usage.
+- Using the linked account means using the login. **Use** on it (and a double-click, Enter, the quick pick or an automatic switch to it) removes the token from `claudeCode.environmentVariables` instead of writing the account's token, so Remote Control works. While the login is in use, the row says **In use** and has no **Use** button. If nobody is signed in to Claude Code, **Use** writes the token as for any other account.
+- If you link the account whose token is in use, new sessions move to the login right away. If its token ends up in use another way, the top of the view says that Remote Control does not work on it and offers the login.
+- A limit on one counts for both. When the login runs out, auto-switch skips the linked account and goes to the next one, so you don't land on a token that is already out of usage. A token that Claude Code rejected does not stop **Use** on the linked account, since the token is not used.
 - While the login is in use, the top of the view and the status bar show the linked account's usage.
 - When both come back, the extension switches back to the login, not to the linked account's token.
 
