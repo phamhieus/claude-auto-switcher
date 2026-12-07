@@ -367,7 +367,9 @@
   /** The account in use: who it is, how much usage it has left, and the auto-switch switch. @param {State} s */
   function hero(s) {
     const cur = s.accounts.find((a) => a.current);
-    const ready = s.accounts.filter((a) => a.health === 'ready').length;
+    // Only the other accounts can take over: the one in use (or linked to the login in use) does not count.
+    const others = s.accounts.filter((a) => !inUse(a));
+    const ready = { ready: others.filter((a) => a.health === 'ready').length, of: others.length };
     return h(
       'section',
       { class: 'now', 'aria-label': 'Account in use' },
@@ -479,7 +481,7 @@
     }
   }
 
-  /** @param {State} s @param {number} ready */
+  /** @param {State} s @param {{ ready: number, of: number }} ready */
   function autoSwitch(s, ready) {
     const on = s.autoSwitch;
     const toggle = () => send(on ? 'autoSwitchOff' : 'autoSwitchOn');
@@ -490,7 +492,7 @@
         'div',
         { class: 'auto-text', onClick: toggle },
         h('div', { class: 'auto-title', text: 'Auto-switch' }),
-        h('div', { class: 'auto-desc', text: on ? `${ready} of ${s.accounts.length} ready to take over` : 'Asks you before switching' }),
+        h('div', { class: 'auto-desc', text: on ? `${ready.ready} of ${ready.of} ready to take over` : 'Asks you before switching' }),
       ),
       h(
         'button',
