@@ -3,8 +3,12 @@
   "displayName": "Claude Auto Switcher",
   "description": "Keep several Claude Code accounts, sign in with your browser, pick the one in use, and switch automatically when one runs out of usage.",
   "version": "0.4.2",
-  "publisher": "local",
+  "publisher": "phamhieus",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/phamhieus/claude-auto-switcher.git"
+  },
   "icon": "media/icon.png",
   "engines": {
     "vscode": "^1.94.0"
