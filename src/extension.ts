@@ -66,11 +66,6 @@ const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 const RECENT_EVENT_MS = 10 * 60 * 1000;
 /** While a restart after a switch waits for Claude sessions to finish their turn, they are checked this often. */
 const RESTART_POLL_MS = 5_000;
-/**
- * A window with no Claude tab to reopen, whose folders had a Claude session write within this, may have Claude in the
- * side bar: its extensions restart instead (see restartWhenIdle).
- */
-const RECENT_SESSION_MS = 6 * 60 * 60 * 1000;
 /** claudeAccounts.afterSwitch values that restart Claude sessions after a switch (see restartWhenIdle). */
 const RESTART_MODES = new Set(['restartClaude', 'restartExtensions', 'reloadWindow']);
 const NONE_LEFT_WARN_INTERVAL_MS = 10 * 60 * 1000;
@@ -117,6 +112,10 @@ class Controller implements vscode.Disposable {
   private readonly broadcast: SwitchBroadcast;
   /** Set while a restart after a switch is waiting (see restartWhenIdle). */
   private restartTimer?: NodeJS.Timeout;
+  /** The restart waiting follows a switch away from an account that ran out, here or in another window (see restartWhenIdle). */
+  private restartForLimit = false;
+  /** Set while a switch away from an account that ran out runs (see forLimit). */
+  private limitSwitch = false;
   private currentId: string | undefined;
   private switchQueue: Promise<unknown> = Promise.resolve();
   private lastNoneLeftWarn = 0;
@@ -137,7 +136,7 @@ class Controller implements vscode.Disposable {
     this.view = new AccountsView(ctx.extensionUri, () => this.viewState(), (m) => void this.onViewMessage(m));
     this.broadcast = new SwitchBroadcast(
       ctx.globalStorageUri.fsPath,
-      () => this.onOtherWindowSwitched(),
+      (limit) => this.onOtherWindowSwitched(limit),
       (m) => this.log.info(m),
     );
     this.status.name = 'Claude Accounts';
@@ -510,6 +509,20 @@ class Controller implements vscode.Disposable {
     return run;
   }
 
+  /**
+   * Runs a switch, inside the switch queue, away from an account that ran out: a usage limit, a rejected token, an
+   * account marked out of usage, or one blocked while another has usage again. Chats it stopped continue after the
+   * switch (see restartWhenIdle). Any other switch, an account picked by hand above all, only reopens Claude's tabs.
+   */
+  private async forLimit<T>(run: () => Promise<T>): Promise<T> {
+    this.limitSwitch = true;
+    try {
+      return await run();
+    } finally {
+      this.limitSwitch = false;
+    }
+  }
+
   private async switchTo(target: Account, reason: string): Promise<boolean> {
     // The account /login signs in to: the login is the same Claude account, and Remote Control works on it, not on the token.
     if (this.usesLogin(target)) return this.useClaudeLogin(reason, target);
@@ -590,10 +603,11 @@ class Controller implements vscode.Disposable {
    */
   private afterSwitch(msg: string, offerLogin = false): void {
     const mode = this.afterSwitchMode();
-    const told = this.broadcast.announce();
+    const limit = this.limitSwitch;
+    const told = this.broadcast.announce(limit);
     if (RESTART_MODES.has(mode)) {
       // After the signal is written: the restart would cut the write short.
-      void told.then(() => this.restartWhenIdle());
+      void told.then(() => this.restartWhenIdle(limit));
       return;
     }
     if (mode !== 'notify') return;
@@ -621,25 +635,28 @@ class Controller implements vscode.Disposable {
    * switched already showed its notification, and the status bar here follows the setting. Claude Code reads
    * claudeCode.environmentVariables from the user settings only, so a workspace value changes nothing.
    */
-  private onOtherWindowSwitched(): void {
+  private onOtherWindowSwitched(limit: boolean): void {
     if (!RESTART_MODES.has(this.afterSwitchMode())) return;
-    this.log.info('Another window switched accounts.');
-    this.restartWhenIdle();
+    this.log.info(limit ? 'Another window switched accounts, away from one that ran out.' : 'Another window switched accounts.');
+    this.restartWhenIdle(limit);
   }
 
   /**
    * Restarts this window's Claude sessions, so they run on the token now in the setting. restartClaude closes and
-   * reopens Claude Code's session tabs (reopenClaudeTabs), touching nothing else. It restarts the extension host instead,
-   * as restartExtensions does (Claude Code reopens its sessions; the window, editors and terminals stay), when a session
-   * of this window stopped on a usage limit or a rejected token within the hour: Claude Code continues such a step only
-   * in sessions it restarts itself (claudeCode.continueAfterReload). Also where tabs cannot be reopened (sessions in the
-   * side bar, or a Claude Code without Reopen Closed Session), or none was though this window used Claude lately.
-   * reloadWindow reloads the whole window.
+   * reopens Claude Code's session tabs (reopenClaudeSessions), touching nothing else: restarting the extension host makes
+   * every extension of the window start again, which stalls VS Code. Only after a switch away from an account that ran
+   * out (limit, see forLimit), and only where a session of this window stopped on it within the hour, it restarts the
+   * extension host instead, as restartExtensions does: Claude Code continues such a step only in sessions it restarts
+   * itself (claudeCode.continueAfterReload), while a reopened tab waits for a message. An account picked by hand never
+   * restarts the extension host. restartExtensions restarts the extension host (Claude Code reopens its sessions; the
+   * window, editors and terminals stay). reloadWindow reloads the whole window.
    * It waits until no Claude session of this window is in the middle of a turn, so no answer is cut, and says nothing.
    * No restart loop: the error that caused a switch is older than lastSwitchAt, so it is ignored afterwards.
    */
-  private restartWhenIdle(): void {
-    if (this.restartTimer !== undefined) return; // already waiting: it restarts on the latest token
+  private restartWhenIdle(limit: boolean): void {
+    // A restart already waiting runs on the latest token; one switch that ran out among them lets stopped chats continue.
+    this.restartForLimit ||= limit;
+    if (this.restartTimer !== undefined) return;
     const busy = new BusySessions(this.projectsDir());
     const owns = (cwd: string | undefined) => this.ownsCwd(cwd);
     let waiting = 0;
@@ -647,6 +664,7 @@ class Controller implements vscode.Disposable {
       let mode = this.afterSwitchMode();
       if (!RESTART_MODES.has(mode)) {
         this.restartTimer = undefined;
+        this.restartForLimit = false;
         this.log.info(`No restart: claudeAccounts.afterSwitch is now "${mode}".`);
         return;
       }
@@ -659,28 +677,17 @@ class Controller implements vscode.Disposable {
         this.restartTimer = setTimeout(() => void attempt(), RESTART_POLL_MS);
         return;
       }
+      const limit = this.restartForLimit;
+      this.restartForLimit = false;
       if (mode === 'restartClaude') {
-        const stopped = await busy.stopped(owns).catch(() => []);
-        if (stopped.length) {
-          // Only a session Claude Code restarts after an extension restart continues its step; a reopened tab waits for a prompt.
-          const names = stopped.map((f) => path.basename(f, '.jsonl')).join(', ');
-          this.log.info(`${stopped.length === 1 ? 'A Claude session' : `${stopped.length} Claude sessions`} of this window stopped on the account: restarting extensions, so Claude Code continues ${stopped.length === 1 ? 'it' : 'them'}: ${names}`);
-        } else if (await canReopenClaudeTabs()) {
-          const n = await reopenClaudeTabs((m) => this.log.info(m)).catch((e) => {
-            this.log.error(`Restarting Claude tabs failed: ${String(e)}`);
-            return 0;
-          });
-          const missed = n === 0 ? await busy.recent(owns, RECENT_SESSION_MS).catch(() => []) : [];
-          if (!missed.length) {
-            this.log.info(`Restarted ${n === 1 ? 'a Claude session' : `${n} Claude sessions`} on the new account, by reopening ${n === 1 ? 'its tab' : 'their tabs'}.`);
-            this.restartTimer = undefined;
-            return;
-          }
-          // Claude is in the side bar, or in a tab Claude Code has not titled yet.
-          this.log.info(`No Claude tab was reopened, but this window used Claude lately: restarting extensions instead.`);
-        } else {
-          this.log.info("Claude Code's sessions are in the side bar, or it cannot reopen a closed session: restarting extensions instead.");
+        const stopped = limit ? await busy.stopped(owns).catch(() => []) : [];
+        if (!stopped.length) {
+          await this.reopenClaudeSessions(busy, owns);
+          this.restartTimer = undefined;
+          return;
         }
+        const names = stopped.map((f) => path.basename(f, '.jsonl')).join(', ');
+        this.log.info(`${stopped.length === 1 ? 'A Claude session' : `${stopped.length} Claude sessions`} of this window stopped on the account that ran out: restarting extensions, so Claude Code continues ${stopped.length === 1 ? 'it' : 'them'}: ${names}`);
         mode = 'restartExtensions';
       }
       const reload = mode === 'reloadWindow';
@@ -698,6 +705,37 @@ class Controller implements vscode.Disposable {
       }, 15_000);
     };
     this.restartTimer = setTimeout(() => void attempt(), 0);
+  }
+
+  /**
+   * restartClaude: closes and reopens this window's Claude tabs, so they run on the new account, and nothing else. A
+   * window with no Claude tab has nothing to restart: its next session starts on the new account. Sessions in the side
+   * bar cannot be closed from outside Claude Code: they keep the old account until they restart. A reopened tab does not
+   * continue a step that a usage limit stopped (Claude Code continues one only after an extension restart): it waits
+   * for a message.
+   */
+  private async reopenClaudeSessions(busy: BusySessions, owns: (cwd: string | undefined) => boolean): Promise<void> {
+    if (!(await canReopenClaudeTabs())) {
+      this.log.info(
+        'Claude Code\'s sessions are in the side bar, or it cannot reopen a closed session: open chats keep the old account until they restart. Start a new chat, or set claudeAccounts.afterSwitch to "restartExtensions".',
+      );
+      return;
+    }
+    const stopped = await busy.stopped(owns).catch(() => []);
+    const n = await reopenClaudeTabs((m) => this.log.info(m)).catch((e) => {
+      this.log.error(`Restarting Claude tabs failed: ${String(e)}`);
+      return 0;
+    });
+    if (!n) {
+      this.log.info('No Claude tab to restart in this window: new Claude sessions start on the new account.');
+      return;
+    }
+    this.log.info(`Restarted ${n === 1 ? 'a Claude session' : `${n} Claude sessions`} on the new account, by reopening ${n === 1 ? 'its tab' : 'their tabs'}.`);
+    if (stopped.length) {
+      this.log.info(
+        `${stopped.length === 1 ? 'A Claude session' : `${stopped.length} Claude sessions`} of this window stopped on the old account's limit: send ${stopped.length === 1 ? 'it' : 'them'} a message (for example "continue") to go on.`,
+      );
+    }
   }
 
   /** Switches to the next available account (step -1: the previous one), or explains why there is none. */
@@ -811,11 +849,12 @@ class Controller implements vscode.Disposable {
       }
       const reason = `${who} hit its ${label} (resets ${formatTime(until, now)}). `;
       if (isCurrent && this.autoSwitchOn()) {
-        await this.switchAway(reason);
+        await this.forLimit(() => this.switchAway(reason));
       } else if (isCurrent && news) {
         // Several sessions report the same limit; say it once.
         void vscode.window.showWarningMessage(`${reason}Auto-switch is off.`, 'Switch Account', 'Turn On Auto-Switch').then((pick) => {
-          if (pick === 'Switch Account') void vscode.commands.executeCommand('claudeAccounts.switchNext');
+          // A switch for the limit, though asked for by hand: the chats it stopped continue on the next account.
+          if (pick === 'Switch Account') void this.queued(() => this.forLimit(() => this.switchAway(''))).catch((e) => this.log.error(String(e)));
           else if (pick === 'Turn On Auto-Switch') void vscode.commands.executeCommand('claudeAccounts.enableAutoSwitch');
         });
       }
@@ -830,7 +869,7 @@ class Controller implements vscode.Disposable {
       });
     }
     if (isCurrent && this.cfg().get<boolean>('switchOnAuthError', true)) {
-      await this.switchAway(`${who}: token rejected. `);
+      await this.forLimit(() => this.switchAway(`${who}: token rejected. `));
     }
   }
 
@@ -873,8 +912,9 @@ class Controller implements vscode.Disposable {
       if (loginBack || this.using() === 'login') back = back.filter((a) => !a.login);
       const names = [...(loginBack ? ["Claude Code's login"] : []), ...back.map((a) => `"${a.label}"`)];
       if (blocked && names.length && this.autoSwitchOn() && this.cfg().get<boolean>('switchBackWhenReset', true)) {
-        if (loginBack) await this.queued(() => this.useClaudeLogin("Claude Code's login has usage again. "));
-        else await this.queued(() => this.switchTo(back[0], `"${back[0].label}" has usage again. `));
+        // The account in use is still blocked: its stopped chats continue on the one that is back.
+        if (loginBack) await this.queued(() => this.forLimit(() => this.useClaudeLogin("Claude Code's login has usage again. ")));
+        else await this.queued(() => this.forLimit(() => this.switchTo(back[0], `"${back[0].label}" has usage again. `)));
       } else if (names.length) {
         void vscode.window.showInformationMessage(`${names.join(', ')} ${names.length > 1 ? 'have' : 'has'} usage again.`);
       }
@@ -1537,7 +1577,7 @@ class Controller implements vscode.Disposable {
           delete a.limitType;
         });
       }
-      await this.queued(() => this.switchAway(`Marked Claude Code's login out of usage until ${formatTime(until, Date.now())}. `));
+      await this.queued(() => this.forLimit(() => this.switchAway(`Marked Claude Code's login out of usage until ${formatTime(until, Date.now())}. `)));
       return;
     }
     if (!current) {
@@ -1548,7 +1588,7 @@ class Controller implements vscode.Disposable {
       a.limitedUntil = until;
       delete a.limitType;
     });
-    await this.queued(() => this.switchAway(`Marked "${current.label}" out of usage until ${formatTime(until, Date.now())}. `));
+    await this.queued(() => this.forLimit(() => this.switchAway(`Marked "${current.label}" out of usage until ${formatTime(until, Date.now())}. `)));
   }
 
   /**

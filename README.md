@@ -54,7 +54,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 | `claudeAccounts.autoSwitch` | `true` | Switch when the account in use hits a usage limit |
 | `claudeAccounts.switchOnAuthError` | `true` | Switch when Claude Code rejects the token in use |
 | `claudeAccounts.switchBackWhenReset` | `true` | Switch to an account that gets its usage back while the one in use is still blocked |
-| `claudeAccounts.afterSwitch` | `restartClaude` | After a switch: `restartClaude` (reopen Claude's tabs; restarts the extensions when a chat stopped on a usage limit, so it carries on, or when Claude is in the side bar), `restartExtensions`, `reloadWindow`, `notify` or `none` |
+| `claudeAccounts.afterSwitch` | `restartClaude` | After a switch: `restartClaude` (reopen only Claude's tabs; after a switch caused by a usage limit, the windows with a chat stopped on it restart their extensions so it carries on; an account you pick yourself never restarts the extensions), `restartExtensions` (always restart every extension), `reloadWindow`, `notify` or `none` |
 | `claudeAccounts.fallbackCooldownMinutes` | `60` | How long an account stays blocked when the reset time is unknown |
 | `claudeAccounts.projectsDir` | (empty) | Folder of Claude Code transcripts. Empty means `~/.claude/projects` |
 

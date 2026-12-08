@@ -59,6 +59,22 @@ test('a switch in one window reaches the other windows, not itself, and not wind
     fs.writeFileSync(path.join(dir, SIGNAL_FILE), '{"at":');
     await sleep(500);
     assert.deepEqual(heard, { a: 1, b: 1, c: 1 });
+
+    // 5. A switch away from an account that ran out says so; any other does not.
+    const limits: boolean[] = [];
+    const d = new SwitchBroadcast(dir, (limit) => limits.push(limit), () => undefined);
+    d.start();
+    try {
+      await sleep(100);
+      await a.announce(true);
+      await waitFor(() => limits.length === 1);
+      await sleep(20);
+      await b.announce();
+      await waitFor(() => limits.length === 2);
+      assert.deepEqual(limits, [true, false]);
+    } finally {
+      d.dispose();
+    }
   } finally {
     a.dispose();
     b.dispose();

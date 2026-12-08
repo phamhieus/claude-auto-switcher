@@ -10,6 +10,12 @@ const REOPEN = 'claude-vscode.reopenClosedSession';
  * back an older session, or, with none, the editor closed last.
  */
 const SETTLE_MS = 300;
+/**
+ * How long a reopened session may take to show in VS Code's tab list: the list reaches extensions a moment after Claude
+ * Code opens the tab. Looked at too early, the session seems not to come back.
+ */
+const APPEAR_MS = 3_000;
+const APPEAR_POLL_MS = 100;
 
 const isClaudeTab = (t: vscode.Tab) => t.input instanceof vscode.TabInputWebview && t.input.viewType.endsWith(PANEL_VIEW_TYPE);
 const claudeTabs = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter(isClaudeTab);
@@ -26,11 +32,13 @@ export async function canReopenClaudeTabs(): Promise<boolean> {
   return (await vscode.commands.getCommands(true)).includes(REOPEN);
 }
 
-/** Runs Reopen Closed Session, and returns the Claude tabs it opened. */
+/** Runs Reopen Closed Session, and returns the Claude tabs it opened, once they show in the tab list (up to APPEAR_MS). */
 async function reopenLast(): Promise<vscode.Tab[]> {
   const before = new Set(claudeTabs());
   await vscode.commands.executeCommand(REOPEN);
-  return claudeTabs().filter((t) => !before.has(t));
+  const opened = () => claudeTabs().filter((t) => !before.has(t));
+  for (let waited = 0; !opened().length && waited < APPEAR_MS; waited += APPEAR_POLL_MS) await sleep(APPEAR_POLL_MS);
+  return opened();
 }
 
 /**

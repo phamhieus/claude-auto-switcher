@@ -12,6 +12,8 @@ interface Signal {
   at: number;
   /** The id of the window that switched. */
   by: string;
+  /** The switch left an account that ran out (see Controller.forLimit): chats it stopped are to continue. */
+  limit?: boolean;
 }
 
 /**
@@ -30,8 +32,8 @@ export class SwitchBroadcast {
 
   constructor(
     private readonly dir: string,
-    /** Another window switched accounts after this one started. */
-    private readonly onOtherSwitch: () => void,
+    /** Another window switched accounts after this one started. limit: away from an account that ran out. */
+    private readonly onOtherSwitch: (limit: boolean) => void,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -47,10 +49,10 @@ export class SwitchBroadcast {
     }
   }
 
-  /** Says that this window switched accounts. Never rejects: a failure is logged. */
-  async announce(): Promise<void> {
+  /** Says that this window switched accounts, limit: away from an account that ran out. Never rejects: a failure is logged. */
+  async announce(limit = false): Promise<void> {
     const file = path.join(this.dir, SIGNAL_FILE);
-    const body = JSON.stringify({ at: Date.now(), by: this.id } satisfies Signal);
+    const body = JSON.stringify({ at: Date.now(), by: this.id, ...(limit && { limit }) } satisfies Signal);
     try {
       await fs.promises.mkdir(this.dir, { recursive: true });
       // Written whole, then renamed over the signal, so no window reads half a file.
@@ -92,6 +94,6 @@ export class SwitchBroadcast {
     // A window started after the switch has read the new setting already.
     if (s.at < this.startedAt || s.at <= this.lastAt || Date.now() - s.at > MAX_AGE_MS) return;
     this.lastAt = s.at;
-    this.onOtherSwitch();
+    this.onOtherSwitch(s.limit === true);
   }
 }
