@@ -38,6 +38,9 @@
   let editing = null;
   /** True while render swaps the content: a text box removed by it is not being left by the user. */
   let rendering = false;
+  /** The note that the /login account's token is in use: shown for a few seconds each time that account comes into use. @type {{ id: string, until: number } | null} */
+  let tokenNote = null;
+  const TOKEN_NOTE_MS = 6000;
 
   // ------------------------------------------------------------------ icons
 
@@ -367,6 +370,7 @@
   /** The account in use: who it is, how much usage it has left, and the auto-switch switch. @param {State} s */
   function hero(s) {
     const cur = s.accounts.find((a) => a.current);
+    if (!cur || !cur.login) tokenNote = null; // shown again the next time its token comes into use
     // Only the other accounts can take over: the one in use (or linked to the login in use) does not count.
     const others = s.accounts.filter((a) => !inUse(a));
     const ready = { ready: others.filter((a) => a.health === 'ready').length, of: others.length };
@@ -396,12 +400,7 @@
       cur && cur.health === 'limited' && cur.limitedUntil ? limitNote(cur) : null,
       cur && cur.health === 'rejected' ? h('div', { class: 'now-note', text: cur.authError || REJECTED }) : null,
       // The /login account on its token: the same account, but Remote Control works only through the login.
-      cur && cur.login
-        ? h('div', {
-            class: 'now-note',
-            text: 'Its token is in use, not /login, so Remote Control does not work. Use Claude Code login below: it is the same account.',
-          })
-        : null,
+      cur && cur.login ? tokenInUseNote(cur.id) : null,
       cur ? heroUsage(cur) : null,
       s.using !== 'login'
         ? h(
@@ -417,6 +416,27 @@
         : null,
       autoSwitch(s, ready),
     );
+  }
+
+  /**
+   * The /login account on its token: shown for a few seconds after it comes into use, then it fades out.
+   * @param {string} id
+   */
+  function tokenInUseNote(id) {
+    if (!tokenNote || tokenNote.id !== id) {
+      const note = (tokenNote = { id, until: Date.now() + TOKEN_NOTE_MS });
+      setTimeout(() => {
+        const el = tokenNote === note ? document.querySelector('.token-note') : null;
+        if (!el) return;
+        el.classList.add('fading');
+        setTimeout(() => el.remove(), 400);
+      }, TOKEN_NOTE_MS);
+    }
+    if (Date.now() >= tokenNote.until) return null;
+    return h('div', {
+      class: 'now-note token-note',
+      text: 'Its token is in use, not /login, so Remote Control does not work. Use Claude Code login below: it is the same account.',
+    });
   }
 
   /**

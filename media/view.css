@@ -118,6 +118,14 @@ button {
   color: var(--err);
 }
 
+.token-note {
+  transition: opacity 0.4s ease;
+}
+
+.token-note.fading {
+  opacity: 0;
+}
+
 .now-link {
   align-self: flex-start;
 }
