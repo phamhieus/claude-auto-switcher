@@ -40,16 +40,21 @@ export class AccountStore implements vscode.Disposable {
     return undefined;
   }
 
-  add(label: string, token: string): Promise<Account> {
+  /**
+   * Adds an account. Without a token, it is used through the saved login given in init (see Account.tokenHint).
+   * init.id: the id chosen before, when the account's login folder (named after it) was made first.
+   */
+  add(label: string, token: string | undefined, init: { id?: string; usageLogin?: Account['usageLogin'] } = {}): Promise<Account> {
     return this.mutate(async (list) => {
       const account: Account = {
-        id: crypto.randomUUID(),
+        id: init.id ?? crypto.randomUUID(),
         label,
         enabled: true,
-        tokenHint: tokenHint(token),
+        tokenHint: token ? tokenHint(token) : '',
         addedAt: Date.now(),
+        ...(init.usageLogin ? { usageLogin: init.usageLogin } : {}),
       };
-      await this.ctx.secrets.store(secretKey(account.id), token);
+      if (token) await this.ctx.secrets.store(secretKey(account.id), token);
       list.push(account);
       return account;
     });

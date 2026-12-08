@@ -1,7 +1,10 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
-import { parseProbeOutput, parseUsageCommand, redactTokens, UsageWindow } from './core';
-import { killTree, system32 } from './signin';
+import * as os from 'os';
+import * as path from 'path';
+import { credentialsFile, parseProbeOutput, parseStoredLogin, parseUsageCommand, redactTokens, StoredLogin, UsageWindow } from './core';
+import { withClaudePath } from './claudePath';
+import { killTree, noBrowserEnv, system32 } from './signin';
 
 const PROBE_TIMEOUT_MS = 60_000;
 const PROBE_MAX_OUTPUT = 2 * 1024 * 1024;
@@ -75,6 +78,7 @@ function runClaude(args: string[], env: NodeJS.ProcessEnv, workDir: string, time
     } catch {
       /* spawn reports it */
     }
+    env = withClaudePath({ ...env });
     const child =
       process.platform === 'win32'
         ? spawn(system32('cmd.exe'), ['/d', '/c', 'claude', ...args], { env, cwd: workDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -177,6 +181,48 @@ export async function loginStatus(configDir: string, workDir: string): Promise<L
   }
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
   return { loggedIn: o?.loggedIn === true, authMethod: str(o?.authMethod), email: str(o?.email), subscriptionType: str(o?.subscriptionType) };
+}
+
+/**
+ * The subscription login Claude Code saved in configDir (its own config when undefined), read from .credentials.json.
+ * null: no login there, or none Claude Code keeps in that file (macOS keeps it in the Keychain; Windows can use Credential
+ * Manager). A file caught half-written is read again once.
+ */
+export async function readStoredLogin(configDir: string | undefined): Promise<StoredLogin | null> {
+  const file = credentialsFile(configDir, os.homedir());
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let text: string;
+    try {
+      text = await fs.promises.readFile(file, 'utf8');
+    } catch {
+      return null;
+    }
+    const login = parseStoredLogin(text);
+    if (login !== undefined) return login;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return null;
+}
+
+/**
+ * Signs configDir (Claude Code's own config when undefined) in to the account of a saved login, with `claude auth login`
+ * and the login's refresh token in CLAUDE_CODE_OAUTH_REFRESH_TOKEN: Claude Code trades it for a new login and saves that
+ * wherever it keeps logins, taking its own locks. No browser opens. The refresh token is spent: only the new login works
+ * afterwards. The token goes to claude in its environment only. Rejects when Claude Code did not sign in.
+ */
+export async function signInWithRefreshToken(configDir: string | undefined, login: StoredLogin, workDir: string): Promise<void> {
+  // A Claude Code that does not know CLAUDE_CODE_OAUTH_REFRESH_TOKEN starts a browser sign-in: none opens, and it times out.
+  const env: NodeJS.ProcessEnv = { ...loginEnv(configDir), ...noBrowserEnv(workDir, path.join(workDir, 'unused-sign-in.url')) };
+  env.CLAUDE_CODE_OAUTH_REFRESH_TOKEN = login.refreshToken;
+  env.CLAUDE_CODE_OAUTH_SCOPES = login.scopes.join(' ');
+  const run = await runClaude(['auth', 'login'], env, workDir);
+  if (run.failure) {
+    throw new Error(run.failure.includes('too long') ? 'this version of Claude Code cannot sign in from a saved login: update Claude Code' : run.failure);
+  }
+  if (run.code !== 0) {
+    const last = lastLine(run.stderr) ?? lastLine(run.stdout);
+    throw new Error(`claude auth login failed${last ? `: ${last.slice(0, 150)}` : ` (exit ${run.code})`}`);
+  }
 }
 
 /** Signs the login in configDir out (`claude auth logout`), so its credentials are deleted wherever Claude Code keeps them. */

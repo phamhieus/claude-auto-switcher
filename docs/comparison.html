@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>So sánh kỹ thuật: Claude Auto Switcher, claude-swap, Cockpit Tools</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Source+Sans+3:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Cùng ngôn ngữ hình ảnh với docs/logic-flow.html: giấy trắng, mực đen, màu đất nung của extension cho điểm nhấn. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#14110f);--ink:light-dark(#171412,#efe9e4);--mut:light-dark(#5e5650,#a99e96);
+  --line:light-dark(#e6dfda,#352e2a);--card:light-dark(#ffffff,#1b1714);--soft:light-dark(#f8f3ef,#1c1815);
+  --acc:light-dark(#b4502b,#e68c66);--accbg:light-dark(#fcefe9,#2b1d17);
+  --band:light-dark(#191512,#241a14);--bink:#f3ede8;--bmut:#b9aea6}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Source Sans 3",system-ui,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5.2vw,52px);max-width:28ch}
+h2{font-size:clamp(28px,3.6vw,38px);margin-bottom:14px}
+h3{font-size:18.5px;margin:28px 0 8px}
+p{margin:0 0 12px;max-width:74ch}
+.lede{font-size:18.5px;color:var(--mut);max-width:72ch;margin-top:16px}
+code{font-family:"JetBrains Mono",Consolas,monospace;font-size:.84em;background:var(--soft);border:1px solid var(--line);border-radius:5px;padding:0 4px;overflow-wrap:anywhere}
+a{color:var(--acc)}
+.mut{color:var(--mut)}.small{font-size:14.5px}
+.meta{font-size:14.5px;color:var(--mut);margin-top:6px}
+
+/* product cards */
+.prods{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;margin-top:28px}
+.prod{border:1px solid var(--line);border-radius:12px;padding:18px 20px;background:var(--card)}
+.prod.us{border:2px solid var(--acc);background:var(--accbg)}
+.prod .kind{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);font-weight:600}
+.prod h3{margin:4px 0 8px;font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-size:27px;font-weight:800}
+.prod p{font-size:15.5px;margin-bottom:10px}
+.facts{display:flex;flex-wrap:wrap;gap:6px}
+.facts span{font-size:13px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);background:var(--soft)}
+
+/* summary band */
+.dark{background:var(--band);color:var(--bink)}
+.dark h2{color:var(--bink)}
+.pts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:28px;margin-top:22px}
+.pts div{border-top:2px solid #e68c66;padding-top:12px}
+.pts b{display:block;font-size:17.5px;margin-bottom:8px}
+.pts p{color:var(--bmut);font-size:15.5px;margin:0 0 8px}
+.pts p strong{color:var(--bink);font-weight:600}
+.dark code{background:#2a2420;border-color:#3a322d;color:var(--bink)}
+
+/* nav */
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);border-block:1px solid var(--line);background:var(--bg);white-space:nowrap;overflow-x:auto}
+nav a{flex:none;text-decoration:none;color:var(--ink);font-size:14.5px;padding:8px 12px;border-radius:999px;border:1px solid var(--line);min-height:40px;display:inline-flex;align-items:center}
+nav a:hover,nav a:focus-visible{border-color:var(--acc);color:var(--acc);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+section+section{border-top:1px solid var(--line)}
+
+/* pipelines */
+.pipeline{margin-top:30px}
+.pipeline h3{margin:0 0 4px;font-size:20px}
+.pipeline > p{color:var(--mut);font-size:15.5px}
+ol.pipe{list-style:none;padding:0;margin:12px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;counter-reset:s}
+ol.pipe li{position:relative;border:1px solid var(--line);border-top:3px solid var(--line);border-radius:10px;padding:12px 14px 12px;background:var(--card);font-size:15px;counter-increment:s}
+ol.pipe.hot li{border-top-color:var(--acc)}
+ol.pipe li::before{content:counter(s);display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--soft);border:1px solid var(--line);font-weight:700;font-size:13px;margin-bottom:6px}
+ol.pipe.hot li::before{background:var(--accbg);color:var(--acc);border-color:transparent}
+ol.pipe li b{display:block;margin-bottom:4px;line-height:1.3}
+ol.pipe li span{color:var(--mut);font-size:14px;display:block}
+.side{margin-top:10px;font-size:14.5px;color:var(--mut);border-left:3px solid var(--line);padding:2px 0 2px 12px;max-width:none}
+.side b{color:var(--ink)}
+
+/* comparison table */
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14.5px;color:var(--mut);margin:6px 0 4px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.tbl{overflow-x:auto;margin-top:14px;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:15px;min-width:980px}
+th,td{text-align:left;vertical-align:top;padding:11px 14px;border-bottom:1px solid var(--line)}
+thead th{position:sticky;top:0;background:var(--soft);font-size:14px;font-weight:700;z-index:1}
+thead th:not(:first-child){width:29%}
+thead th.us{color:var(--acc)}
+tbody th{font-weight:600;font-size:14.5px;width:13%;color:var(--ink)}
+tr.grp th{background:var(--band);color:var(--bink);font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-size:19px;font-weight:700;letter-spacing:.02em;padding:9px 14px}
+td.win{background:var(--accbg);box-shadow:inset 3px 0 0 var(--acc)}
+td .k{display:inline-block;font-weight:700;margin-right:4px}
+td ul{margin:4px 0 0;padding-left:18px}td li{margin-bottom:2px}
+.y,.pa,.no,.un{display:inline-block;font-size:12px;font-weight:700;padding:1px 7px;border-radius:999px;margin-right:4px;vertical-align:1px;white-space:nowrap}
+.y{background:light-dark(#e6f1e6,#1d2a1d);color:light-dark(#2f6b33,#8fc893)}
+.pa{background:light-dark(#fbf0d9,#2c2414);color:light-dark(#86601a,#e0bb6e)}
+.no{background:light-dark(#f1ecea,#2a2421);color:light-dark(#6d625b,#ad9f96)}
+.un{background:transparent;color:var(--mut);border:1px dashed var(--mut)}
+.unv{font-size:12.5px;color:var(--mut);font-style:italic}
+
+/* deep dives */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:18px;margin-top:20px}
+.box{border:1px solid var(--line);border-radius:12px;padding:18px 20px;background:var(--card)}
+.box.hot{border-color:var(--acc);background:var(--accbg)}
+.box h3{margin-top:0}
+.box p{font-size:16px}
+.box p:last-child,.box ul:last-child{margin-bottom:0}
+.box ul{padding-left:20px;margin:0 0 10px;font-size:16px}
+.box li{margin-bottom:5px}
+.vs{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0}
+@media(max-width:560px){.vs{grid-template-columns:1fr}}
+.vs div{background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:10px 12px;font-size:15px}
+.vs div b{display:block;margin-bottom:4px}
+.verdict{border-left:3px solid var(--acc);padding:4px 0 4px 14px;margin:12px 0 0;font-size:15.5px}
+
+/* proposals */
+ol.props{list-style:none;padding:0;margin:20px 0 0;counter-reset:p;display:grid;gap:14px;max-width:980px}
+ol.props li{counter-increment:p;position:relative;padding:16px 18px 16px 62px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+ol.props li::before{content:counter(p);position:absolute;left:18px;top:16px;width:30px;height:30px;border-radius:50%;background:var(--accbg);color:var(--acc);font-weight:700;display:grid;place-items:center}
+ol.props b{display:block;font-size:17.5px;margin-bottom:4px}
+ol.props p{font-size:15.5px;margin-bottom:6px}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.tags span{font-size:12.5px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}
+.tags span.hi{border-color:var(--acc);color:var(--acc)}
+
+.cols2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:18px;margin-top:20px}
+.cols2 ul{padding-left:20px;margin:0}.cols2 li{margin-bottom:6px;font-size:16px}
+footer{color:var(--mut);font-size:14.5px}
+footer ul{padding-left:20px}footer li{margin-bottom:6px}
+@media print{nav.scroll{display:none}.tbl{overflow:visible}table{min-width:0;font-size:12px}thead th{position:static}}
+</style>
+</head>
+<body>
+
+<header class="band" id="tong-quan">
+<div class="wrap">
+<h1>Ba công cụ cho nhiều tài khoản Claude Code, ba cách làm khác nhau</h1>
+<p class="lede">So sánh kỹ thuật giữa <b>Claude Auto Switcher</b> (extension này) với <b>claude-swap</b> (lệnh <code>cswap</code>) và <b>Cockpit Tools</b>. Ba công cụ khác nhau chủ yếu ở ba điểm: loại credential mỗi bên giữ, cách đưa credential đó vào Claude Code, và thời điểm quyết định đổi tài khoản.</p>
+<p class="meta">Cập nhật 08/12/2026 · Phía extension: đọc trực tiếp mã nguồn <code>src/*.ts</code> bản 0.5.4 · Hai bên còn lại: README, release notes và changelog công khai (xem <a href="#nguon">Nguồn</a>).</p>
+
+<div class="prods">
+  <div class="prod us">
+    <div class="kind">Extension VS Code · TypeScript</div>
+    <h3>Claude Auto Switcher</h3>
+    <p>Theo dõi transcript của Claude Code. Khi gặp lỗi usage limit thì ghi token của tài khoản kế tiếp vào setting của Claude Code, rồi khởi động lại các tab chat khi chúng đã trả lời xong.</p>
+    <div class="facts"><span>v0.5.4</span><span>MIT</span><span>Chỉ Claude Code trong VS Code</span><span>Win · macOS · Linux</span></div>
+  </div>
+  <div class="prod">
+    <div class="kind">CLI + TUI · Python ≥ 3.12</div>
+    <h3>claude-swap (<code>cswap</code>)</h3>
+    <p>Sao lưu nguyên OAuth login của từng tài khoản, rồi ghi đè credential của chính Claude Code khi đổi. Có vòng <code>cswap auto</code> theo dõi % usage, và <code>cswap run</code> để mỗi terminal dùng một tài khoản.</p>
+    <div class="facts"><span>PyPI 0.21.x</span><span>MIT</span><span>5.2k ★</span><span>CLI + VS Code</span><span>Win · macOS · Linux · WSL</span></div>
+  </div>
+  <div class="prod">
+    <div class="kind">Ứng dụng desktop · Tauri (Rust)</div>
+    <h3>Cockpit Tools</h3>
+    <p>Quản lý tài khoản cho khoảng 20 IDE/CLI AI (Antigravity, Codex, Copilot, Cursor, Kiro, Windsurf…). Claude Code và Claude Desktop được hỗ trợ một phần; chi tiết chỉ nằm rải rác trong release notes.</p>
+    <div class="facts"><span>v1.5.9 (05/12/2026)</span><span>CC BY-NC-SA 4.0</span><span>21.1k ★</span><span>Win · macOS · Linux</span></div>
+  </div>
+</div>
+</div>
+</header>
+
+<section class="band dark" id="cot-loi">
+<div class="wrap">
+<h2>Khác biệt cốt lõi</h2>
+<div class="pts">
+  <div><b>Credential được giữ</b>
+    <p><strong>Auto Switcher:</strong> setup-token, hạn 1 năm, chỉ có scope <code>user:inference</code>.</p>
+    <p><strong>cswap:</strong> bản sao OAuth login đầy đủ (access và refresh token). Cũng nhận setup-token hoặc API key.</p>
+    <p><strong>Cockpit:</strong> đăng nhập chính thức qua trình duyệt, hoặc import từ Claude CLI.</p></div>
+  <div><b>Cách áp dụng khi đổi</b>
+    <p><strong>Auto Switcher:</strong> ghi <code>CLAUDE_CODE_OAUTH_TOKEN</code> vào <code>claudeCode.environmentVariables</code>. Chỉ tác động tới VS Code.</p>
+    <p><strong>cswap:</strong> ghi đè credential của Claude Code (file hoặc Keychain), nên tác động cả CLI lẫn VS Code.</p>
+    <p><strong>Cockpit:</strong> “áp vào cấu hình người dùng” <span class="unv">(chưa xác minh)</span>.</p></div>
+  <div><b>Thời điểm đổi</b>
+    <p><strong>Auto Switcher:</strong> bị động: đổi khi Claude Code đã ghi lỗi <code>rate_limit</code> vào transcript.</p>
+    <p><strong>cswap:</strong> chủ động: kiểm tra mỗi 60 giây, đổi khi cửa sổ 5 giờ hoặc 7 ngày đạt 90%.</p>
+    <p><strong>Cockpit:</strong> chưa thấy auto-switch nào cho Claude (chỉ có cho Antigravity).</p></div>
+  <div><b>Chat đang mở</b>
+    <p><strong>Auto Switcher:</strong> đợi chat trả lời xong, đóng rồi mở lại từng tab Claude. Chat bị dừng vì hết usage thì tự chạy tiếp.</p>
+    <p><strong>cswap:</strong> người dùng tự mở lại tab. Có thể gặp hộp thoại “This session belongs to another account”.</p>
+    <p><strong>Cockpit:</strong> không có tài liệu.</p></div>
+</div>
+</div>
+</section>
+
+<nav class="scroll" aria-label="Mục lục">
+<a href="#tong-quan">Tổng quan</a><a href="#cot-loi">Cốt lõi</a><a href="#kien-truc">Kiến trúc</a><a href="#bang">Bảng chi tiết</a><a href="#phan-tich">Phân tích sâu</a><a href="#danh-gia">Đánh giá</a><a href="#de-xuat">Đề xuất</a><a href="#nguon">Nguồn</a>
+</nav>
+
+<section class="band" id="kien-truc">
+<div class="wrap">
+<h2>Kiến trúc: đường đi từ lúc hết usage tới lúc đổi xong</h2>
+<p>Mỗi hàng dưới đây là một vòng xử lý, đọc theo số thứ tự.</p>
+
+<div class="pipeline">
+<h3>Claude Auto Switcher: đọc lỗi từ transcript, sửa một setting</h3>
+<p>Không can thiệp vào Claude Code và không đụng tới file credential của nó.</p>
+<ol class="pipe hot">
+  <li><b>Claude Code ghi transcript</b><span><code>~/.claude/projects/**/*.jsonl</code></span></li>
+  <li><b>Đọc phần mới thêm</b><span><code>fs.watch</code> đệ quy, debounce 200 ms. Lần đầu chỉ đọc 64 KB cuối file.</span></li>
+  <li><b>Nhận diện lỗi</b><span><code>isApiErrorMessage</code> kèm <code>rate_limit</code> (<code>status: rejected</code> hoặc <code>usage_limit_reached</code>), hoặc <code>authentication_failed</code>. Lấy <code>resetsAt</code> và <code>rateLimitType</code>.</span></li>
+  <li><b>Đánh dấu và chọn tài khoản</b><span>Gán <code>limitedUntil = resetsAt</code>, rồi <code>pickNext</code> lấy tài khoản sẵn sàng kế tiếp theo thứ tự danh sách.</span></li>
+  <li><b>Ghi setting</b><span>Ghi <code>CLAUDE_CODE_OAUTH_TOKEN</code> vào <code>claudeCode.environmentVariables</code> (User). Muốn dùng lại <code>/login</code> thì xoá biến này.</span></li>
+  <li><b>Báo các cửa sổ khác và khởi động lại chat</b><span>Ghi <code>switched.json</code>. Kiểm tra mỗi 5 giây tới khi mọi chat đã trả lời xong, rồi đóng và mở lại từng tab qua <code>claude-vscode.reopenClosedSession</code>.</span></li>
+</ol>
+<p class="side"><b>Vòng phụ:</b> cứ 30 giây gỡ các limit đã hết hạn và đổi về tài khoản có usage trở lại (switch-back). Usage được đọc lại khi số liệu cũ hơn 10 phút, chỉ ở cửa sổ đang focus, tối đa 4 tài khoản cùng lúc; nếu lỗi thì chờ 5 phút, nhân đôi mỗi lần, tối đa 60 phút. Chat bị dừng vì hết usage trong vòng 1 giờ thì restart extension host để Claude Code tự chạy tiếp (<code>continueAfterReload</code>).</p>
+</div>
+
+<div class="pipeline">
+<h3>claude-swap: kiểm tra % usage, ghi đè credential</h3>
+<p>Theo README: một tiến trình riêng chạy ngoài VS Code, thay chính login của Claude Code.</p>
+<ol class="pipe">
+  <li><b><code>cswap add</code> / <code>cswap login</code></b><span>Sao lưu OAuth login hiện tại (token và config) vào kho của cswap.</span></li>
+  <li><b><code>cswap auto</code></b><span>Vòng lặp chạy foreground, mỗi 60 giây một lần, hoặc chạy <code>--once</code> qua cron.</span></li>
+  <li><b>Đọc usage</b><span>Usage endpoint (tài khoản OAuth) cho cả 5 giờ và 7 ngày. Setup-token không có số liệu trừ khi bật <code>usage.headerProbe</code>.</span></li>
+  <li><b>Quyết định</b><span>Ngưỡng 90% (<code>--threshold</code>, <code>--weekly-threshold</code>). Đích mặc định là <code>best</code> (tài khoản còn nhiều quota nhất). Có hysteresis và cooldown 5 phút.</span></li>
+  <li><b>Ghi đè credential</b><span>Làm mới token đích, giữ lock credential của Claude Code, rồi ghi file (Windows, Linux) hoặc Keychain (macOS).</span></li>
+  <li><b>Claude Code nhận login mới</b><span>Trên Windows/Linux, Claude Code tự đọc lại file. Trên macOS, Keychain được cache khoảng 30 giây. Trong VS Code phải mở lại tab mới có hiệu lực ngay.</span></li>
+</ol>
+<p class="side"><b>Nhánh song song:</b> <code>cswap run N</code> chạy Claude Code bằng tài khoản N chỉ trong terminal đó. <code>cswap map N &lt;dir&gt;</code> gắn tài khoản theo thư mục. <code>cswap rc N</code> dùng cho Remote Control.</p>
+</div>
+
+<div class="pipeline">
+<h3>Cockpit Tools: kho tài khoản đa nền tảng, Claude là nền tảng phụ</h3>
+<p>Ghép từ release notes. Các bước đánh dấu “chưa xác minh” mới chỉ được thấy qua bản tóm tắt, chưa đọc nguyên văn.</p>
+<ol class="pipe">
+  <li><b>Thêm tài khoản</b><span>Mở trang đăng nhập chính thức của Claude Code (helper chạy Electron), hoặc import từ Claude CLI.</span></li>
+  <li><b>Lưu trữ</b><span><code>~/.cockpit_tools</code>, chia theo từng nền tảng.</span></li>
+  <li><b>Quota</b><span>Làm mới định kỳ (khuyến nghị 5–10 phút), phân biệt gói Pro và Max <span class="unv">(chưa xác minh)</span>. Chỉ đồng bộ credential từ các CLI instance đã bind.</span></li>
+  <li><b>Áp tài khoản</b><span>“Apply an account to the user configuration shared by Claude Code and the VS Code extension” <span class="unv">(chưa xác minh)</span>.</span></li>
+  <li><b>Gateway riêng (Codex)</b><span>Codex API Service có account pool và tự chuyển tài khoản khi lỗi. Claude Code chỉ đóng vai client gọi vào; phía upstream Claude dùng API key, không dùng OAuth.</span></li>
+</ol>
+</div>
+</div>
+</section>
+
+<section class="band" id="bang">
+<div class="wrap">
+<h2>Bảng so sánh chi tiết</h2>
+<div class="legend">
+  <span><i class="y">Có</i> làm được đầy đủ</span>
+  <span><i class="pa">Một phần</i> có giới hạn hoặc cần thao tác tay</span>
+  <span><i class="no">Không</i> không có</span>
+  <span><i class="un">?</i> tài liệu không nói</span>
+  <span><span style="display:inline-block;width:14px;height:14px;background:var(--accbg);box-shadow:inset 3px 0 0 var(--acc);border-radius:2px"></span> mạnh nhất ở hàng đó</span>
+</div>
+<div class="tbl">
+<table>
+<thead><tr><th scope="col">Tiêu chí</th><th scope="col" class="us">Claude Auto Switcher</th><th scope="col">claude-swap (cswap)</th><th scope="col">Cockpit Tools</th></tr></thead>
+<tbody>
+
+<tr class="grp"><th colspan="4" scope="colgroup">A · Nền tảng và phân phối</th></tr>
+<tr><th scope="row">Dạng sản phẩm</th>
+  <td>Extension VS Code viết bằng TypeScript, không có dependency lúc chạy. Giao diện là webview ở activity bar và status bar.</td>
+  <td>Python CLI kèm TUI (<code>cswap</code>, <code>cswap tui</code>). Menu bar chỉ có trên macOS. Claude Desktop đang thử nghiệm.</td>
+  <td>App desktop Tauri (Rust và web UI). Kèm <code>cockpit-cli</code>, MCP server, WebSocket trên <code>127.0.0.1:19528</code>.</td></tr>
+<tr><th scope="row">Cài đặt và khởi chạy</th>
+  <td class="win"><i class="y">Có</i> Cài từ Marketplace hoặc <code>.vsix</code>. Tự chạy khi mở VS Code (<code>onStartupFinished</code>).</td>
+  <td><i class="pa">Một phần</i> Cài bằng <code>uv tool install</code> hoặc <code>pipx</code>. Muốn auto-switch thì phải tự chạy <code>cswap auto</code> hoặc đặt cron.</td>
+  <td><i class="y">Có</i> Có <code>.dmg</code>, <code>.msi</code>, <code>.exe</code>, <code>.deb</code>, <code>.rpm</code>, <code>.AppImage</code> và Homebrew cask. Windows cần WebView2.</td></tr>
+<tr><th scope="row">Cần sẵn có</th>
+  <td>Lệnh <code>claude</code> trên PATH và extension Claude Code.</td>
+  <td>Python ≥ 3.12, Claude Code đã đăng nhập.</td>
+  <td>Không cần gì thêm.</td></tr>
+<tr><th scope="row">Phạm vi sản phẩm</th>
+  <td>Chỉ Claude Code trong VS Code.</td>
+  <td>Claude Code (CLI và VS Code), Claude Desktop đang thử nghiệm.</td>
+  <td class="win">Khoảng 20 nền tảng. Claude CLI và Claude Desktop chỉ là phần phụ.</td></tr>
+<tr><th scope="row">Giấy phép</th>
+  <td class="win">MIT</td>
+  <td class="win">MIT</td>
+  <td>CC BY-NC-SA 4.0: cấm dùng thương mại, không phải giấy phép OSI.</td></tr>
+
+<tr class="grp"><th colspan="4" scope="colgroup">B · Credential và lưu trữ</th></tr>
+<tr><th scope="row">Loại credential</th>
+  <td>Setup-token <code>sk-ant-oat01-…</code>, hạn 1 năm, không có refresh token. Scope chỉ có <code>user:inference</code>.</td>
+  <td class="win">OAuth login đầy đủ (access và refresh token). <code>cswap add-token</code> nhận thêm setup-token và API key.</td>
+  <td>Đăng nhập chính thức qua OAuth, hoặc import credential từ Claude CLI.</td></tr>
+<tr><th scope="row">Thêm tài khoản</th>
+  <td class="win"><ul>
+    <li>Đăng nhập bằng trình duyệt: chạy ẩn <code>claude setup-token</code> trong một pseudo console (<code>conhost --headless</code> trên Windows, <code>script</code> trên macOS/Linux). Biến <code>BROWSER</code> trỏ tới một script nhỏ để lấy URL, rồi đọc token từ màn hình VT ảo.</li>
+    <li>Có thể copy link để mở trong cửa sổ ẩn danh, dán token, hoặc import token đang dùng.</li></ul></td>
+  <td><ul><li><code>cswap add</code> lưu login hiện tại.</li><li><code>cswap login</code> in ra link để mở trong cửa sổ ẩn danh.</li><li><code>cswap add-token</code>.</li></ul><span class="small mut">Không được <code>/logout</code> trước khi add tài khoản tiếp theo.</span></td>
+  <td>Mở trang đăng nhập chính thức, hoặc import từ Claude CLI.</td></tr>
+<tr><th scope="row">Nơi lưu token</th>
+  <td class="win"><i class="pa">Một phần</i> Token lưu trong VS Code SecretStorage (mã hoá bằng cơ chế của hệ điều hành), metadata trong <code>globalState</code>. <b>Ngoại lệ:</b> token đang dùng nằm dạng plaintext trong <code>settings.json</code>.</td>
+  <td><i class="pa">Một phần</i> macOS: Keychain. Windows: <code>~/.claude-swap-backup/</code>; Linux: <code>~/.local/share/claude-swap/</code>. README không nói có mã hoá hay không. <code>cswap export</code> mặc định xuất plaintext.</td>
+  <td><i class="un">?</i> <code>~/.cockpit_tools</code>. Codex được mã hoá, Grok để plaintext, Claude không ghi rõ.</td></tr>
+<tr><th scope="row">Token hết hạn hoặc bị thu hồi</th>
+  <td>Đặt <code>authFailedAt</code> rồi đổi tài khoản (<code>switchOnAuthError</code>). Người dùng chọn “Update token…”.</td>
+  <td class="win">Làm mới token đích trước khi kích hoạt. Refresh token đã chết thì cách ly tài khoản cho tới khi chạy <code>cswap login N</code>.</td>
+  <td>Lấy lại credential mới mà CLI đã refresh cho cùng account/org.</td></tr>
+<tr><th scope="row">Rủi ro cần biết</th>
+  <td>Settings Sync có thể đồng bộ token đang dùng. Setting ở workspace sẽ ghi đè cả danh sách biến; extension có cảnh báo.</td>
+  <td><code>/logout</code> có thể thu hồi refresh token đã lưu. Không an toàn khi thư mục home dùng chung qua NFS. File export là plaintext.</td>
+  <td>Disclaimer “tự chịu rủi ro”. Nhà tài trợ quảng cáo anti-detect browser “giảm rủi ro liên kết tài khoản”.</td></tr>
+
+<tr class="grp"><th colspan="4" scope="colgroup">C · Áp dụng khi đổi tài khoản</th></tr>
+<tr><th scope="row">Cơ chế</th>
+  <td class="win">Ghi biến môi trường vào setting <code>claudeCode.environmentVariables</code>, giữ nguyên các biến khác. Không đụng file của Claude Code.</td>
+  <td>Ghi đè credential của Claude Code, giữ lock credential của Claude Code để không chen vào lúc nó đang refresh.</td>
+  <td><i class="un">?</i> “Áp vào cấu hình người dùng” <span class="unv">(chưa xác minh)</span>.</td></tr>
+<tr><th scope="row">Client bị tác động</th>
+  <td><i class="pa">Một phần</i> Claude Code trong mọi cửa sổ VS Code cùng profile. <b>Không</b> tác động tới <code>claude</code> chạy trong terminal.</td>
+  <td class="win"><i class="y">Có</i> Toàn máy: CLI và VS Code. Ngoại lệ là các phiên mở bằng <code>cswap run</code>.</td>
+  <td><i class="un">?</i> Claude CLI và VS Code <span class="unv">(chưa xác minh)</span>.</td></tr>
+<tr><th scope="row">Login <code>/login</code> của Claude Code</th>
+  <td class="win">Giữ nguyên. “Use Claude Code Login” chỉ xoá biến môi trường. Có thể liên kết một tài khoản trong danh sách với <code>/login</code> để hai bên dùng chung một limit.</td>
+  <td>Bị thay thế: chính login này là thứ được hoán đổi.</td>
+  <td><i class="un">?</i></td></tr>
+<tr><th scope="row">Chat đang mở</th>
+  <td class="win"><i class="y">Có</i> Phát hiện chat còn đang làm việc bằng <code>turnState</code> (dựa vào <code>stop_reason</code>, <code>tool_result</code>, subagents; im lặng 15 phút thì coi là rảnh). Đóng và mở lại từng tab. Nếu Claude nằm ở side bar hoặc chat bị dừng vì hết usage trong vòng 1 giờ thì restart extension host.</td>
+  <td><i class="pa">Một phần</i> Windows/Linux tự đọc lại file. Trong VS Code phải tự mở lại tab. Có thể hiện hộp thoại “This session belongs to another account” (tắt bằng <code>CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1</code>).</td>
+  <td><i class="un">?</i></td></tr>
+<tr><th scope="row">Nhiều cửa sổ</th>
+  <td class="win"><i class="y">Có</i> Ghi file tín hiệu <code>switched.json</code> (ghi file tạm rồi rename). Mỗi cửa sổ tự khởi động lại chat của mình.</td>
+  <td>Không cần, vì credential dùng chung cho cả máy.</td>
+  <td><i class="un">?</i></td></tr>
+<tr><th scope="row">Nhiều tài khoản chạy song song</th>
+  <td><i class="no">Không</i> Một token dùng chung cho cả profile VS Code.</td>
+  <td class="win"><i class="y">Có</i> <code>cswap run N</code> cho từng terminal, <code>cswap map N &lt;dir&gt;</code> theo thư mục. Lịch sử chat dùng chung hoặc tách riêng tuỳ chọn.</td>
+  <td><i class="pa">Một phần</i> Multi-instance đã rõ cho Codex. Với Claude chỉ thấy nhắc tới “bound CLI instances”.</td></tr>
+
+<tr class="grp"><th colspan="4" scope="colgroup">D · Phát hiện hết usage và tự đổi</th></tr>
+<tr><th scope="row">Tín hiệu kích hoạt</th>
+  <td>Bị động: dòng lỗi API trong transcript. Bỏ qua lỗi cũ hơn 10 phút, lỗi 429 ngắn hạn và lỗi “Not logged in”.</td>
+  <td>Chủ động: % đã dùng của cửa sổ 5 giờ và 7 ngày.</td>
+  <td><i class="no">Không</i> Không thấy cho Claude. Antigravity thì có, theo ngưỡng.</td></tr>
+<tr><th scope="row">Ngưỡng</th>
+  <td>100%: khi Anthropic thực sự từ chối request.</td>
+  <td>90% mặc định, chỉnh riêng cho từng cửa sổ.</td>
+  <td>—</td></tr>
+<tr><th scope="row">Chọn tài khoản đích</th>
+  <td><i class="pa">Một phần</i> Tài khoản sẵn sàng kế tiếp theo thứ tự (kéo thả để sắp xếp). Không dựa vào quota còn lại.</td>
+  <td class="win"><i class="y">Có</i> <code>best</code>, <code>next-available</code>, <code>weekly-first</code>, <code>consume-first</code>, <code>priority-consume-first</code>.</td>
+  <td>—</td></tr>
+<tr><th scope="row">Biết chính xác khi nào hết bị chặn</th>
+  <td class="win"><i class="y">Có</i> Dùng <code>resetsAt</code> thật lấy từ lỗi. Chỉ khi không có mới dùng <code>fallbackCooldownMinutes</code>.</td>
+  <td><i class="y">Có</i> Lấy reset time từ usage endpoint.</td>
+  <td><i class="un">?</i></td></tr>
+<tr><th scope="row">Tránh đổi qua đổi lại</th>
+  <td>Trước khi đổi, gắn các transcript hiện có với tài khoản cũ (<code>pinBeforeSwitch</code>), để lỗi từ chat cũ không bị tính cho tài khoản mới. Mọi lần đổi chạy tuần tự qua một hàng đợi.</td>
+  <td>Hysteresis kèm cooldown 5 phút.</td>
+  <td>—</td></tr>
+<tr><th scope="row">Đổi lại khi có usage trở lại</th>
+  <td class="win"><i class="y">Có</i> <code>switchBackWhenReset</code>, kiểm tra mỗi 30 giây, tính cả login <code>/login</code>.</td>
+  <td><i class="pa">Một phần</i> Gián tiếp: <code>auto</code> luôn chọn tài khoản còn nhiều quota nhất.</td>
+  <td>—</td></tr>
+<tr><th scope="row">Chạy ở đâu</th>
+  <td class="win">Trong extension host, không có tiến trình nền riêng.</td>
+  <td>Tiến trình foreground <code>cswap auto</code>, hoặc cron với exit code 0/1/2/3.</td>
+  <td>Trong app desktop.</td></tr>
+
+<tr class="grp"><th colspan="4" scope="colgroup">E · Đọc usage</th></tr>
+<tr><th scope="row">Cách đọc</th>
+  <td><ul>
+    <li><b>Miễn phí:</b> chạy <code>/usage</code> qua <code>claude -p</code>, trên một login riêng của từng tài khoản (<code>claude auth login --claudeai</code> với <code>CLAUDE_CONFIG_DIR</code> riêng) hoặc trên <code>/login</code>.</li>
+    <li><b>Tốn vài token:</b> gửi 1 request Haiku bằng token rồi đọc <code>rate_limit_event.unifiedWindows</code>. Chạy với <code>--safe-mode --no-session-persistence --tools ""</code>; token chỉ truyền qua env.</li></ul></td>
+  <td><ul><li><b>Miễn phí:</b> usage endpoint, cho tài khoản OAuth.</li><li><b>Tốn token:</b> <code>usage.headerProbe</code> (1 output token Haiku) cho setup-token, mặc định tắt.</li></ul></td>
+  <td>Quota query riêng cho từng nền tảng, phân biệt gói Pro và Max <span class="unv">(chưa xác minh)</span>.</td></tr>
+<tr><th scope="row">Tần suất và giới hạn</th>
+  <td class="win">Đọc lại khi số liệu cũ hơn 10 phút, chỉ ở cửa sổ đang focus, tối đa 4 tài khoản cùng lúc. Lỗi thì chờ từ 5 tới 60 phút, nhân đôi mỗi lần, để không làm usage endpoint trả 429.</td>
+  <td>“Vài phút”, nhanh hơn với tài khoản đang dùng. Vòng <code>auto</code> mỗi 60 giây.</td>
+  <td>Tuỳ chỉnh, khuyến nghị 5–10 phút.</td></tr>
+<tr><th scope="row">Hiển thị</th>
+  <td>Webview: % đã dùng và thời gian reset cho từng tài khoản. Status bar chuyển màu cảnh báo từ 90%.</td>
+  <td class="win"><code>cswap watch</code> (dashboard TUI), <code>cswap list --json</code>.</td>
+  <td>UI desktop.</td></tr>
+<tr><th scope="row">Phát hiện hai mục là cùng một tài khoản</th>
+  <td><i class="pa">Một phần</i> <code>sameQuota</code>: hai lần đọc cách nhau dưới 3 phút, cùng reset time, % lệch không quá 1. Là phép đoán vì setup-token không cho biết email.</td>
+  <td class="win"><i class="y">Có</i> Theo email, vì OAuth biết email.</td>
+  <td><i class="y">Có</i> Theo account/org.</td></tr>
+
+<tr class="grp"><th colspan="4" scope="colgroup">F · Remote Control, tự động hoá, quyền riêng tư</th></tr>
+<tr><th scope="row">Remote Control</th>
+  <td><i class="y">Có</i> (Windows/Linux) Mỗi tài khoản lưu thêm một login (<b>Save a login for Remote Control</b>). Khi đổi sang tài khoản đó, login của nó được chuyển vào <code>/login</code> bằng <code>claude auth login</code> với refresh token, sau khi cất login cũ về tài khoản của nó (<code>claudeAccounts.switchLogins</code>). Tài khoản chưa lưu login vẫn dùng setup-token, nên không có Remote Control.</td>
+  <td class="win"><i class="y">Có</i> <code>cswap rc N [name] [-w]</code>.</td>
+  <td><i class="un">?</i></td></tr>
+<tr><th scope="row">Tự động hoá</th>
+  <td>Lệnh trong Command Palette, phím tắt <code>Ctrl+Alt+[</code> / <code>Ctrl+Alt+]</code>.</td>
+  <td class="win">CLI đầy đủ, output JSON, exit code cho cron.</td>
+  <td><code>cockpit-cli</code>, MCP server, agent skill.</td></tr>
+<tr><th scope="row">Mạng và telemetry</th>
+  <td class="win">Không telemetry, không server. Mọi kết nối mạng đều đi qua Claude Code. Token không bao giờ xuất hiện trong log.</td>
+  <td>Chỉ kết nối tới Anthropic.</td>
+  <td>OAuth, refresh, quota, kiểm tra cập nhật.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band" id="phan-tich">
+<div class="wrap">
+<h2>Phân tích sâu sáu điểm khác biệt</h2>
+<div class="grid2">
+
+<div class="box">
+<h3>1 · Setup-token hay OAuth login</h3>
+<div class="vs">
+  <div><b>Setup-token (Auto Switcher)</b>Có hạn 1 năm và không có refresh token, nên không bao giờ tranh chấp lúc refresh, cũng không bị <code>/logout</code> ở chỗ khác thu hồi. Nhiều phiên dùng chung một token vẫn an toàn.</div>
+  <div><b>OAuth login (cswap)</b>Đủ scope cho usage endpoint, Remote Control và email. Đổi lại, refresh token xoay vòng: phải giữ lock, làm mới trước khi kích hoạt, và cách ly token đã chết.</div>
+</div>
+<p class="verdict">Scope <code>user:inference</code> của setup-token là gốc của ba giải pháp bù trong extension: login riêng chỉ để đọc <code>/usage</code>, liên kết với <code>/login</code> để dùng Remote Control, và <code>sameQuota</code> để đoán hai token có cùng tài khoản không.</p>
+</div>
+
+<div class="box">
+<h3>2 · Biến môi trường hay ghi đè credential</h3>
+<div class="vs">
+  <div><b>Biến môi trường</b>Không đụng kho credential của Claude Code, nên <code>/login</code> còn nguyên và gỡ extension là sạch. Mặt trái: chỉ VS Code nhận được, và token đang dùng nằm dạng plaintext trong <code>settings.json</code>.</div>
+  <div><b>Ghi đè credential</b>Một chỗ đổi, mọi client đều theo. Mặt trái: phụ thuộc định dạng lưu trữ nội bộ, Keychain và lock của Claude Code, nên dễ vỡ khi Claude Code đổi cách lưu.</div>
+</div>
+<p class="verdict">Cách của extension an toàn hơn với Claude Code. Cách của cswap phủ rộng hơn.</p>
+</div>
+
+<div class="box">
+<h3>3 · Bị động hay chủ động</h3>
+<div class="vs">
+  <div><b>Bị động (Auto Switcher)</b>Chính xác tuyệt đối: chỉ đổi khi Anthropic thật sự từ chối, và có <code>resetsAt</code> thật. Không tốn công kiểm tra định kỳ. Nhưng lần nào cũng mất một request bị từ chối.</div>
+  <div><b>Chủ động (cswap)</b>Đổi trước khi hết nên không gặp lỗi. Nhưng phải có tiến trình chạy nền, phụ thuộc usage endpoint (endpoint này trả 429 nếu bị gọi dồn), và bỏ phí khoảng 10% quota của mỗi tài khoản.</div>
+</div>
+<p class="verdict">Extension bù cho lần bị từ chối bằng cách tự chạy tiếp chat. Có thể thêm ngưỡng chủ động làm tuỳ chọn, xem <a href="#de-xuat">đề xuất 2</a>.</p>
+</div>
+
+<div class="box hot">
+<h3>4 · Giữ cho chat chạy tiếp: thế mạnh riêng của extension</h3>
+<ul>
+  <li><b>Biết chat nào còn đang làm việc</b> chỉ bằng cách đọc cuối transcript (<code>busy.ts</code>): xem <code>stop_reason</code>, <code>tool_result</code>, dòng bị gián đoạn, local command và subagents.</li>
+  <li><b>Khởi động lại đúng phần cần:</b> từng tab Claude, không reload cả cửa sổ. Kiểm tra tab mở lại có đúng phiên vừa đóng không, mở nhầm thì đóng lại.</li>
+  <li><b>Tự chạy tiếp</b> chat bị dừng vì hết usage, dựa vào <code>continueAfterReload</code> của Claude Code (trong vòng 1 giờ).</li>
+</ul>
+<p class="verdict">cswap và Cockpit đều không có phần này.</p>
+</div>
+
+<div class="box">
+<h3>5 · Nhiều tài khoản song song: thế mạnh của cswap</h3>
+<p><code>cswap run N</code> chạy Claude Code với tài khoản riêng cho từng terminal. <code>cswap map</code> gắn tài khoản theo thư mục. Lịch sử chat dùng chung hoặc tách riêng tuỳ chọn, và MCP server cấp user được copy sang mỗi lần chạy.</p>
+<p>Extension hiện ghi setting ở mức User nên chỉ có một tài khoản cho cả profile. VS Code có sẵn hai cơ chế để làm tương tự: setting ở mức Workspace và <code>environmentVariableCollection</code> cho terminal (xem đề xuất 1 và 4).</p>
+</div>
+
+<div class="box">
+<h3>6 · Cockpit Tools nhắm tới đối tượng khác</h3>
+<p>Đây là kho tài khoản cho nhiều IDE AI. Phần mạnh nhất là Codex: gateway <code>API Service</code> có account pool, tự chuyển tài khoản khi lỗi, và tương thích các protocol Responses, Chat, Claude và Gemini. Với Claude Code, tài liệu chỉ có vài dòng trong changelog: đăng nhập, import, quota và “áp vào cấu hình”. Không thấy auto-switch hay pooling cho tài khoản Claude.</p>
+<p>Giấy phép NC cấm dùng thương mại. Không nên coi Cockpit là đối thủ trực tiếp, nhưng có thể học cách làm gateway và multi-instance.</p>
+</div>
+
+</div>
+</div>
+</section>
+
+<section class="band" id="danh-gia">
+<div class="wrap">
+<h2>Đánh giá Claude Auto Switcher</h2>
+<div class="cols2">
+<div class="box">
+<h3>Điểm mạnh</h3>
+<ul>
+  <li>Không cần cài thêm gì, không có tiến trình nền, không có server.</li>
+  <li>Là công cụ duy nhất giữ cho chat chạy tiếp sau khi đổi: đợi chat trả lời xong, mở lại tab, tự chạy tiếp chat bị dừng.</li>
+  <li>Đồng bộ việc đổi giữa nhiều cửa sổ VS Code.</li>
+  <li>Không đụng credential và <code>/login</code> của Claude Code.</li>
+  <li>Reset time chính xác lấy từ lỗi thật. Có đổi lại khi tài khoản có usage trở lại.</li>
+  <li>Đọc usage miễn phí qua login riêng; đọc chậm dần khi lỗi để bảo vệ endpoint.</li>
+  <li>Đăng nhập bằng trình duyệt không cần terminal, nhờ pseudo console ẩn và đọc màn hình VT.</li>
+</ul>
+</div>
+<div class="box">
+<h3>Điểm yếu so với hai công cụ kia</h3>
+<ul>
+  <li>Không tác động tới <code>claude</code> chạy trong terminal (cswap làm được).</li>
+  <li>Đổi bị động nên lần nào cũng mất một request bị từ chối.</li>
+  <li>Chọn tài khoản theo thứ tự danh sách, không theo quota còn lại.</li>
+  <li>Không chạy được nhiều tài khoản song song.</li>
+  <li>Setup-token thiếu scope, nên Remote Control và <code>/usage</code> phải đi đường vòng.</li>
+  <li>Token đang dùng nằm dạng plaintext trong <code>settings.json</code>.</li>
+  <li>Không có CLI hay output JSON để tự động hoá.</li>
+</ul>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="de-xuat">
+<div class="wrap">
+<h2>Đề xuất, xếp theo lợi ích trên công sức</h2>
+<ol class="props">
+  <li><b>Đưa token vào terminal tích hợp của VS Code</b>
+    <p>Dùng <code>context.environmentVariableCollection.replace('CLAUDE_CODE_OAUTH_TOKEN', token)</code> để <code>claude</code> chạy trong terminal VS Code cũng dùng tài khoản đang chọn. Terminal mới nhận ngay; terminal cũ được VS Code báo cần khởi động lại. Đặt <code>persistent = false</code> và ghi lại mỗi lần activate để token không bị lưu ngoài SecretStorage. Việc này bỏ được mục 1 trong “Known limits” của README.</p>
+    <div class="tags"><span class="hi">Đã làm: <code>claudeAccounts.useInTerminals</code></span><span>Công sức thấp</span><span>Học từ cswap</span></div></li>
+  <li><b>Thêm ngưỡng chủ động, tắt theo mặc định</b>
+    <p>Setting <code>claudeAccounts.switchAtPercent</code>: khi tài khoản đang dùng đạt X% ở cửa sổ 5 giờ hoặc 7 ngày, và có tài khoản khác dưới ngưỡng, thì đổi lúc mọi chat đã rảnh. Dùng luôn số liệu usage đang có, không cần đọc thêm. Lưu ý số liệu có thể cũ tới 10 phút, nên giữ phần phát hiện lỗi hiện tại làm lớp bảo vệ.</p>
+    <div class="tags"><span class="hi">Đã làm: <code>claudeAccounts.switchAtPercent</code></span><span>Công sức vừa</span><span>Học từ cswap</span></div></li>
+  <li><b>Thêm chiến lược chọn tài khoản đích</b>
+    <p>Hiện chỉ có <code>order</code>. Thêm <code>mostLeft</code> (còn nhiều quota nhất theo số liệu đã đọc) và <code>soonestReset</code>. Hàm <code>pickNext</code> chỉ cần nhận thêm số liệu usage.</p>
+    <div class="tags"><span class="hi">Công sức thấp</span><span>Học từ cswap</span></div></li>
+  <li><b>Tài khoản theo workspace</b>
+    <p>Lựa chọn “Dùng tài khoản này cho workspace này”: ghi biến vào setting mức Workspace, tương tự <code>cswap map</code>. Code đã xử lý trường hợp setting Workspace thay cả danh sách biến (trong <code>useClaudeLogin</code>). Cần làm rõ auto-switch xử lý ra sao khi tài khoản của workspace hết usage.</p>
+    <div class="tags"><span>Công sức vừa</span><span>Học từ cswap</span></div></li>
+  <li><b>Cooldown cho switch-back</b>
+    <p>Nếu các tài khoản reset gần cùng lúc, switch-back có thể đổi liên tục. Thêm khoảng chờ tối thiểu giữa hai lần đổi tự động, như cooldown 5 phút của cswap.</p>
+    <div class="tags"><span>Công sức thấp</span><span>Học từ cswap</span></div></li>
+  <li><b>Xuất và nhập danh sách tài khoản có mã hoá</b>
+    <p>Để chuyển sang máy khác mà không phải đăng nhập lại từng tài khoản. Nên mã hoá bằng passphrase, không xuất plaintext như mặc định của cswap.</p>
+    <div class="tags"><span>Công sức vừa</span><span>Học từ cswap</span></div></li>
+</ol>
+</div>
+</section>
+
+<footer class="band" id="nguon">
+<div class="wrap">
+<h2 style="color:var(--ink)">Nguồn và độ tin cậy</h2>
+<ul>
+  <li><b>Claude Auto Switcher 0.5.4:</b> đọc trực tiếp mã nguồn (<code>src/extension.ts</code>, <code>core.ts</code>, <code>watcher.ts</code>, <code>busy.ts</code>, <code>usage.ts</code>, <code>signin.ts</code>, <code>store.ts</code>, <code>broadcast.ts</code>, <code>claudeTabs.ts</code>, <code>throttle.ts</code>) và <code>README.md</code>.</li>
+  <li><b>claude-swap:</b> <a href="https://github.com/realiti4/claude-swap">github.com/realiti4/claude-swap</a> (README, số liệu repo), <a href="https://pypi.org/project/claude-swap/">PyPI</a>. Chưa đọc <code>docs/auto-switch.md</code> và <code>docs/session-mode.md</code>, nên chi tiết về hysteresis và chiến lược chỉ lấy theo README.</li>
+  <li><b>Cockpit Tools:</b> <a href="https://github.com/jlcodes99/cockpit-tools">github.com/jlcodes99/cockpit-tools</a> (README và README.en, đọc toàn bộ), <a href="https://github.com/jlcodes99/cockpit-tools/releases">Releases</a> (v1.5.6–v1.5.9 đọc nguyên văn), CHANGELOG.md (đọc một phần). Mục ghi “chưa xác minh” đến từ bản tóm tắt các release cũ (v1.3.82, v1.4.0), chưa đọc nguyên văn. Mục About và topics của repo không nhắc tới Claude.</li>
+</ul>
+<p>Số sao, phiên bản và tính năng của hai dự án kia có thể đã thay đổi sau 08/12/2026.</p>
+</div>
+</footer>
+
+</body>
+</html>

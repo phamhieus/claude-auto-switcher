@@ -8,6 +8,8 @@ export interface SignInState {
   /** starting: setup-token is starting up. waiting: the link is out and the user is signing in. */
   stage: 'starting' | 'waiting';
   url?: string;
+  /** What to do on the sign-in page, in place of the usual words. */
+  hint?: string;
 }
 
 /** What the last usage checks of one account found. Kept in globalState, so it shows at once after a reload. */
@@ -51,6 +53,8 @@ export interface ViewState {
   loginSignedOut: boolean;
   /** This extension's version, shown at the bottom of the view. */
   version: string;
+  /** A switch under way: the account it goes to, or '/login' for Claude Code's own login with no account linked. */
+  switching?: string;
 }
 
 /** The usage windows still current: a window whose reset time has passed is back at 0%. */
@@ -73,7 +77,7 @@ export function describe(a: Account, s: { currentId?: string; now: number }): st
   if (h === 'rejected') parts.push('token rejected');
   else if (h === 'disabled') parts.push('disabled');
   if (isLimited(a, s.now)) parts.push(`${limitLabel(a.limitType)} · resets ${formatTime(a.limitedUntil!, s.now)}`);
-  if (parts.length === 0 || (parts.length === 1 && a.id === s.currentId)) parts.push(a.tokenHint);
+  if (parts.length === 0 || (parts.length === 1 && a.id === s.currentId)) parts.push(a.tokenHint || (a.usageLogin ? 'saved login' : 'sign in again'));
   if (a.login) parts.push('/login');
   return parts.join(' · ');
 }
@@ -87,6 +91,8 @@ interface Card {
   current: boolean;
   health: Health;
   limitLabel?: string;
+  /** The usage window the limit is on (five_hour, seven_day…), when known: the view counts down in that window's row. */
+  limitType?: string;
   limitedUntil?: number;
   windowMs?: number;
   authError?: string;
@@ -118,6 +124,7 @@ function card(a: Account, s: ViewState): Card {
     current: a.id === s.currentId,
     health: health(a, s.now),
     limitLabel: limited ? limitLabel(a.limitType) : undefined,
+    limitType: limited ? a.limitType : undefined,
     limitedUntil: limited ? a.limitedUntil : undefined,
     windowMs: limited ? limitWindowMs(a.limitType) : undefined,
     authError: a.authError,
@@ -254,8 +261,14 @@ export class AccountsView implements vscode.WebviewViewProvider {
       loginName: s.loginDisplayName ?? null,
       loginSignedOut: s.loginSignedOut,
       version: s.version,
+      switching: s.switching ?? null,
       loginLimit: s.loginBlock
-        ? { until: s.loginBlock.until, label: limitLabel(s.loginBlock.type), windowMs: limitWindowMs(s.loginBlock.type) ?? null }
+        ? {
+            until: s.loginBlock.until,
+            label: limitLabel(s.loginBlock.type),
+            type: s.loginBlock.type ?? null,
+            windowMs: limitWindowMs(s.loginBlock.type) ?? null,
+          }
         : null,
     };
     const json = JSON.stringify(payload);

@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -8,10 +9,12 @@ import {
   accountForName,
   briefUsage,
   claudeConfigFile,
+  credentialsFile,
   earliestReset,
   formatDuration,
   formatTime,
   freeDefaultName,
+  hasToken,
   isAvailable,
   isLimited,
   isPlainEmail,
@@ -23,12 +26,17 @@ import {
   LoginInfo,
   nameTakenBy,
   normalizeToken,
+  overUntil,
   parseLoginInfo,
+  pickBeforeLimit,
   pickNext,
+  PLAN_WINDOWS,
   readEnvVar,
   readTokenFromEnvVars,
   sameName,
   sameQuota,
+  SESSIONS_SCOPE,
+  StoredLogin,
   TranscriptEvent,
   usageLabel,
   withoutToken,
@@ -36,11 +44,13 @@ import {
 } from './core';
 import { SwitchBroadcast } from './broadcast';
 import { BusySessions } from './busy';
+import { bundledClaudeDir, claudeFallbackDir, claudeOnPath, pathKey, setClaudeFallbackDir } from './claudePath';
 import { canReopenClaudeTabs, reopenClaudeTabs } from './claudeTabs';
 import { afterCheck, nextCheckAt, UsageVia } from './throttle';
-import { LoginRun, SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
+import { findVsCodeConsoleHost, LoginRun, setVsCodeConsoleHost, SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
-import { fetchLoginUsage, fetchUsage, loginStatus, logout, UsageResult } from './usage';
+import { TerminalToken } from './terminalEnv';
+import { fetchLoginUsage, fetchUsage, loginStatus, logout, readStoredLogin, signInWithRefreshToken, UsageResult } from './usage';
 import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, Using, ViewMessage, ViewState } from './view';
 import { TranscriptWatcher } from './watcher';
 
@@ -62,10 +72,14 @@ const NO_REMOTE_CONTROL = 'Remote Control does not work with an account token: u
 const USE_LOGIN = 'Use Claude Code Login';
 /** Context key the view title and command palette use to show the right auto-switch command. */
 const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
+/** True while usage checks run: the view's title bar then shows a spinner in place of Refresh Usage. */
+const USAGE_LOADING_CONTEXT = 'claudeAccounts.usageLoading';
 /** Errors older than this when first read are history, not news. */
 const RECENT_EVENT_MS = 10 * 60 * 1000;
 /** While a restart after a switch waits for Claude sessions to finish their turn, they are checked this often. */
 const RESTART_POLL_MS = 5_000;
+/** What switchingTo holds while a switch goes to Claude Code's own login with no account linked to it. */
+const SWITCHING_TO_LOGIN = '/login';
 /** claudeAccounts.afterSwitch values that restart Claude sessions after a switch (see restartWhenIdle). */
 const RESTART_MODES = new Set(['restartClaude', 'restartExtensions', 'reloadWindow']);
 const NONE_LEFT_WARN_INTERVAL_MS = 10 * 60 * 1000;
@@ -73,8 +87,26 @@ const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 const USAGE_KEY = 'claudeAccounts.usage';
 /** How old a usage reading may get before the focused window asks again. Each check is a small request through Claude Code. */
 const USAGE_TTL_MS = 10 * 60 * 1000;
+/**
+ * A saved login whose /usage worked within this is trusted to work when its account is switched to, so the switch skips
+ * the /usage check, which takes seconds. A little over USAGE_TTL_MS: the focused window reads usage about that often.
+ */
+const LOGIN_TRUSTED_MS = 15 * 60 * 1000;
 /** How many usage checks run at once. Each one is a claude process for a few seconds. */
 const USAGE_PARALLEL = 4;
+/**
+ * An account picked by hand while already at claudeAccounts.switchAtPercent, and until when the windows over it last:
+ * a switch before the limit does not undo that choice before then.
+ */
+const HAND_PICK_KEY = 'claudeAccounts.handPick';
+/** The Claude Code extension, whose claude program is used when there is none on the PATH. */
+const CLAUDE_EXTENSION_ID = 'anthropic.claude-code';
+/** No switch before the limit sooner than this after the last switch, so stale readings cannot make it go round. */
+const BEFORE_LIMIT_GAP_MS = 5 * 60_000;
+/** A switch before the limit goes only to an account whose reading is at most this old. */
+const BEFORE_LIMIT_MAX_AGE_MS = 3 * USAGE_TTL_MS;
+/** How long a window may hold the lock for moving logins. Each move is a claude process of a few seconds, with a minute to time out. */
+const LOGIN_MOVE_LOCK_MS = 4 * 60_000;
 
 /** Where a new token comes from. */
 type TokenSource = 'openBrowser' | 'copyLink' | 'paste';
@@ -116,6 +148,8 @@ class Controller implements vscode.Disposable {
   private restartForLimit = false;
   /** Set while a switch away from an account that ran out runs (see forLimit). */
   private limitSwitch = false;
+  /** The targets of the switches under way, latest last: an account id, or SWITCHING_TO_LOGIN (see showSwitching). */
+  private readonly switchingTo: string[] = [];
   private currentId: string | undefined;
   private switchQueue: Promise<unknown> = Promise.resolve();
   private lastNoneLeftWarn = 0;
@@ -123,6 +157,8 @@ class Controller implements vscode.Disposable {
   private signIn?: { run: SignInRun; state: SignInState };
   /** Accounts whose usage check is queued or running. */
   private readonly usageChecking = new Set<string>();
+  /** What USAGE_LOADING_CONTEXT was last set to. */
+  private usageLoadingShown = false;
   /** Claude Code's /login account, from its global config. undefined: not read yet or unreadable; null: nobody signed in. */
   private loginInfo: LoginInfo | null | undefined;
   /** File, mtime and size of the global config when it was last read. */
@@ -130,9 +166,21 @@ class Controller implements vscode.Disposable {
   /** Pairs of accounts already asked about this session (see findSameAccounts), and whether a question is open. */
   private readonly sameAsked = new Set<string>();
   private sameAsking = false;
+  /** The token in VS Code's terminals (claudeAccounts.useInTerminals). */
+  private readonly terminal: TerminalToken;
+  /** The last "no account to switch to before the limit" logged, so the 30-second tick says it once. */
+  private beforeLimitNote = '';
+  /** Set while saved logins move (see moveLoginTo): no usage check may renew one of them meanwhile. */
+  private movingLogins = false;
+  /**
+   * The Claude account id of the login in /login, from the saved login itself (.credentials.json), which a move updates
+   * at once; Claude Code's global config may name the previous account for a while. Undefined where it is not readable.
+   */
+  private mainLoginUuid: string | undefined;
 
   constructor(private readonly ctx: vscode.ExtensionContext) {
     this.store = new AccountStore(ctx);
+    this.terminal = new TerminalToken(ctx.environmentVariableCollection);
     this.view = new AccountsView(ctx.extensionUri, () => this.viewState(), (m) => void this.onViewMessage(m));
     this.broadcast = new SwitchBroadcast(
       ctx.globalStorageUri.fsPath,
@@ -165,9 +213,15 @@ class Controller implements vscode.Disposable {
     );
     this.registerCommands();
     this.broadcast.start();
+    this.findBundledClaude();
+    this.disposables.push(vscode.extensions.onDidChange(() => this.findBundledClaude()));
+    if (process.platform === 'win32') setVsCodeConsoleHost(findVsCodeConsoleHost(vscode.env.appRoot));
 
     this.disposables.push(
-      this.store.onDidChange(() => this.render()),
+      this.store.onDidChange(() => {
+        this.render();
+        this.syncTerminal(); // a rename changes the name in the terminals' hover
+      }),
       this.ctx.secrets.onDidChange(() => void this.refreshCurrent()),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration(`${CLAUDE_SECTION}.${ENV_KEY}`)) {
@@ -175,9 +229,11 @@ class Controller implements vscode.Disposable {
           if (this.watcher && this.watcher.dir !== this.projectsDir()) this.startWatcher();
         }
         if (e.affectsConfiguration('claudeAccounts.projectsDir')) this.startWatcher();
-        if (e.affectsConfiguration('claudeAccounts.autoSwitch')) {
+        if (e.affectsConfiguration('claudeAccounts.useInTerminals')) this.syncTerminal();
+        if (e.affectsConfiguration('claudeAccounts.autoSwitch') || e.affectsConfiguration('claudeAccounts.switchAtPercent')) {
           this.syncAutoSwitchContext();
           this.render();
+          void this.switchBeforeLimit();
         }
       }),
       vscode.window.onDidChangeWindowState((s) => {
@@ -188,9 +244,21 @@ class Controller implements vscode.Disposable {
     this.disposables.push({ dispose: () => clearInterval(timer) });
 
     this.syncAutoSwitchContext();
+    await this.refreshMainLogin();
     await this.refreshCurrent();
     this.startWatcher();
     await this.tick();
+  }
+
+  /**
+   * Finds the claude program that comes with the Claude Code extension, for when claude is not on the PATH (Claude Code
+   * installed only as a VS Code extension). Again when extensions change: an update moves it to a new folder.
+   */
+  private findBundledClaude(): void {
+    const dir = bundledClaudeDir(vscode.extensions.getExtension(CLAUDE_EXTENSION_ID)?.extensionPath);
+    if (dir === claudeFallbackDir()) return;
+    setClaudeFallbackDir(dir);
+    if (dir && !claudeOnPath(process.env)) this.log.info(`claude is not on the PATH: using the one that comes with the Claude Code extension (${dir}).`);
   }
 
   dispose(): void {
@@ -217,6 +285,7 @@ class Controller implements vscode.Disposable {
       loginDisplayName: this.loginInfo?.name ?? this.loginInfo?.fullName,
       loginSignedOut: this.loginInfo === null,
       version: String(this.ctx.extension.packageJSON.version ?? ''),
+      switching: this.switchingTo.at(-1),
     };
   }
 
@@ -263,7 +332,18 @@ class Controller implements vscode.Disposable {
    * is signed in. The login is the same Claude account as its token, and only the login can start Remote Control.
    */
   private usesLogin(a: Account): boolean {
-    return !!a.login && this.loginInfo !== null;
+    if (!a.login || this.loginInfo === null) return false;
+    // Linked by mistake to a login of another Claude account: its own saved login says which account it is.
+    const inLogin = this.mainLoginUuid ?? this.loginInfo?.uuid;
+    return !(a.usageLogin?.uuid && inLogin && a.usageLogin.uuid !== inLogin);
+  }
+
+  /** Reads which Claude account the login in /login belongs to, from the saved login (see mainLoginUuid). */
+  private async refreshMainLogin(): Promise<void> {
+    const uuid = (await readStoredLogin(this.claudeConfigDir()))?.accountUuid;
+    if (uuid === this.mainLoginUuid) return;
+    this.mainLoginUuid = uuid;
+    this.render();
   }
 
   /** After the account in use was linked to the login: new sessions move from its token to the login. */
@@ -413,17 +493,46 @@ class Controller implements vscode.Disposable {
   private async refreshCurrent(): Promise<void> {
     this.currentId = (await this.store.findByToken(this.settingToken()))?.id;
     this.render();
+    this.syncTerminal();
+  }
+
+  /**
+   * Gives VS Code's terminals the token new Claude sessions get, from the setting itself, so claude run there uses the
+   * same account; none on Claude Code's own login, or with claudeAccounts.useInTerminals off.
+   */
+  private syncTerminal(): void {
+    const token = this.cfg().get<boolean>('useInTerminals', true) ? this.settingToken() : undefined;
+    const current = this.store.get(this.currentId ?? '');
+    const label = current && token ? current.label : undefined;
+    if (!this.terminal.set(token, label)) return;
+    if (token) this.log.info(`New VS Code terminals use ${label ? `"${label}"` : 'the token in use'}. Open ones keep their account until relaunched.`);
+    else this.log.info("VS Code terminals get no account token: claude there uses its own login.");
   }
 
   private render(): void {
     this.view.update();
     const s = this.viewState();
+    if (s.usageLoading !== this.usageLoadingShown) {
+      this.usageLoadingShown = s.usageLoading;
+      void vscode.commands.executeCommand('setContext', USAGE_LOADING_CONTEXT, s.usageLoading);
+    }
     const current = s.accounts.find((a) => a.id === s.currentId);
     if (s.accounts.length === 0) {
       this.status.hide();
       return;
     }
-    const autoNote = s.autoSwitch ? 'Auto-switch on limit: on.' : 'Auto-switch on limit: OFF.';
+    if (s.switching) {
+      const to = s.switching === SWITCHING_TO_LOGIN ? "Claude Code's login" : (s.accounts.find((a) => a.id === s.switching)?.label ?? 'another account');
+      this.status.text = `$(loading~spin) Claude: switching to ${to}…`;
+      this.status.tooltip = `Switching new Claude sessions to ${to}. Moving a saved login into /login takes a few seconds.`;
+      this.status.backgroundColor = undefined;
+      this.status.show();
+      return;
+    }
+    const at = this.switchAtPercent();
+    const autoNote = s.autoSwitch
+      ? `Auto-switch on limit: on${at ? `, and at ${at}% of the 5-hour or weekly usage` : ''}.`
+      : 'Auto-switch on limit: OFF.';
     const autoMark = s.autoSwitch ? '' : ' $(sync-ignored)';
     const viaLogin = !current && s.using === 'login';
     if (!current && !viaLogin) {
@@ -523,12 +632,54 @@ class Controller implements vscode.Disposable {
     }
   }
 
-  private async switchTo(target: Account, reason: string): Promise<boolean> {
+  /**
+   * Shows a switch to `to` (an account id, or SWITCHING_TO_LOGIN) as loading in the view and the status bar while run
+   * runs: moving a saved login into /login runs several claude commands, and takes seconds. Switches may overlap (one
+   * waits in the queue while another runs), so the latest one still under way is shown.
+   */
+  private async showSwitching<T>(to: string, run: () => Promise<T>): Promise<T> {
+    this.switchingTo.push(to);
+    this.render();
+    try {
+      return await run();
+    } finally {
+      this.switchingTo.splice(this.switchingTo.lastIndexOf(to), 1);
+      this.render();
+    }
+  }
+
+  private switchTo(target: Account, reason: string): Promise<boolean> {
+    return this.showSwitching(target.id, () => this.switchToNow(target, reason));
+  }
+
+  private async switchToNow(target: Account, reason: string): Promise<boolean> {
+    // Switches wait in a queue, so read the account again: a switch that ran meanwhile may have linked it to /login and
+    // moved its saved login there. The copy from before would try that move again, find its folder empty, and use the
+    // token.
+    const fresh = this.store.get(target.id);
+    if (!fresh) return false;
+    target = fresh;
     // The account /login signs in to: the login is the same Claude account, and Remote Control works on it, not on the token.
     if (this.usesLogin(target)) return this.useClaudeLogin(reason, target);
+    // An account with a saved login: its login goes into /login, for Remote Control. Where that cannot be done, its token.
+    const moved = await this.moveLoginTo(target, reason).catch((e: Error) => {
+      this.log.error(`Moving the saved login of "${target.label}" failed: ${e.message}`);
+      return undefined;
+    });
+    if (moved !== undefined) return moved;
     const token = await this.store.getToken(target.id);
     if (!token) {
-      void vscode.window.showErrorMessage(`No saved token for "${target.label}". Use "Update Token".`);
+      // Not awaited: this runs in the switch queue, which must not wait for the user.
+      void vscode.window
+        .showErrorMessage(
+          hasToken(target)
+            ? `No saved token for "${target.label}". Use "Update Token".`
+            : target.usageLogin
+              ? `"${target.label}" was not switched to: its saved login could not go into /login (the log says why), and it has no token to fall back on.`
+              : `"${target.label}" has no token and no saved login. Choose "Sign in again" in its ⋯ menu.`,
+          'Show Log',
+        )
+        .then((pick) => pick && this.log.show());
       return false;
     }
     const from = this.store.get(this.currentId ?? '');
@@ -536,6 +687,7 @@ class Controller implements vscode.Disposable {
     await this.writeToken(token);
     this.currentId = target.id;
     await this.ctx.globalState.update(LAST_SWITCH_KEY, Date.now());
+    await this.noteSwitch(!reason);
     this.log.info(`Switched account: ${from?.label ?? '(unknown)'} → ${target.label}${reason ? ` (${reason.trim()})` : ''}`);
     this.render();
     const usage = usageSummary(this.usageEntries()[target.id], Date.now());
@@ -549,18 +701,24 @@ class Controller implements vscode.Disposable {
   /**
    * Takes the token out of claudeCode.environmentVariables, so new sessions use Claude Code's own login (/login).
    * A setup-token token only has the user:inference scope and cannot start Remote Control; the login can.
-   * via: the account linked to the login, when the switch was to that account. Returns whether new sessions use the login.
+   * via: the account linked to the login, when the switch was to that account. moved: the login was just moved to via's
+   * (see moveLoginTo), so this is a switch even when new sessions used the login already. Returns whether new sessions use
+   * the login.
    */
-  private async useClaudeLogin(reason = '', via?: Account): Promise<boolean> {
-    if (!this.settingToken()) {
+  private useClaudeLogin(reason = '', via?: Account, moved = false): Promise<boolean> {
+    return this.showSwitching(via?.id ?? this.loginAccount()?.id ?? SWITCHING_TO_LOGIN, () => this.useClaudeLoginNow(reason, via, moved));
+  }
+
+  private async useClaudeLoginNow(reason: string, via: Account | undefined, moved: boolean): Promise<boolean> {
+    if (!this.settingToken() && !moved) {
       void vscode.window.showInformationMessage("New Claude sessions already use Claude Code's own login.");
       return true;
     }
-    const from = this.store.get(this.currentId ?? '');
+    const from = this.store.get(this.currentId ?? '')?.label ?? (this.settingToken() ? '(unknown)' : "Claude Code's login");
     await this.watcher?.pinBeforeSwitch(this.currentId);
     const claude = vscode.workspace.getConfiguration(CLAUDE_SECTION);
     const rest = withoutToken(claude.inspect<unknown>(ENV_KEY)?.globalValue);
-    await claude.update(ENV_KEY, rest.length ? rest : undefined, vscode.ConfigurationTarget.Global);
+    if (this.settingToken()) await claude.update(ENV_KEY, rest.length ? rest : undefined, vscode.ConfigurationTarget.Global);
     if (this.settingToken()) {
       // writeToken only writes the user setting; a workspace or folder value replaces the whole list.
       await this.refreshCurrent();
@@ -577,8 +735,9 @@ class Controller implements vscode.Disposable {
     }
     this.currentId = undefined;
     await this.ctx.globalState.update(LAST_SWITCH_KEY, Date.now());
+    await this.noteSwitch(!reason);
     const to = via ? `"${via.label}" through Claude Code's own login` : "Claude Code's own login";
-    this.log.info(`Switched account: ${from?.label ?? '(unknown)'} → ${to} (no token set)${reason ? ` (${reason.trim()})` : ''}`);
+    this.log.info(`Switched account: ${from} → ${to} (no token set)${reason ? ` (${reason.trim()})` : ''}`);
     this.render();
     const name = this.loginName();
     const email = this.loginInfo?.email;
@@ -593,6 +752,230 @@ class Controller implements vscode.Disposable {
         ' Chats already open keep the old account.',
     );
     return true;
+  }
+
+  // ---------------------------------------------------------------- saved logins: Remote Control on any account
+
+  /**
+   * Uses an account through its saved login, so Remote Control works: the login in Claude Code's own config (/login) is
+   * first moved into the folder of the account it belongs to, then the target's saved login is moved into /login, and new
+   * sessions take /login (useClaudeLogin). A move signs the other side in from the login's refresh token, which spends it
+   * (see moveLogin), so each login works in one place only. Nothing is moved when the target's login does not answer, or
+   * when /login holds a login this extension could not put back (one it cannot read, or of an account not in the list).
+   * If the second move fails, the first is undone. Undefined: the account is not used this way, and the caller uses its
+   * token; true or false as useClaudeLogin.
+   */
+  private async moveLoginTo(target: Account, reason: string): Promise<boolean | undefined> {
+    if (!target.usageLogin || !this.cfg().get<boolean>('switchLogins', true)) return undefined;
+    const work = this.ctx.globalStorageUri.fsPath;
+    const mainDir = this.claudeConfigDir();
+    const dir = this.usageLoginDir(target.id);
+    if (!(await readStoredLogin(dir))) {
+      this.log.info(`The saved login of "${target.label}" is not in a file Claude Code keeps here, so it cannot go into /login: using its token.`);
+      return undefined;
+    }
+    if (!(await this.lockLoginMoves())) {
+      this.log.info(`Another VS Code window is moving logins: "${target.label}" uses its token this time.`);
+      return undefined;
+    }
+    this.movingLogins = true;
+    const started = Date.now();
+    try {
+      // Only checks of the logins that move matter: the target's, and the one in /login (its owner's, or the linked account's).
+      const before = await readStoredLogin(mainDir);
+      await this.usageChecksDone([target.id, this.loginAccount()?.id, before ? this.loginOwner(before)?.id : undefined]);
+      await this.holdLoginMoveLock();
+      // The target's login must work before /login is touched: /usage there tells, and renews it if it is old. A reading
+      // through it that worked lately tells as much, without the seconds /usage takes; should the login have stopped
+      // working since, the move into /login fails and puts the login of /login back.
+      if (!this.loginWorkedLately(target.id)) {
+        const check = await fetchLoginUsage(dir, work);
+        if (!check.ok && check.signedOut) {
+          this.log.warn(`The saved login of "${target.label}" no longer works (${check.error}): using its token. Sign in again from its ⋯ menu.`);
+          return undefined;
+        }
+      }
+      const saved = await readStoredLogin(dir);
+      if (!saved || !saved.scopes.includes(SESSIONS_SCOPE)) {
+        this.log.info(`The saved login of "${target.label}" cannot start Remote Control: using its token.`);
+        return undefined;
+      }
+      const main = await readStoredLogin(mainDir);
+      let parked: Account | undefined;
+      /** How the parked account was before, to put back if the move into /login fails. */
+      let prevParked: { usageLogin: Account['usageLogin'] } | undefined;
+      const owner = main ? this.loginOwner(main) : undefined;
+      if (main && ((main.accountUuid && main.accountUuid === saved.accountUuid) || owner?.id === target.id)) {
+        // /login is that account already (signed in twice): nothing to move.
+      } else if (main) {
+        parked = owner;
+        if (!parked) {
+          const who = this.loginInfo?.email ?? "Claude Code's login";
+          this.log.warn(`/login holds ${who}, which is not an account in the list: it is not replaced, so "${target.label}" uses its token.`);
+          void vscode.window.showWarningMessage(
+            `To use "${target.label}" with Remote Control, its login would replace Claude Code's login (${who}), which is not in your list. Add that account, or choose "This is my /login account" on it, so its login is kept.`,
+          );
+          return undefined;
+        }
+        await this.moveLogin(main, mainDir, this.usageLoginDir(parked.id));
+        const email = this.loginInfo?.email;
+        await this.store.update(parked.id, (x) => (x.usageLogin = { email: x.usageLogin?.email ?? email, uuid: main.accountUuid }));
+        this.log.info(`Kept the login of "${parked.label}" from /login in its own folder.`);
+        prevParked = { usageLogin: parked.usageLogin };
+      } else if (this.loginInfo) {
+        this.log.warn(`Claude Code keeps its login where this extension cannot read it (Credential Manager or Keychain), so it is not replaced: "${target.label}" uses its token.`);
+        return undefined;
+      }
+      if (!main || parked) {
+        try {
+          await this.moveLogin(saved, dir, mainDir);
+        } catch (e) {
+          if (parked) {
+            const parkedDir = this.usageLoginDir(parked.id);
+            const back = await readStoredLogin(parkedDir);
+            try {
+              if (!back) throw new Error('its login is not readable in its folder');
+              await this.moveLogin(back, parkedDir, mainDir);
+              await fs.promises.rm(credentialsFile(parkedDir, os.homedir()), { force: true });
+              const prev = prevParked;
+              await this.store.update(parked.id, (x) => {
+                if (prev?.usageLogin) x.usageLogin = prev.usageLogin;
+                else delete x.usageLogin;
+              });
+              if (!prev?.usageLogin) await fs.promises.rm(parkedDir, { recursive: true, force: true }).catch(() => undefined);
+              if (!this.loginAccount()) await this.store.setLoginAccount(parked.id);
+              this.log.info(`Put the login of "${parked.label}" back into /login.`);
+            } catch (e2) {
+              this.log.error(`Could not put the login of "${parked.label}" back into /login: ${(e2 as Error).message}`);
+              void vscode.window.showErrorMessage(`Claude Code's login could not be restored. Run /login in a Claude chat to sign in again.`);
+            }
+            this.loginInfoStamp = '';
+            await this.refreshLoginInfo();
+            await this.refreshMainLogin();
+          }
+          throw e;
+        }
+        // Spent: the login now works in /login only.
+        await fs.promises.rm(credentialsFile(dir, os.homedir()), { force: true });
+      }
+      await this.store.update(target.id, (x) => (x.usageLogin = { email: x.usageLogin?.email, uuid: saved.accountUuid ?? x.usageLogin?.uuid }));
+      await this.store.setLoginAccount(target.id);
+      await this.setLoginLimit(undefined); // the limit /login had was the other account's
+      this.loginInfoStamp = '';
+      await this.refreshLoginInfo();
+      await this.refreshMainLogin();
+      // Known already: syncLoginAccount must not report it as a login changed by hand, nor unlink the target.
+      if (this.loginInfo) await this.ctx.globalState.update(LOGIN_ACCOUNT_KEY, this.loginInfo);
+      if (this.loginInfo?.uuid && saved.accountUuid && this.loginInfo.uuid !== saved.accountUuid) {
+        this.log.warn("Claude Code's config still names the previous account; Claude Code updates it when it reads the profile again.");
+      }
+      this.log.info(`Moved the saved login of "${target.label}" into /login${parked ? `, in place of "${parked.label}"` : ''}, in ${((Date.now() - started) / 1000).toFixed(1)} s.`);
+    } finally {
+      this.movingLogins = false;
+      await this.unlockLoginMoves();
+    }
+    return this.useClaudeLogin(reason, target, true);
+  }
+
+  /**
+   * Signs toDir in from a login saved in fromDir (undefined: Claude Code's own config), and reads toDir back. Claude Code
+   * trades the refresh token for a new login, so the one in fromDir stops working. If a Claude session renewed the login
+   * in fromDir meanwhile, the token given was spent already: it tries once more with the login fromDir holds now.
+   */
+  private async moveLogin(login: StoredLogin, fromDir: string | undefined, toDir: string | undefined): Promise<void> {
+    const work = this.ctx.globalStorageUri.fsPath;
+    if (toDir) await fs.promises.mkdir(toDir, { recursive: true });
+    let current = login;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.holdLoginMoveLock();
+        await signInWithRefreshToken(toDir, current, work);
+        break;
+      } catch (e) {
+        const now = attempt === 1 ? await readStoredLogin(fromDir) : null;
+        if (!now || now.refreshToken === current.refreshToken) throw e;
+        current = now;
+      }
+    }
+    const back = await readStoredLogin(toDir);
+    if (!back) {
+      // Claude Code signed in (it said so) but keeps the login elsewhere, for example in Credential Manager.
+      this.log.warn(`Signed in ${toDir ? 'a saved-login folder' : '/login'}, but the login is not in a file this extension can read.`);
+    } else if (current.accountUuid && back.accountUuid && back.accountUuid !== current.accountUuid) {
+      throw new Error('the login read back is of another account');
+    }
+  }
+
+  /**
+   * The account a login in /login belongs to: the one saved with its Claude account id, else the one linked to /login,
+   * else the one named with its email. Never one whose own saved login is of another Claude account.
+   */
+  private loginOwner(login: StoredLogin): Account | undefined {
+    const list = this.store.list();
+    const byId = login.accountUuid ? list.find((a) => a.usageLogin?.uuid === login.accountUuid) : undefined;
+    if (byId) return byId;
+    const info = this.loginInfo;
+    if (!info || (login.accountUuid && info.uuid !== login.accountUuid)) return undefined;
+    const fits = (a: Account | undefined) => (a && !(a.usageLogin?.uuid && login.accountUuid && a.usageLogin.uuid !== login.accountUuid) ? a : undefined);
+    return fits(this.loginAccount()) ?? fits(accountForEmail(list, info.email));
+  }
+
+  /**
+   * Takes the lock that keeps two VS Code windows from moving logins at once (a file in the storage all windows share).
+   * A lock older than LOGIN_MOVE_LOCK_MS was left by a window that stopped: it is taken over. False: another window holds it.
+   */
+  private async lockLoginMoves(): Promise<boolean> {
+    const file = this.loginMoveLockFile();
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    try {
+      await fs.promises.writeFile(file, this.broadcast.id, { flag: 'wx' });
+      return true;
+    } catch {
+      if (await this.loginMovesLocked()) return false;
+      await fs.promises.writeFile(file, this.broadcast.id);
+      return true;
+    }
+  }
+
+  /** Keeps the lock from looking left behind: a move runs several `claude` commands, each of up to a minute. */
+  private async holdLoginMoveLock(): Promise<void> {
+    const now = new Date();
+    await fs.promises.utimes(this.loginMoveLockFile(), now, now).catch(() => undefined);
+  }
+
+  /** Lets go of the lock, unless another window took it over meanwhile. */
+  private async unlockLoginMoves(): Promise<void> {
+    const file = this.loginMoveLockFile();
+    const holder = await fs.promises.readFile(file, 'utf8').catch(() => undefined);
+    if (holder === this.broadcast.id) await fs.promises.rm(file, { force: true }).catch(() => undefined);
+  }
+
+  /** Whether a window is moving logins now (see lockLoginMoves). */
+  private async loginMovesLocked(): Promise<boolean> {
+    try {
+      return Date.now() - (await fs.promises.stat(this.loginMoveLockFile())).mtimeMs < LOGIN_MOVE_LOCK_MS;
+    } catch {
+      return false;
+    }
+  }
+
+  private loginMoveLockFile(): string {
+    return path.join(this.ctx.globalStorageUri.fsPath, 'login-move.lock');
+  }
+
+  /**
+   * Waits, up to a minute and a half, for the usage checks of these accounts to finish: they may be renewing a login that
+   * is about to move. Checks of other accounts touch neither login, and go on.
+   */
+  private async usageChecksDone(ids: Array<string | undefined>): Promise<void> {
+    const busy = () => ids.some((id) => id !== undefined && this.usageChecking.has(id));
+    for (let waited = 0; busy() && waited < 90_000; waited += 250) await new Promise((r) => setTimeout(r, 250));
+  }
+
+  /** Whether the account's usage was last read through a login, and that worked within LOGIN_TRUSTED_MS. */
+  private loginWorkedLately(id: string): boolean {
+    const e = this.usageEntries()[id];
+    return e?.checkedWith === 'login' && !e.error && e.fetchedAt !== undefined && Date.now() - e.fetchedAt < LOGIN_TRUSTED_MS;
   }
 
   /**
@@ -743,8 +1126,7 @@ class Controller implements vscode.Disposable {
     const now = Date.now();
     const list = this.store.list();
     // On Claude Code's own login, the linked account is the one in use: same Claude account, same limits.
-    const from = this.currentId ?? (this.using() === 'login' ? this.loginAccount()?.id : undefined);
-    const next = pickNext(list, from, now, step);
+    const next = pickNext(list, this.inUseId(), now, step);
     if (next) return this.switchTo(next, reason);
 
     if (now - this.lastNoneLeftWarn > NONE_LEFT_WARN_INTERVAL_MS || !reason) {
@@ -874,53 +1256,127 @@ class Controller implements vscode.Disposable {
   }
 
   /**
-   * Clears limits that have reset and, if the current account is still blocked, moves to one that is back.
-   * Only the focused window does this (expired limits already show as available everywhere), so several
-   * open windows do not all announce it, and an unfocused window cannot clear a limit before the focused one acts.
+   * Every 30 seconds, and when the window gets focus: clears limits that have reset (see restoreLimits), then switches
+   * before the limit if the account in use is near it (see switchBeforeLimit). Only the focused window does this
+   * (expired limits already show as available everywhere), so several open windows do not all announce it, and an
+   * unfocused window cannot clear a limit before the focused one acts.
    */
   private async tick(): Promise<void> {
     await this.refreshLoginInfo();
+    await this.refreshMainLogin();
     this.render();
     if (vscode.window.state.focused) void this.refreshUsage(false);
     if (this.ticking || !vscode.window.state.focused) return;
     this.ticking = true;
     try {
       await this.syncLoginAccount();
-      const now = Date.now();
-      const restored = this.store.list().filter((a) => a.limitedUntil !== undefined && a.limitedUntil <= now);
-      const ownLimit = this.loginLimit();
-      const loginRestored = ownLimit !== undefined && ownLimit.until <= now;
-      if (!restored.length && !loginRestored) return;
-      for (const a of restored) {
-        await this.store.update(a.id, (x) => {
-          delete x.limitedUntil;
-          delete x.limitType;
-        });
-        this.log.info(`"${a.label}" has usage again.`);
-      }
-      if (loginRestored) await this.setLoginLimit(undefined);
-      // The linked account may still be out of usage, for example on a weekly limit its token hit.
-      const loginBack = loginRestored && !this.loginBlock(now);
-      if (loginBack) this.log.info("Claude Code's login has usage again.");
-
-      const current = this.store.get(this.currentId ?? '');
-      // On Claude Code's own login, only its own limit or the linked account's blocks it.
-      const blocked = current ? !isAvailable(current, now) : this.using() !== 'login' || !!this.loginBlock(now);
-      let back = this.store.list().filter((a) => restored.some((r) => r.id === a.id) && isAvailable(a, now));
-      // The login comes back as itself, with Remote Control; its linked account is the same account, so it is not offered
-      // twice. On the login already, switching to the linked account would change nothing.
-      if (loginBack || this.using() === 'login') back = back.filter((a) => !a.login);
-      const names = [...(loginBack ? ["Claude Code's login"] : []), ...back.map((a) => `"${a.label}"`)];
-      if (blocked && names.length && this.autoSwitchOn() && this.cfg().get<boolean>('switchBackWhenReset', true)) {
-        // The account in use is still blocked: its stopped chats continue on the one that is back.
-        if (loginBack) await this.queued(() => this.forLimit(() => this.useClaudeLogin("Claude Code's login has usage again. ")));
-        else await this.queued(() => this.forLimit(() => this.switchTo(back[0], `"${back[0].label}" has usage again. `)));
-      } else if (names.length) {
-        void vscode.window.showInformationMessage(`${names.join(', ')} ${names.length > 1 ? 'have' : 'has'} usage again.`);
-      }
+      await this.restoreLimits();
+      await this.switchBeforeLimit();
     } finally {
       this.ticking = false;
     }
+  }
+
+  /** Clears limits that have reset and, if the account in use is still blocked, moves to one that is back. */
+  private async restoreLimits(): Promise<void> {
+    const now = Date.now();
+    const restored = this.store.list().filter((a) => a.limitedUntil !== undefined && a.limitedUntil <= now);
+    const ownLimit = this.loginLimit();
+    const loginRestored = ownLimit !== undefined && ownLimit.until <= now;
+    if (!restored.length && !loginRestored) return;
+    for (const a of restored) {
+      await this.store.update(a.id, (x) => {
+        delete x.limitedUntil;
+        delete x.limitType;
+      });
+      this.log.info(`"${a.label}" has usage again.`);
+    }
+    if (loginRestored) await this.setLoginLimit(undefined);
+    // The linked account may still be out of usage, for example on a weekly limit its token hit.
+    const loginBack = loginRestored && !this.loginBlock(now);
+    if (loginBack) this.log.info("Claude Code's login has usage again.");
+
+    const current = this.store.get(this.currentId ?? '');
+    // On Claude Code's own login, only its own limit or the linked account's blocks it.
+    const blocked = current ? !isAvailable(current, now) : this.using() !== 'login' || !!this.loginBlock(now);
+    let back = this.store.list().filter((a) => restored.some((r) => r.id === a.id) && isAvailable(a, now));
+    // The login comes back as itself, with Remote Control; its linked account is the same account, so it is not offered
+    // twice. On the login already, switching to the linked account would change nothing.
+    if (loginBack || this.using() === 'login') back = back.filter((a) => !a.login);
+    const names = [...(loginBack ? ["Claude Code's login"] : []), ...back.map((a) => `"${a.label}"`)];
+    if (blocked && names.length && this.autoSwitchOn() && this.cfg().get<boolean>('switchBackWhenReset', true)) {
+      // The account in use is still blocked: its stopped chats continue on the one that is back.
+      if (loginBack) await this.queued(() => this.forLimit(() => this.useClaudeLogin("Claude Code's login has usage again. ")));
+      else await this.queued(() => this.forLimit(() => this.switchTo(back[0], `"${back[0].label}" has usage again. `)));
+    } else if (names.length) {
+      void vscode.window.showInformationMessage(`${names.join(', ')} ${names.length > 1 ? 'have' : 'has'} usage again.`);
+    }
+  }
+
+  /** claudeAccounts.switchAtPercent: the percent of the 5-hour or weekly window to switch at, 0 when off. */
+  private switchAtPercent(): number {
+    const p = this.cfg().get<number>('switchAtPercent', 0);
+    return typeof p === 'number' && p > 0 ? Math.min(p, 100) : 0;
+  }
+
+  /** The account whose usage new sessions spend: the one in use, or on Claude Code's own login the account linked to it. */
+  private inUseId(): string | undefined {
+    return this.currentId ?? (this.using() === 'login' ? this.loginAccount()?.id : undefined);
+  }
+
+  /**
+   * After a switch. byHand: the user chose the account. Such a choice of an account already at switchAtPercent is kept
+   * until the windows over it reset: a switch before the limit does not undo it, a usage limit still does. Any other
+   * switch ends it.
+   */
+  private async noteSwitch(byHand: boolean): Promise<void> {
+    const percent = this.switchAtPercent();
+    const id = this.inUseId();
+    const until = byHand && percent && id ? overUntil(this.usageEntries()[id]?.windows, percent, Date.now()) : undefined;
+    await this.ctx.globalState.update(HAND_PICK_KEY, id && until !== undefined ? { id, until } : undefined);
+    if (id && until !== undefined) {
+      this.log.info(`"${this.store.get(id)?.label}" is past ${percent}% already: kept, with no switch before the limit, until ${formatTime(until, Date.now())}.`);
+    }
+  }
+
+  /**
+   * Switches before the account in use runs out (claudeAccounts.switchAtPercent), from the usage readings at hand: to
+   * the next account in list order whose recent reading is under the percent (see pickBeforeLimit). Only in the focused
+   * window, with auto-switch on, not within BEFORE_LIMIT_GAP_MS of the last switch, and not away from an account picked
+   * by hand while it was past the percent already (see noteSwitch). The transcript watcher still switches on a usage
+   * limit, which a reading up to 10 minutes old can miss.
+   */
+  private async switchBeforeLimit(): Promise<void> {
+    if (!this.switchAtPercent() || !this.autoSwitchOn() || !vscode.window.state.focused) return;
+    await this.queued(async () => {
+      const percent = this.switchAtPercent();
+      const now = Date.now();
+      const from = this.inUseId();
+      if (!percent || !this.autoSwitchOn() || !from) return;
+      if (now - this.ctx.globalState.get<number>(LAST_SWITCH_KEY, 0) < BEFORE_LIMIT_GAP_MS) return;
+      const kept = this.ctx.globalState.get<{ id?: unknown; until?: unknown }>(HAND_PICK_KEY);
+      if (kept?.id === from && typeof kept.until === 'number' && kept.until > now) return;
+      const entries = this.usageEntries();
+      const until = overUntil(entries[from]?.windows, percent, now);
+      if (until === undefined) {
+        this.beforeLimitNote = '';
+        return;
+      }
+      const top = briefUsage(liveWindows(entries[from], now).filter((w) => PLAN_WINDOWS.includes(w.key)), now);
+      const who = this.currentId ? `"${this.store.get(from)?.label}"` : "Claude Code's login";
+      const reason = `${who} used ${Math.round(top?.percent ?? percent)}% of its ${usageLabel(top?.key ?? 'five_hour').toLowerCase()} usage (switch at ${percent}%). `;
+      const next = pickBeforeLimit(this.store.list(), from, entries, percent, now, BEFORE_LIMIT_MAX_AGE_MS);
+      if (next) {
+        this.beforeLimitNote = '';
+        await this.switchTo(next, reason);
+        return;
+      }
+      const note = `${from}:${until}`;
+      if (note !== this.beforeLimitNote) {
+        this.beforeLimitNote = note;
+        this.log.info(`${reason}No other account has a recent reading under ${percent}%: staying until the usage limit.`);
+      }
+    });
   }
 
   // ---------------------------------------------------------------- usage
@@ -988,17 +1444,23 @@ class Controller implements vscode.Disposable {
     await Promise.all(Array.from({ length: Math.min(USAGE_PARALLEL, queue.length) }, worker));
     this.render();
     this.findSameAccounts();
+    void this.switchBeforeLimit(); // with the new readings
   }
 
   /**
-   * One account's usage. Where a login of the account exists, Claude Code's /usage reads it without spending quota: the
-   * account's own usage login (see cmdUsageSignIn), or Claude Code's own login for the account linked to it. Otherwise,
-   * or when that login is gone, one Haiku request with its token (fetchUsage). Undefined without a token to fall back on.
+   * One account's usage. Where a login of the account exists, Claude Code's /usage reads it without spending quota:
+   * Claude Code's own login for the account linked to it (first: a saved login moved into /login is there, its folder
+   * is empty), or the account's own saved login (see cmdUsageSignIn). Otherwise, or when that login is gone, one Haiku
+   * request with its token (fetchUsage). Undefined without a token to fall back on, or while logins move.
    * via: how it was read, which decides how soon it may be read again (throttle.ts).
    */
   private async readUsage(a: Account): Promise<(UsageResult & { via: UsageVia }) | undefined> {
+    if (this.movingLogins || (await this.loginMovesLocked())) return undefined;
     const work = this.ctx.globalStorageUri.fsPath;
-    if (a.usageLogin) {
+    if (this.usesLogin(a)) {
+      const r = await fetchLoginUsage(this.claudeConfigDir(), work);
+      if (r.ok || !r.signedOut) return { ...r, via: 'login' };
+    } else if (a.usageLogin) {
       const dir = this.usageLoginDir(a.id);
       const r = await fetchLoginUsage(dir, work);
       if (r.ok || !r.signedOut) return { ...r, via: 'login' };
@@ -1006,17 +1468,23 @@ class Controller implements vscode.Disposable {
       const status = await loginStatus(dir, work).catch(() => undefined);
       if (status?.loggedIn !== false) return { ok: false, error: r.error, via: 'login' };
       // Signed out, expired or revoked: its token reads the usage again, and the user may sign in again.
-      this.log.warn(`The usage sign-in of "${a.label}" no longer works (${r.error}). Its usage is read with its token again.`);
+      const withToken = hasToken(a);
+      this.log.warn(
+        `The saved login of "${a.label}" no longer works (${r.error}). ` +
+          (withToken ? 'Its usage is read with its token again.' : 'It has no token: it cannot be used until it is signed in to again.'),
+      );
       await this.store.update(a.id, (x) => delete x.usageLogin);
       void fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
       void vscode.window
-        .showWarningMessage(`The usage sign-in of "${a.label}" no longer works, so checking its usage spends a little of its quota again.`, 'Sign In Again')
+        .showWarningMessage(
+          withToken
+            ? `The saved login of "${a.label}" no longer works, so checking its usage spends a little of its quota again.`
+            : `The saved login of "${a.label}" no longer works, and it has no token: sign in to it again to use it.`,
+          'Sign In Again',
+        )
         .then((pick) => {
           if (pick) void vscode.commands.executeCommand('claudeAccounts.usageSignIn', { id: a.id });
         });
-    } else if (this.usesLogin(a)) {
-      const r = await fetchLoginUsage(this.claudeConfigDir(), work);
-      if (r.ok || !r.signedOut) return { ...r, via: 'login' };
     }
     const token = await this.store.getToken(a.id);
     return token ? { ...(await fetchUsage(token, work)), via: 'token' } : undefined;
@@ -1032,11 +1500,16 @@ class Controller implements vscode.Disposable {
     return path.join(this.ctx.globalStorageUri.fsPath, 'usage-logins', id);
   }
 
-  /** Signs an account's usage login out and deletes its folder. Errors are logged, not thrown: the account goes on without it. */
+  /**
+   * Signs an account's saved login out and deletes its folder. Errors are logged, not thrown: the account goes on without
+   * it. A login moved into /login is not signed out: the folder holds nothing that works, and signing it out could reach
+   * the login /login uses now.
+   */
   private async dropUsageLogin(a: Account): Promise<void> {
     const dir = this.usageLoginDir(a.id);
+    const inLogin = !!a.usageLogin?.uuid && a.usageLogin.uuid === (this.mainLoginUuid ?? this.loginInfo?.uuid);
     try {
-      await logout(dir, this.ctx.globalStorageUri.fsPath);
+      if (!inLogin) await logout(dir, this.ctx.globalStorageUri.fsPath);
     } catch (e) {
       this.log.warn(`Usage sign-in of "${a.label}": ${(e as Error).message}`);
     }
@@ -1100,11 +1573,26 @@ class Controller implements vscode.Disposable {
     const keep = this.store.get(keepId);
     const drop = this.store.get(dropId);
     if (!keep || !drop) return;
+    // An account added with a login only has no token to give.
     const token = await this.store.getToken(drop.id);
-    if (!token) return;
     const keepInUse = this.currentId === keep.id;
-    await this.store.setToken(keep.id, token);
+    if (token) await this.store.setToken(keep.id, token);
+    // Keep takes drop's saved login when it has none: for one added with a login only, that login is how it is used.
+    let tookLogin = false;
+    if (drop.usageLogin && !keep.usageLogin) {
+      try {
+        const keepDir = this.usageLoginDir(keep.id);
+        await fs.promises.rm(keepDir, { recursive: true, force: true });
+        await fs.promises.rename(this.usageLoginDir(drop.id), keepDir).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== 'ENOENT') throw e; // no folder: its login is in /login now
+        });
+        tookLogin = true;
+      } catch (e) {
+        this.log.warn(`Could not keep the saved login of "${drop.label}" for "${keep.label}": ${(e as Error).message}`);
+      }
+    }
     await this.store.update(keep.id, (x) => {
+      if (tookLogin) x.usageLogin = drop.usageLogin;
       if ((drop.limitedUntil ?? 0) > (x.limitedUntil ?? 0)) {
         x.limitedUntil = drop.limitedUntil;
         x.limitType = drop.limitType;
@@ -1117,10 +1605,10 @@ class Controller implements vscode.Disposable {
     });
     if (drop.login && !keep.login) await this.store.setLoginAccount(keep.id);
     await this.store.remove(drop.id);
-    // Its usage login lives in a folder named after it; keep can sign in for usage itself.
-    if (drop.usageLogin) await this.dropUsageLogin(drop);
+    // Its saved login lives in a folder named after it; keep has one already, or can sign in itself.
+    if (drop.usageLogin && !tookLogin) await this.dropUsageLogin(drop);
     // The setting held keep's old token: new sessions get the token keep has now (the same Claude account).
-    if (keepInUse) await this.writeToken(token);
+    if (keepInUse && token) await this.writeToken(token);
     this.watcher?.reassign(drop.id, keep.id);
     const usage = this.usageEntries();
     delete usage[drop.id];
@@ -1156,7 +1644,7 @@ class Controller implements vscode.Disposable {
       const a = await this.resolve(arg, 'Pick the account to use');
       if (a) await this.useAccount(a);
     });
-    reg('claudeAccounts.useClaudeLogin', () => this.queued(() => this.useClaudeLogin()));
+    reg('claudeAccounts.useClaudeLogin', () => this.showSwitching(this.loginAccount()?.id ?? SWITCHING_TO_LOGIN, () => this.queued(() => this.useClaudeLogin())));
     reg('claudeAccounts.toggleLoginAccount', (arg) => this.cmdToggleLoginAccount(arg));
     reg('claudeAccounts.switchNext', () => this.queued(() => this.switchAway('')));
     reg('claudeAccounts.switchPrevious', () => this.queued(() => this.switchAway('', -1)));
@@ -1189,6 +1677,8 @@ class Controller implements vscode.Disposable {
     reg('claudeAccounts.remove', (arg) => this.cmdRemove(arg));
     reg('claudeAccounts.runSetupToken', () => this.cmdRunSetupToken());
     reg('claudeAccounts.showLog', () => this.log.show());
+    // The spinner shown in the view's title bar while usage checks run: nothing to do until they finish.
+    reg('claudeAccounts.checkingUsage', () => undefined);
     reg('claudeAccounts.usageSignIn', (arg) => this.cmdUsageSignIn(arg));
     reg('claudeAccounts.usageSignOut', (arg) => this.cmdUsageSignOut(arg));
     // From an account row the webview passes { id }: check only that account. From the title bar or the palette: all of them.
@@ -1299,30 +1789,38 @@ class Controller implements vscode.Disposable {
    * Runs `claude setup-token` out of sight, hands its sign-in link to the browser (or the clipboard),
    * and returns the token it prints once the user has signed in.
    */
-  private signInWithBrowser(title: string, openBrowser: boolean): Promise<string | undefined> {
-    return this.browserSignIn(title, openBrowser, 'claude setup-token', () => {
-      const run = new SetupTokenRun(this.ctx.globalStorageUri.fsPath, SIGN_IN_TIMEOUT_MS);
-      return { run, result: run.token };
-    });
+  private signInWithBrowser(title: string, openBrowser: boolean, hint?: string): Promise<string | undefined> {
+    return this.browserSignIn(
+      title,
+      openBrowser,
+      'claude setup-token',
+      () => {
+        const run = new SetupTokenRun(this.ctx.globalStorageUri.fsPath, SIGN_IN_TIMEOUT_MS);
+        return { run, result: run.token };
+      },
+      hint,
+    );
   }
 
   /**
    * One sign-in in the browser, shown in a notification and in the Accounts view: start begins the claude command,
    * whose sign-in link goes to the browser (or the clipboard). Resolves with the command's result, or undefined when the
-   * sign-in was cancelled or failed (the user is told). Only one sign-in runs at a time.
+   * sign-in was cancelled or failed (the user is told). Only one sign-in runs at a time. hint: what to do on the sign-in
+   * page, shown in the view in place of the usual words.
    */
   private async browserSignIn<T>(
     title: string,
     openBrowser: boolean,
     program: string,
     start: () => { run: SignInRun; result: Promise<T> },
+    hint?: string,
   ): Promise<T | undefined> {
     if (this.signIn) {
       void vscode.window.showInformationMessage('Another sign-in is still running. Finish or cancel it first.');
       return undefined;
     }
     const { run, result } = start();
-    this.signIn = { run, state: { title, stage: 'starting' } };
+    this.signIn = { run, state: { title, stage: 'starting', hint } };
     this.render();
     try {
       return await vscode.window.withProgress(
@@ -1333,7 +1831,7 @@ class Controller implements vscode.Disposable {
           run.url.then(
             async (url) => {
               this.log.info(`Sign-in link: ${url}`);
-              this.setSignInState({ title, stage: 'waiting', url });
+              this.setSignInState({ title, stage: 'waiting', url, hint });
               progress.report({ message: await this.handOverLink(url, openBrowser) });
             },
             () => undefined,
@@ -1348,6 +1846,8 @@ class Controller implements vscode.Disposable {
         this.log.info(`Browser sign-in (${program}) cancelled.`);
         return undefined;
       }
+      // Before the message, which stays until it is closed: the view must not show a sign-in that has ended.
+      this.endSignIn(run);
       const screen = e instanceof SignInFailed ? e.screen : '';
       this.log.error(`Browser sign-in (${program}) failed: ${(e as Error).message}`);
       if (screen) this.log.info(`${program} screen:\n${screen}`);
@@ -1361,9 +1861,15 @@ class Controller implements vscode.Disposable {
       else if (pick === 'Show Log') this.log.show();
       return undefined;
     } finally {
-      this.signIn = undefined;
-      this.render();
+      this.endSignIn(run);
     }
+  }
+
+  /** Clears the sign-in shown in the view, if it is still this run's: another may have started since. */
+  private endSignIn(run: SignInRun): void {
+    if (this.signIn?.run !== run) return;
+    this.signIn = undefined;
+    this.render();
   }
 
   /** Opens the sign-in link in the default browser or puts it on the clipboard, and says what to do next. */
@@ -1381,7 +1887,8 @@ class Controller implements vscode.Disposable {
     const title = 'Add Claude Account';
     const source = await this.chooseTokenSource(title, sources);
     if (!source) return;
-    const token = await this.tokenFrom(source, title);
+    if (source !== 'paste') return this.addWithLogin(title, source === 'openBrowser');
+    const token = await this.askToken(title);
     if (!token) return;
     const existing = await this.store.findByToken(token);
     if (existing) {
@@ -1400,24 +1907,131 @@ class Controller implements vscode.Disposable {
         undefined,
         suggested ? 'Suggested: your /login email. Keep it only if you signed in to that account.' : undefined,
       );
-      // A pasted token is still on the clipboard; a token from sign-in exists nowhere else, so keep it.
-      if (!typed && source === 'paste') return;
-      label = typed || fallback;
+      // The pasted token is still on the clipboard.
+      if (!typed) return;
+      label = typed;
     }
     const account = await this.store.add(label, token);
     await this.refreshCurrent();
     const naming = inView ? this.nameInView(account.id, this.suggestedName(account.id)) : undefined;
     const named = naming ? await naming : undefined;
-    if (named) label = this.store.get(account.id)?.label ?? label; // saved, and checked against the login, by the rename message
-    else await this.autoLinkLogin();
-    // Read every account's usage together, so a token of an account already in the list shows up (findSameAccounts).
-    void this.refreshUsage(true);
-    if (this.currentId === account.id) {
-      void vscode.window.showInformationMessage(`Added "${label}". It is the account in use.`);
+    await this.afterAdd(account.id, !!named);
+  }
+
+  /**
+   * Adds an account with one browser sign-in: `claude auth login`, in a Claude Code config folder of the account's own.
+   * That login says which account it is (email and id), which a setup-token token cannot, and it is how the account is
+   * used: switching to it moves the login into /login (moveLoginTo), so Remote Control works and its usage is read with
+   * /usage for free. Where the login cannot be moved (Claude Code keeps it in the Keychain or Credential Manager, or
+   * claudeAccounts.switchLogins is off), a setup-token sign-in follows, for a token to switch with.
+   */
+  private async addWithLogin(title: string, openBrowser: boolean): Promise<void> {
+    const id = crypto.randomUUID();
+    const dir = this.usageLoginDir(id);
+    const login = await this.loginInto(dir, title, openBrowser);
+    if (!login) return;
+    const who = login.email ?? 'this account';
+    // Already in the list with its login: the same Claude account.
+    const same = login.uuid ? this.store.list().find((a) => a.usageLogin?.uuid === login.uuid) : undefined;
+    if (same) {
+      await this.discardLogin(dir);
+      void vscode.window.showInformationMessage(`${who} is already in the list as "${same.label}".`);
       return;
     }
-    const pick = await vscode.window.showInformationMessage(`Added "${label}".`, 'Use Now');
-    if (pick) await this.useAccount(this.store.get(account.id) ?? account);
+    // In the list without a saved login (a token only, or a login that stopped working): the account named with its
+    // email, or linked to /login when /login is this account.
+    const noLogin = this.store.list().filter((a) => !a.usageLogin);
+    const inLogin = this.mainLoginUuid ?? this.loginInfo?.uuid;
+    const owner =
+      (login.email ? accountForEmail(noLogin, login.email) : undefined) ??
+      (login.uuid && login.uuid === inLogin ? noLogin.find((a) => a.login) : undefined);
+    if (owner) {
+      const pick = await this.confirm(
+        `"${owner.label}" is ${who}. Save this login on it?`,
+        hasToken(owner)
+          ? `"${owner.label}" uses a token. With this login, switching to it moves the login into /login, so Remote Control works, and its usage is checked for free.`
+          : `"${owner.label}" has no working login now. This one takes its place.`,
+        [{ label: `$(check) Save the login on "${owner.label}"` }],
+      );
+      if (!pick || !this.store.get(owner.id)) {
+        await this.discardLogin(dir);
+        return;
+      }
+      const ownerDir = this.usageLoginDir(owner.id);
+      try {
+        await fs.promises.rm(ownerDir, { recursive: true, force: true });
+        await fs.promises.rename(dir, ownerDir);
+      } catch (e) {
+        this.log.error(`Could not save the login on "${owner.label}": ${(e as Error).message}`);
+        void vscode.window.showErrorMessage(`Could not save the login on "${owner.label}". Choose "Save a login for Remote Control" in its ⋯ menu.`);
+        await this.discardLogin(dir);
+        return;
+      }
+      await this.store.update(owner.id, (x) => (x.usageLogin = { email: login.email, uuid: login.uuid }));
+      this.log.info(`Saved a login of "${owner.label}": ${who}.`);
+      void vscode.window.showInformationMessage(`"${owner.label}" has a saved login now.`);
+      await this.refreshUsage(true, owner.id);
+      return;
+    }
+    let token: string | undefined;
+    if (!login.movable || !this.cfg().get<boolean>('switchLogins', true)) {
+      this.log.info(`The login of ${who} cannot go into /login here: getting a token for it with claude setup-token.`);
+      token = await this.signInWithBrowser(
+        `Get a Token for ${who}`,
+        openBrowser,
+        `${openBrowser ? 'Sign in to the same account again' : 'Paste the link where you just signed in'}, then click Authorize. ` +
+          'Claude Code keeps logins where this extension cannot move them, so switching to the account needs a token.',
+      );
+      const other = token ? await this.store.findByToken(token) : undefined;
+      if (!token || other) {
+        await this.discardLogin(dir);
+        if (other) void vscode.window.showInformationMessage(`This token is already in the list as "${other.label}".`);
+        return;
+      }
+    }
+    const takenBy = login.email ? nameTakenBy(this.store.list(), login.email) : undefined;
+    const suggested = login.email && !takenBy ? login.email : undefined;
+    const account = await this.store.add(suggested ?? freeDefaultName(this.store.list()), token, { id, usageLogin: { email: login.email, uuid: login.uuid } });
+    this.log.info(`Added "${account.label}": ${who}, ${token ? 'with a token and a saved login' : 'through its saved login'}.`);
+    await this.refreshCurrent();
+    const naming = this.nameInView(account.id, suggested);
+    let named = naming ? await naming : undefined;
+    if (!naming) {
+      const typed = await this.askLabel(
+        'Name the account',
+        account.label,
+        account.id,
+        suggested ? 'Its email, from its login.' : takenBy ? `Its email, ${login.email}, is the name of "${takenBy.label}".` : undefined,
+      );
+      if (typed && typed !== account.label) {
+        await this.store.update(account.id, (x) => (x.label = typed));
+        named = typed;
+      }
+    }
+    await this.afterAdd(account.id, !!naming && !!named);
+  }
+
+  /**
+   * What follows adding an account: linking it to /login when it is named with the login's email (unless the rename
+   * message did that already: namedInView), reading every account's usage, and offering to use it.
+   */
+  private async afterAdd(id: string, namedInView: boolean): Promise<void> {
+    if (!namedInView) await this.autoLinkLogin();
+    // Read every account's usage together, so a token of an account already in the list shows up (findSameAccounts).
+    void this.refreshUsage(true);
+    const account = this.store.get(id);
+    if (!account) return;
+    if (this.inUse(id)) {
+      void vscode.window.showInformationMessage(`Added "${account.label}". It is the account in use.`);
+      return;
+    }
+    const how = hasToken(account)
+      ? account.usageLogin
+        ? ' It has a token and a saved login: its usage is checked for free.'
+        : ''
+      : ' Switching to it moves its login into /login, so Remote Control works, and its usage is checked for free.';
+    const pick = await vscode.window.showInformationMessage(`Added "${account.label}".${how}`, 'Use Now');
+    if (pick) await this.useAccount(this.store.get(id) ?? account);
   }
 
   /** Shows the new account in the view and lets the user name it there, offering suggested. Undefined when the view is not open. */
@@ -1500,6 +2114,15 @@ class Controller implements vscode.Disposable {
     return usage ? `ready · ${usage}` : 'ready';
   }
 
+  /**
+   * Whether new sessions use this account now: its token, or Claude Code's login when it is the /login account. Checked
+   * again when a queued switch runs: asked twice while a switch was running, the second one has nothing to do.
+   */
+  private inUse(id: string): boolean {
+    const a = this.store.get(id);
+    return !!a && (a.id === this.currentId || (this.usesLogin(a) && this.using() === 'login'));
+  }
+
   /** A switch the user asked for. When the account is disabled, out of usage or rejected, asks first and offers a ready account instead. */
   private async useAccount(a: Account): Promise<void> {
     const now = Date.now();
@@ -1516,7 +2139,7 @@ class Controller implements vscode.Disposable {
     // Through the login, its token is not used: Claude Code rejecting the token says nothing about the login.
     const rejected = a.authFailedAt !== undefined && !viaLogin;
     if (a.enabled && !limited && !rejected) {
-      await this.queued(() => this.switchTo(a, ''));
+      await this.showSwitching(a.id, () => this.queued(() => (this.inUse(a.id) ? Promise.resolve(true) : this.switchTo(a, ''))));
       return;
     }
 
@@ -1546,7 +2169,7 @@ class Controller implements vscode.Disposable {
             delete x.authError;
           });
         }
-        await this.queued(() => this.switchTo(a, ''));
+        await this.showSwitching(a.id, () => this.queued(() => this.switchTo(a, '')));
       },
     };
     const choices: Choice[] = [];
@@ -1653,7 +2276,7 @@ class Controller implements vscode.Disposable {
   private async cmdUpdateToken(arg: unknown): Promise<void> {
     const a = await this.resolve(arg, 'Pick the account to update');
     if (!a) return;
-    const title = `New Token for "${a.label}"`;
+    const title = `${hasToken(a) ? 'New Token' : 'A Token'} for "${a.label}"`;
     const source = await this.chooseTokenSource(title, ['openBrowser', 'copyLink', 'paste']);
     if (!source) return;
     const token = await this.tokenFrom(source, title);
@@ -1667,7 +2290,7 @@ class Controller implements vscode.Disposable {
     await this.store.setToken(a.id, token);
     if (wasCurrent) await this.writeToken(token);
     await this.refreshCurrent();
-    void vscode.window.showInformationMessage(`Updated the token of "${a.label}".`);
+    void vscode.window.showInformationMessage(`${hasToken(a) ? 'Updated the token of' : 'Gave a token to'} "${a.label}".`);
   }
 
   private async cmdRemove(arg: unknown): Promise<void> {
@@ -1676,7 +2299,7 @@ class Controller implements vscode.Disposable {
     const why =
       a.id === this.currentId
         ? 'It is the account in use: its token stays in claudeCode.environmentVariables until you switch'
-        : `Its saved token${a.usageLogin ? ' and its usage sign-in are' : ' is'} deleted too. Add it again to undo`;
+        : `${hasToken(a) ? `Its saved token${a.usageLogin ? ' and its saved login are' : ' is'}` : 'Its saved login is'} deleted too. Add it again to undo`;
     const ok = await this.confirm(`Remove "${a.label}"?`, why, [{ label: `Remove "${a.label}"` }]);
     if (!ok) return;
     await this.store.remove(a.id);
@@ -1685,85 +2308,158 @@ class Controller implements vscode.Disposable {
   }
 
   /**
-   * Signs an account in a second time, with `claude auth login` in a Claude Code config folder of its own, so its usage is
-   * read with /usage there, which costs no quota (see readUsage). The account's token still does the work in Claude Code.
-   * The login cannot be matched to the token (the token cannot read its profile), so when the account is named with an
-   * email, that email is filled in on the sign-in page, and a login to another email is kept only if the user says so.
+   * Saves a login of an account, made with `claude auth login` in a Claude Code config folder of its own: its usage is
+   * read with /usage there, which costs no quota (see readUsage), and switching to the account moves the login into
+   * Claude Code's own login, so Remote Control works (see moveLoginTo). The login cannot be matched to the token (the
+   * token cannot read its profile), so when the account is named with an email, that email is filled in on the sign-in
+   * page, and a login to another email is kept only if the user says so.
    */
   private async cmdUsageSignIn(arg: unknown): Promise<void> {
-    const a = await this.resolve(arg, 'Pick the account to sign in to, to check its usage for free', (x) => !x.usageLogin);
+    const a = await this.resolve(arg, 'Pick the account to save a login of, for Remote Control', (x) => !x.usageLogin);
     if (!a) return;
-    // Before the folder below is cleared: a running sign-in may be writing to it.
     if (this.signIn) {
       void vscode.window.showInformationMessage('Another sign-in is still running. Finish or cancel it first.');
       return;
     }
-    const work = this.ctx.globalStorageUri.fsPath;
-    const dir = this.usageLoginDir(a.id);
-    const title = `Sign In to Check Usage of "${a.label}"`;
+    const title = `Sign In to "${a.label}" for Remote Control`;
     const source = await this.chooseTokenSource(title, ['openBrowser', 'copyLink'], `How do you want to sign in to "${a.label}"?`);
     if (!source) return;
-    const email = isPlainEmail(a.label) ? a.label.trim() : undefined;
-    // A folder left from an earlier try may hold another account's login.
+    const login = await this.saveLogin(a, title, source === 'openBrowser');
+    if (!login) return;
+    const now = this.store.get(a.id) ?? a;
+    const who = login.email ?? 'an account with no email';
+    void vscode.window.showInformationMessage(
+      login.movable
+        ? `"${now.label}" (${who}) has a saved login: switching to it uses Claude Code's login, so Remote Control works, and its usage is checked for free.`
+        : `"${now.label}" (${who}) now checks its usage with /usage, without spending its quota.`,
+    );
+    await this.refreshUsage(true, a.id);
+    // In use by its token: from now on through its login.
+    if (login.movable && this.currentId === a.id) await this.queued(() => this.switchTo(this.store.get(a.id) ?? now, `"${now.label}" has a saved login now. `));
+  }
+
+  /**
+   * Signs in with `claude auth login` into dir, a Claude Code config folder of its own (cleared first: a folder left from
+   * an earlier try may hold another account's login), and reads back who signed in. email, when given, is filled in on
+   * the sign-in page. Undefined, with dir deleted, when nothing usable was saved: the user is told why, unless they
+   * cancelled. movable: the login can go into /login (see moveLoginTo), which needs it in a file this extension reads
+   * (Windows, Linux) and the scope Remote Control needs.
+   */
+  private async loginInto(
+    dir: string,
+    title: string,
+    openBrowser: boolean,
+    email?: string,
+    hint?: string,
+  ): Promise<{ email?: string; uuid?: string; movable: boolean } | undefined> {
+    // Before the folder is cleared: a running sign-in may be writing to it.
+    if (this.signIn) {
+      void vscode.window.showInformationMessage('Another sign-in is still running. Finish or cancel it first.');
+      return undefined;
+    }
+    const work = this.ctx.globalStorageUri.fsPath;
     await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    const ok = await this.browserSignIn(title, source === 'openBrowser', 'claude auth login', () => {
-      const run = new LoginRun(work, dir, email, SIGN_IN_TIMEOUT_MS);
-      return { run, result: run.done.then(() => true) };
-    });
+    const ok = await this.browserSignIn(
+      title,
+      openBrowser,
+      'claude auth login',
+      () => {
+        const run = new LoginRun(work, dir, email, SIGN_IN_TIMEOUT_MS);
+        return { run, result: run.done.then(() => true) };
+      },
+      hint,
+    );
     if (!ok) {
       await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-      return;
+      return undefined;
     }
     const status = await loginStatus(dir, work).catch((e: Error) => {
-      this.log.error(`Usage sign-in of "${a.label}": ${e.message}`);
+      this.log.error(`${title}: ${e.message}`);
       return undefined;
     });
-    const now = this.store.get(a.id); // the account may have been removed meanwhile
-    if (!now || !status?.loggedIn || status.authMethod !== 'claude.ai') {
-      await this.dropUsageLogin(a);
-      if (now) {
-        void vscode.window.showErrorMessage(
-          status?.loggedIn ? 'That sign-in is not a Claude subscription (Pro, Max, Team), so it has no usage limits to check.' : 'Claude Code did not save the sign-in.',
-        );
-      }
-      return;
+    if (!status?.loggedIn || status.authMethod !== 'claude.ai') {
+      await this.discardLogin(dir);
+      void vscode.window.showErrorMessage(
+        status?.loggedIn ? 'That sign-in is not a Claude subscription (Pro, Max, Team), so it has no usage limits to check.' : 'Claude Code did not save the sign-in.',
+      );
+      return undefined;
     }
-    const who = status.email ?? 'an account with no email';
-    if (email && status.email && !sameName(email, status.email)) {
+    const saved = await readStoredLogin(dir);
+    const movable = !!saved?.scopes.includes(SESSIONS_SCOPE);
+    return { email: status.email, uuid: saved?.accountUuid, movable };
+  }
+
+  /** Signs the login in dir out and deletes the folder. Errors are logged, not thrown. */
+  private async discardLogin(dir: string): Promise<void> {
+    await logout(dir, this.ctx.globalStorageUri.fsPath).catch((e: Error) => this.log.warn(`Signing out ${dir}: ${e.message}`));
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch((e) => this.log.warn(`Could not delete ${dir}: ${(e as Error).message}`));
+  }
+
+  /**
+   * Signs in to an account with `claude auth login` and saves that login on the account (see cmdUsageSignIn). When the
+   * account is named with an email, that email is filled in on the sign-in page, and a login to another email is kept
+   * only if the user says so. Resolves with the email the login signs in with, and whether it can go into /login
+   * (movable); undefined when nothing was saved.
+   */
+  private async saveLogin(a: Account, title: string, openBrowser: boolean): Promise<{ email?: string; movable: boolean } | undefined> {
+    const dir = this.usageLoginDir(a.id);
+    const email = isPlainEmail(a.label) ? a.label.trim() : undefined;
+    const login = await this.loginInto(dir, title, openBrowser, email);
+    if (!login) return undefined;
+    const now = this.store.get(a.id); // the account may have been removed meanwhile
+    if (!now) {
+      await this.discardLogin(dir);
+      return undefined;
+    }
+    const who = login.email ?? 'an account with no email';
+    if (email && login.email && !sameName(email, login.email)) {
       const keep = await this.confirm(
         `Signed in as ${who}, not ${email}. Keep it for "${now.label}"?`,
         `The usage shown for "${now.label}" would be the usage of ${who}. Keep it only if both are one Claude account.`,
         [{ label: 'Keep' }],
       );
       if (!keep) {
-        await this.dropUsageLogin(now);
-        return;
+        await this.discardLogin(dir);
+        return undefined;
       }
     }
-    await this.store.update(a.id, (x) => (x.usageLogin = { email: status.email }));
-    this.log.info(`Usage sign-in of "${now.label}": ${who}. Its usage is read with /usage from now on.`);
-    void vscode.window.showInformationMessage(`"${now.label}" (${who}) now checks its usage with /usage, without spending its quota.`);
-    await this.refreshUsage(true, a.id);
+    await this.store.update(a.id, (x) => (x.usageLogin = { email: login.email, uuid: login.uuid }));
+    this.log.info(
+      `Saved a login of "${now.label}": ${who}. Its usage is read with /usage from now on` +
+        (login.movable
+          ? ', and switching to it moves this login into /login, for Remote Control.'
+          : '. Claude Code keeps it out of reach of this extension, so it cannot go into /login.'),
+    );
+    return { email: login.email, movable: login.movable };
   }
 
-  /** Signs an account's usage login out: its usage is read with its token again, which costs a little quota. */
+  /**
+   * Removes an account's saved login: switching to it uses its token again, and reading its usage costs a little quota.
+   * A login in /login stays there: it is Claude Code's own login now.
+   */
   private async cmdUsageSignOut(arg: unknown): Promise<void> {
-    const a = await this.resolve(arg, 'Pick the account to stop checking usage for free', (x) => !!x.usageLogin);
+    const a = await this.resolve(arg, 'Pick the account whose saved login to remove', (x) => !!x.usageLogin && hasToken(x));
     if (!a?.usageLogin) return;
+    if (!hasToken(a)) {
+      void vscode.window.showInformationMessage(`"${a.label}" signs in with its saved login only. Remove the account instead, or give it a token first.`);
+      return;
+    }
     await this.store.update(a.id, (x) => delete x.usageLogin);
     await this.dropUsageLogin(a);
-    this.log.info(`Usage sign-in of "${a.label}" removed.`);
-    void vscode.window.showInformationMessage(`"${a.label}" checks its usage with its token again, which spends a little of its quota.`);
+    this.log.info(`Saved login of "${a.label}" removed.`);
+    void vscode.window.showInformationMessage(`"${a.label}" has no saved login now: switching to it uses its token, and checking its usage spends a little of its quota.`);
   }
 
   private async cmdRunSetupToken(): Promise<void> {
     // In the editor area, not the panel: when its screen is taller than the terminal, claude draws only the
     // bottom rows, and in a short panel the token line is never printed at all.
-    const term = vscode.window.createTerminal({
-      name: 'claude setup-token',
-      location: vscode.TerminalLocation.Editor,
-      env: { CLAUDE_CODE_OAUTH_TOKEN: null }, // only adds a warning to the screen
-    });
+    const env: Record<string, string | null> = { CLAUDE_CODE_OAUTH_TOKEN: null }; // only adds a warning to the screen
+    const bundled = claudeFallbackDir();
+    if (bundled && !claudeOnPath(process.env)) {
+      const key = pathKey(process.env);
+      env[key] = [process.env[key], bundled].filter(Boolean).join(path.delimiter);
+    }
+    const term = vscode.window.createTerminal({ name: 'claude setup-token', location: vscode.TerminalLocation.Editor, env });
     term.show();
     term.sendText('claude setup-token');
     const pick = await vscode.window.showInformationMessage(

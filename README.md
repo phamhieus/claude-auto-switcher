@@ -10,6 +10,8 @@ Keep several Claude Code accounts in VS Code and switch to the next one automati
 
 - **Auto-switch** when the account in use hits its 5-hour or weekly limit, or its token is rejected.
 - **Switch back** when an account gets its usage back and the one in use is still blocked.
+- **Switch before the limit**, if you want: at a percent of the 5-hour or weekly usage you choose.
+- **Terminals too:** `claude` run in VS Code's terminals uses the account in use.
 - **Usage at a glance:** percent used and time to reset for every account, in the view and the status bar.
 - **Browser sign-in:** add an account without copying tokens by hand.
 - **Chats keep going:** after a switch, Claude chats restart on the new account once they finish their answer. Only Claude's tabs are closed and reopened; nothing else restarts. A chat stopped by a usage limit carries on by itself: for it, the extensions restart, as only then does Claude Code continue the step.
@@ -18,27 +20,42 @@ Keep several Claude Code accounts in VS Code and switch to the next one automati
 ## Requirements
 
 - VS Code 1.94 or later, with the Claude Code extension.
-- The `claude` command on your PATH, for sign-in and usage checks.
+- The `claude` command, for sign-in and usage checks. If it is not on your PATH, the one that comes with the Claude Code extension is used.
 
 ## Quick start
 
 1. Open **Claude Accounts** in the activity bar.
-2. Click **Sign in with browser**, sign in and click **Authorize**. Name the account: its email is a good name.
-3. Repeat for each account. Drag the rows to set the order: auto-switch tries them from top to bottom.
-4. Click **Use** on the account you want to start with.
+2. Click **Sign in with browser**, sign in and click **Authorize**. The account is named with its email; change the name if you like.
+3. Repeat for each account.
+4. Drag the rows to set the order: auto-switch tries them from top to bottom.
+5. Click **Use** on the account you want to start with.
 
 Is your browser signed in to a different Claude account? Choose **Add account → Copy sign-in link** and open the link in a private window. You can also **Paste a token** you made with `claude setup-token`.
 
 ## How it works
 
-- Each account is a one-year token from `claude setup-token`.
-- Switching writes that token to `CLAUDE_CODE_OAUTH_TOKEN` in `claudeCode.environmentVariables`. Your other variables stay.
+- An account added with the browser is a login from `claude auth login`, saved in a folder of its own: one sign-in gives its email, Remote Control and free usage checks. Switching to it moves that login into Claude Code's own login (`/login`); see [Remote Control](#remote-control).
+- Where Claude Code keeps logins out of reach of the extension (macOS, or Credential Manager on Windows), or with `claudeAccounts.switchLogins` off, a second sign-in follows, for a one-year token from `claude setup-token`. A token can also be pasted, or added later with **Add a token** in the account's **⋯** menu.
+- Switching to an account with a token, and no login to move, writes the token to `CLAUDE_CODE_OAUTH_TOKEN` in `claudeCode.environmentVariables`. Your other variables stay.
+- VS Code's integrated terminals get the same variable, so `claude` run there uses the same account. New terminals get it at once; VS Code offers to relaunch the ones already open.
+- With `claudeAccounts.switchAtPercent` set, it also switches when the account in use reaches that percent of its 5-hour or weekly usage, to the next account whose usage is under it.
 - The extension watches Claude Code's transcripts. When a session reports a usage limit, it marks that account until the reset time and switches to the next ready account.
-- Usage is checked with `/usage`, which is free, for your `/login` account and any account you sign in with **Check usage for free** in its **⋯** menu. For the other accounts it sends one tiny request, which costs a few tokens.
+- Usage is checked with `/usage`, which is free, for your `/login` account and any account with a saved login (**Save a login for Remote Control** in its **⋯** menu). For the other accounts it sends one tiny request, which costs a few tokens.
 
 ## Remote Control
 
-Remote Control does not work with `setup-token` tokens. To use it, choose **Use Claude Code Login**, under the account in use or from the status bar. If your `/login` account is also in the list, name it with its email, or choose **This is my /login account** in its **⋯** menu, so the two share one usage limit.
+Remote Control does not work with `setup-token` tokens: it needs a login. There are two ways to get one.
+
+**Save a login for each account** (Windows and Linux). Accounts added with the browser have one already. For accounts added with a token, choose **Save a login for Remote Control** in the account's **⋯** menu and sign in to that account in your browser. From then on, switching to the account, by hand or automatically, moves its login into Claude Code's own login (`/login`), so Remote Control works on it. The login that was in `/login` goes back to its own account first. Nothing opens in your browser when you switch.
+
+- Each login works in one place at a time: moving it signs the other side in and retires the old copy, as Claude Code does when it renews a login.
+- Before anything moves, the account's saved login is checked. If moving it into `/login` fails, the previous login is put back.
+- `/login` is replaced only if its account is in your list, so its login can be kept. Otherwise the account's token is used, and you are told why. An account added with a login only has no token, so it is not switched to.
+- If an account's saved login stops working (signed out elsewhere, or `/login` signed in to another account by hand while it was there), you are asked to sign in to it again. An account with a token goes back to its token meanwhile.
+- It needs Claude Code to keep logins in a file, as it does on Windows and Linux. On macOS, or where Claude Code keeps logins in Credential Manager, the account's token is used instead.
+- Turn it off with `claudeAccounts.switchLogins`.
+
+**Or use Claude Code's own login as it is.** Choose **Use Claude Code Login**, under the account in use or from the status bar. If your `/login` account is also in the list, name it with its email, or choose **This is my /login account** in its **⋯** menu, so the two share one usage limit.
 
 ## Shortcuts
 
@@ -52,9 +69,12 @@ All commands are in the Command Palette under **Claude Accounts**.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `claudeAccounts.autoSwitch` | `true` | Switch when the account in use hits a usage limit |
+| `claudeAccounts.switchAtPercent` | `0` (off) | Also switch when the account in use has used this percent of its 5-hour or weekly usage, to the next account whose usage, read in the last 30 minutes, is under it. Usage is read about every 10 minutes, so a usage limit can still come first. An account you pick yourself while it is past the percent is kept until those windows reset |
 | `claudeAccounts.switchOnAuthError` | `true` | Switch when Claude Code rejects the token in use |
 | `claudeAccounts.switchBackWhenReset` | `true` | Switch to an account that gets its usage back while the one in use is still blocked |
 | `claudeAccounts.afterSwitch` | `restartClaude` | After a switch: `restartClaude` (reopen only Claude's tabs; after a switch caused by a usage limit, the windows with a chat stopped on it restart their extensions so it carries on; an account you pick yourself never restarts the extensions), `restartExtensions` (always restart every extension), `reloadWindow`, `notify` or `none` |
+| `claudeAccounts.switchLogins` | `true` | Switching to an account with a saved login moves that login into Claude Code's `/login`, so Remote Control works on it |
+| `claudeAccounts.useInTerminals` | `true` | Give VS Code's integrated terminals the account in use, so `claude` run there uses it |
 | `claudeAccounts.fallbackCooldownMinutes` | `60` | How long an account stays blocked when the reset time is unknown |
 | `claudeAccounts.projectsDir` | (empty) | Folder of Claude Code transcripts. Empty means `~/.claude/projects` |
 
@@ -62,18 +82,23 @@ All commands are in the Command Palette under **Claude Accounts**.
 
 - No telemetry and no server. The only network traffic goes through Claude Code to Anthropic.
 - Tokens are kept in VS Code SecretStorage. The token in use is the exception: it is plain text in your user `settings.json`, so check whether Settings Sync syncs it.
+- Saved logins are kept by Claude Code itself, each in a Claude Code config folder of its own inside VS Code's storage for this extension. Claude Code keeps them the way it keeps `/login`: on Windows and Linux in a plain-text `.credentials.json` in your user folder.
+- The token in use is also in the environment of VS Code's terminals, where any program you run there can read it. VS Code is told not to save it. Turn `claudeAccounts.useInTerminals` off if you do not want that.
 - Tokens never appear in the log or in notifications.
 
 ## Troubleshooting
 
 - **Still out of usage after a switch:** that chat started on the old account. It restarts once every Claude chat in the window finishes its answer (**Log** says which one it waits for). A chat in the side bar or in another tool keeps the old account: start a new chat.
+- **`claude` in a VS Code terminal still uses the old account:** that terminal was open before the switch. Relaunch it from the warning on its tab, or open a new one.
 - **Token rejected:** choose **Update token…** in the account's **⋯** menu.
+- **Switching used the token, not the saved login:** **Log** says why. Usually the saved login no longer works (choose **Remove saved login**, then save it again), or `/login` holds an account that is not in your list.
+- **A resumed chat asks which account it belongs to:** it started on another account. Answer it, or set `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in `claudeCode.environmentVariables`.
 - **Browser sign-in fails:** run `claude setup-token` in a terminal and choose **Paste a token**.
 - **Why did it switch?** Open **Log** at the bottom of the view.
 
 ## Known limits
 
-- It only affects Claude Code in VS Code, not `claude` run in a terminal.
+- It only affects Claude Code in VS Code and `claude` run in VS Code's terminals. In a terminal outside VS Code, `claude` keeps using `/login`. That login changes only when you switch to an account with a saved login.
 - Browser sign-in needs the browser on the same machine. With Remote SSH, WSL or containers, paste a token instead.
 
 ## License

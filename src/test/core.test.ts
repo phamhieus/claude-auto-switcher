@@ -6,9 +6,13 @@ import {
   accountForEmail,
   accountForName,
   briefUsage,
+  canSignIn,
   claudeConfigFile,
+  credentialsFile,
   earliestReset,
   findSetupToken,
+  hasToken,
+  isAvailable,
   formatDuration,
   formatTime,
   freeDefaultName,
@@ -21,18 +25,22 @@ import {
   limitWindowMs,
   nameTakenBy,
   normalizeToken,
+  overUntil,
   parseLoginInfo,
   parseSignInUrl,
   parseTranscriptLine,
   parseProbeOutput,
   parseResetTime,
+  parseStoredLogin,
   parseUsageCommand,
+  pickBeforeLimit,
   pickNext,
   readTokenFromEnvVars,
   redactTokens,
   sameName,
   sameQuota,
   sameTabSession,
+  SESSIONS_SCOPE,
   TOKEN_VAR,
   withoutToken,
   withToken,
@@ -136,6 +144,45 @@ test('claudeConfigFile is .claude.json in CLAUDE_CONFIG_DIR, else in the home fo
   assert.equal(claudeConfigFile(path.join('cfg', 'claude'), path.join('home', 'me')), path.join('cfg', 'claude', '.claude.json'));
 });
 
+test('credentialsFile is .credentials.json in CLAUDE_CONFIG_DIR, else in ~/.claude', () => {
+  assert.equal(credentialsFile(undefined, path.join('home', 'me')), path.join('home', 'me', '.claude', '.credentials.json'));
+  assert.equal(credentialsFile('', path.join('home', 'me')), path.join('home', 'me', '.claude', '.credentials.json'));
+  assert.equal(credentialsFile(path.join('cfg', 'a'), path.join('home', 'me')), path.join('cfg', 'a', '.credentials.json'));
+});
+
+test('parseStoredLogin reads the subscription login Claude Code saved', () => {
+  const file = {
+    claudeAiOauth: {
+      accessToken: 'sk-ant-oat01-x',
+      refreshToken: 'sk-ant-ort01-y',
+      expiresAt: 1,
+      refreshTokenExpiresAt: 2,
+      scopes: ['user:inference', SESSIONS_SCOPE, 7],
+      subscriptionType: 'max',
+      accountUuid: 'u-1',
+      organizationUuid: 'o-1',
+    },
+    mcpOAuth: { server: { accessToken: 'z' } },
+  };
+  assert.deepEqual(parseStoredLogin(JSON.stringify(file)), {
+    refreshToken: 'sk-ant-ort01-y',
+    scopes: ['user:inference', SESSIONS_SCOPE],
+    accountUuid: 'u-1',
+    organizationUuid: 'o-1',
+    subscriptionType: 'max',
+  });
+  assert.equal(parseStoredLogin(JSON.stringify({ mcpOAuth: {} })), null, 'no subscription login');
+  assert.equal(parseStoredLogin(JSON.stringify({ claudeAiOauth: { accessToken: 'a' } })), null, 'no refresh token');
+  assert.deepEqual(parseStoredLogin(JSON.stringify({ claudeAiOauth: { refreshToken: 'r' } })), {
+    refreshToken: 'r',
+    scopes: [],
+    accountUuid: undefined,
+    organizationUuid: undefined,
+    subscriptionType: undefined,
+  });
+  assert.equal(parseStoredLogin('{"claudeAiOauth": {"refre'), undefined, 'half-written file');
+});
+
 test('parseLoginInfo reads the /login account from the global config', () => {
   const config = {
     numStartups: 3,
@@ -210,6 +257,19 @@ test('sameName ignores case and surrounding spaces, nothing else', () => {
   assert.equal(sameName('me@example.com', 'me@example.co'), false);
 });
 
+test('an account added with a login only has no token, and is usable while it has its login or the /login link', () => {
+  const now = 1_000_000;
+  const loginOnly = acc('l', { tokenHint: '', usageLogin: { email: 'l@example.com', uuid: 'u-l' } });
+  assert.equal(hasToken(acc('t')), true);
+  assert.equal(hasToken(loginOnly), false);
+  assert.equal(canSignIn(loginOnly), true);
+  assert.equal(canSignIn(acc('x', { tokenHint: '', login: true })), true, 'its login is in /login');
+  const lost = acc('lost', { tokenHint: '' });
+  assert.equal(canSignIn(lost), false, 'login gone, no token');
+  assert.equal(isAvailable(lost, now), false);
+  assert.equal(pickNext([acc('a'), lost, loginOnly], 'a', now)?.id, 'l', 'skips an account with nothing to sign in with');
+});
+
 test('pickNext goes forward in list order, wraps, and skips unusable accounts', () => {
   const now = 1_000_000;
   const list = [
@@ -237,6 +297,50 @@ test('pickNext with step -1 goes backward, wraps, and skips unusable accounts', 
   assert.equal(pickNext(list, 'unknown', now, -1)?.id, 'c');
   assert.equal(pickNext([acc('a')], 'a', now, -1), undefined, 'never returns the current account');
   assert.equal(pickNext([], undefined, now, -1), undefined);
+});
+
+test('pickNext takes only the accounts accept takes', () => {
+  const now = 1_000_000;
+  const list = [acc('a'), acc('b'), acc('c'), acc('d', { enabled: false })];
+  assert.equal(pickNext(list, 'a', now, 1, (x) => x.id !== 'b')?.id, 'c');
+  assert.equal(pickNext(list, 'a', now, 1, (x) => x.id === 'd'), undefined, 'still skips unusable accounts');
+  assert.equal(pickNext(list, 'a', now, 1, () => false), undefined);
+});
+
+test('overUntil: the latest reset of the plan windows at the percent or more', () => {
+  const now = 1_000_000;
+  const five = (percent: number, resetsAt?: number) => ({ key: 'five_hour', percent, resetsAt });
+  const week = (percent: number, resetsAt?: number) => ({ key: 'seven_day', percent, resetsAt });
+  assert.equal(overUntil([five(91, now + 100), week(40, now + 900)], 90, now), now + 100);
+  assert.equal(overUntil([five(95, now + 100), week(92, now + 900)], 90, now), now + 900, 'both over: the later reset');
+  assert.equal(overUntil([five(90, now + 100)], 90, now), now + 100, 'at the percent counts');
+  assert.equal(overUntil([five(89.9, now + 100), week(20, now + 900)], 90, now), undefined);
+  assert.equal(overUntil([five(99, now - 1)], 90, now), undefined, 'a window that has reset is unused');
+  assert.equal(overUntil([five(95)], 90, now), now + 5 * 3600_000, 'no reset time: 5 hours');
+  assert.equal(overUntil([{ key: 'seven_day_opus', percent: 99, resetsAt: now + 900 }], 90, now), undefined, 'per-model windows do not count');
+  assert.equal(overUntil(undefined, 90, now), undefined);
+});
+
+test('pickBeforeLimit: past the percent, the next account with a recent reading under it', () => {
+  const now = 10_000_000;
+  const maxAge = 30 * 60_000;
+  const read = (five: number, week: number, age = 60_000) => ({
+    fetchedAt: now - age,
+    windows: [
+      { key: 'five_hour', percent: five, resetsAt: now + 3600_000 },
+      { key: 'seven_day', percent: week, resetsAt: now + 86400_000 },
+    ],
+  });
+  const list = [acc('a'), acc('b'), acc('c'), acc('d'), acc('e', { limitedUntil: now + 1 })];
+  const readings = { a: read(92, 30), b: read(50, 95), c: read(10, 10, maxAge + 1), d: read(60, 60), e: read(0, 0) };
+  assert.equal(pickBeforeLimit(list, 'a', readings, 90, now, maxAge)?.id, 'd', 'skips b (weekly past it) and c (reading too old)');
+  assert.equal(pickBeforeLimit(list, 'd', readings, 90, now, maxAge), undefined, 'd is under the percent: stays');
+  assert.equal(pickBeforeLimit(list, 'a', { ...readings, d: read(91, 10) }, 90, now, maxAge), undefined, 'no account under it');
+  assert.equal(pickBeforeLimit(list, 'a', { a: read(92, 30) }, 90, now, maxAge), undefined, 'others unread: not chosen');
+  assert.equal(pickBeforeLimit(list, 'a', { ...readings, a: undefined }, 90, now, maxAge), undefined, 'no reading of the one in use');
+  assert.equal(pickBeforeLimit(list, 'a', readings, 95, now, maxAge), undefined, 'a at 92% is under 95%');
+  const old = { a: { fetchedAt: now - 5 * 3600_000, windows: [{ key: 'five_hour', percent: 97, resetsAt: now + 60_000 }] }, b: read(5, 5) };
+  assert.equal(pickBeforeLimit(list, 'a', old, 90, now, maxAge)?.id, 'b', 'an old reading of the one in use still counts until its reset');
 });
 
 test('earliestReset finds the enabled limited account that resets first', () => {
