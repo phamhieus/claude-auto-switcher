@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import { after, test } from 'node:test';
 import * as os from 'os';
 import * as path from 'path';
-import { BusySessions, IDLE_AFTER_MS, turnState } from '../busy';
+import { BusySessions, CONTINUE_MAX_AGE_MS, IDLE_AFTER_MS, turnState } from '../busy';
 
 const cwd = 'd:\\demo';
 const assistant = (stop: string | null, extra: object = {}) =>
@@ -47,6 +47,14 @@ test('turnState: lines that neither start nor end a turn are skipped', () => {
   assert.deepEqual(turnState(assistant('tool_use')), { state: 'working', cwd });
 });
 
+test('turnState: a turn stopped by the account, not by another API error', () => {
+  const apiError = (error: string) => assistant('stop_sequence', { isApiErrorMessage: true, error });
+  assert.deepEqual(turnState(toolResult + '\n' + apiError('rate_limit')), { state: 'idle', cwd, stopped: true });
+  assert.equal(turnState(apiError('authentication_failed'))?.stopped, true);
+  assert.deepEqual(turnState(apiError('overloaded')), { state: 'idle', cwd });
+  assert.equal(turnState(assistant('end_turn'))?.stopped, undefined);
+});
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-acct-busy-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -80,4 +88,28 @@ test('BusySessions: working sessions of this window, not quiet or finished ones'
   fs.appendFileSync(busy, toolResult + '\n' + assistant('end_turn') + '\n');
   assert.deepEqual(await sessions.working(owns, Date.now()), [waiting]);
   assert.deepEqual(await new BusySessions(path.join(root, 'missing')).working(owns), []);
+});
+
+test('BusySessions: sessions stopped by the account within the hour, and sessions used lately', async () => {
+  const project = path.join(root, 'd--stopped');
+  fs.mkdirSync(project, { recursive: true });
+  const now = Date.now();
+  const write = (name: string, lines: string[], ageMs = 0) => {
+    const file = path.join(project, `${name}.jsonl`);
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    const t = new Date(now - ageMs);
+    fs.utimesSync(file, t, t);
+    return file;
+  };
+  const limit = assistant('stop_sequence', { isApiErrorMessage: true, error: 'rate_limit' });
+  const stopped = write('stopped', [user('go'), assistant('tool_use'), toolResult, limit]);
+  write('old', [user('go'), limit], CONTINUE_MAX_AGE_MS + 60_000);
+  const done = write('done', [user('go'), assistant('end_turn')], 2 * 60 * 60 * 1000);
+  write('elsewhere', [JSON.stringify({ type: 'assistant', cwd: 'e:\\other', isApiErrorMessage: true, error: 'rate_limit', message: {} })]);
+
+  const sessions = new BusySessions(root);
+  const owns = (c: string | undefined) => c === undefined || c === cwd;
+  assert.deepEqual(await sessions.stopped(owns, now), [stopped]);
+  assert.deepEqual((await sessions.recent(owns, 3 * 60 * 60 * 1000, now)).filter((f) => f.startsWith(project)).sort(), [done, path.join(project, 'old.jsonl'), stopped].sort());
+  assert.deepEqual((await sessions.recent(owns, 30 * 60 * 1000, now)).filter((f) => f.startsWith(project)), [stopped]);
 });

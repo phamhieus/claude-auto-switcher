@@ -362,6 +362,23 @@ export function parseTranscriptLine(line: string): TranscriptEvent | undefined {
   return undefined;
 }
 
+// ---------- Claude Code's session tabs ----------
+
+/** The title Claude Code gives a tab whose session has no title yet, such as a new session, or one it has not loaded yet. */
+export const UNTITLED_TAB = 'Claude Code';
+
+/**
+ * Whether a reopened tab, titled `reopened`, is the session that was closed as `name`. Claude Code titles a reopened
+ * tab "Claude Code" until it has the session's title, and cuts a long title with "…".
+ */
+export function sameTabSession(reopened: string, name: string): boolean {
+  if (reopened === name || reopened === UNTITLED_TAB) return true;
+  const cut = (s: string) => (s.endsWith('…') ? s.slice(0, -1) : undefined);
+  const a = cut(reopened);
+  const b = cut(name);
+  return (a !== undefined && name.startsWith(a)) || (b !== undefined && reopened.startsWith(b));
+}
+
 // ---------- formatting ----------
 
 const pad = (n: number) => String(n).padStart(2, '0');

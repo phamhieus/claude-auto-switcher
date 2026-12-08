@@ -32,10 +32,20 @@ import {
   redactTokens,
   sameName,
   sameQuota,
+  sameTabSession,
   TOKEN_VAR,
   withoutToken,
   withToken,
 } from '../core';
+
+test('sameTabSession: a reopened tab is the closed session, titled or not yet', () => {
+  assert.ok(sameTabSession('Dữ liệu demo trên product', 'Dữ liệu demo trên product'));
+  assert.ok(sameTabSession('Claude Code', 'Dữ liệu demo trên product')); // title not loaded yet
+  assert.ok(sameTabSession('Chuyển tiếp email đuôi o…', 'Chuyển tiếp email đuôi otp mới'));
+  assert.ok(sameTabSession('Chuyển tiếp email đuôi otp mới', 'Chuyển tiếp email đuôi o…'));
+  assert.ok(!sameTabSession('Student-web UI design', 'Dữ liệu demo trên product'));
+  assert.ok(!sameTabSession('Chuyển tiếp email khác…', 'Chuyển tiếp email đuôi o…'));
+});
 
 const TOKEN = 'sk-ant-oat01-' + 'a'.repeat(95);
 const acc = (id: string, extra: Partial<Account> = {}): Account => ({ id, label: id, enabled: true, tokenHint: '…' + id, addedAt: 0, ...extra });

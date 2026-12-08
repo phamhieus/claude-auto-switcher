@@ -276,7 +276,7 @@
             "none"
           ],
           "enumDescriptions": [
-            "In every VS Code window, once no Claude session there is in the middle of a turn, close and reopen Claude Code's session tabs, without a notification: they resume with the new token, and nothing else restarts. Sessions in the side bar cannot be reopened this way: with Claude Code opening in the side bar, the extensions restart instead.",
+            "In every VS Code window, once no Claude session there is in the middle of a turn, close and reopen Claude Code's session tabs, without a notification: they resume with the new token, and nothing else restarts. The extensions restart instead where a session stopped on a usage limit within the hour, since Claude Code continues the step only then (claudeCode.continueAfterReload), and where Claude is in the side bar, which cannot be reopened this way.",
             "In every VS Code window, restart the extensions once no Claude session there is in the middle of a turn, without a notification. Claude Code reopens its sessions with the new token; the window, editors and terminals stay as they are.",
             "Like restartExtensions, but reload the whole window instead of only the extensions.",
             "Show a notification with New Chat and Reload Window buttons.",

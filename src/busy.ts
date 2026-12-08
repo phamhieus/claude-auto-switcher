@@ -3,6 +3,11 @@ import * as path from 'path';
 
 /** A session that wrote nothing for this long is not working, though its transcript stops mid-turn: it was closed or it crashed. */
 export const IDLE_AFTER_MS = 15 * 60 * 1000;
+/**
+ * Claude Code continues a step cut short (claudeCode.continueAfterReload) when it restarts its sessions after an
+ * extension restart, unless the step stopped more than this long ago.
+ */
+export const CONTINUE_MAX_AGE_MS = 60 * 60 * 1000;
 /** Subagents of a session are looked at only when its transcript changed within this: a subagent does not run longer. */
 const SUBAGENT_WINDOW_MS = 6 * 60 * 60 * 1000;
 /** Bytes read from the end of a transcript to find its last message. */
@@ -18,6 +23,8 @@ export interface Turn {
   state: TurnState;
   /** The session's folder, from its last message. */
   cwd?: string;
+  /** The turn ended on a usage limit or a rejected token: the account's fault, not the step's. Only when true. */
+  stopped?: true;
 }
 
 interface Line {
@@ -27,6 +34,7 @@ interface Line {
   isMeta?: boolean;
   isCompactSummary?: boolean;
   isApiErrorMessage?: boolean;
+  error?: string;
   message?: { stop_reason?: string | null; content?: unknown };
 }
 
@@ -51,7 +59,11 @@ export function turnState(text: string): Turn | undefined {
     if (!o || typeof o !== 'object' || o.isSidechain || o.isMeta || o.isCompactSummary) continue;
     if (o.type === 'assistant') {
       const stop = o.message?.stop_reason;
-      const ended = o.isApiErrorMessage || (typeof stop === 'string' && TURN_ENDS.has(stop));
+      if (o.isApiErrorMessage) {
+        const stopped = o.error === 'rate_limit' || o.error === 'authentication_failed';
+        return stopped ? { state: 'idle', cwd: o.cwd, stopped } : { state: 'idle', cwd: o.cwd };
+      }
+      const ended = typeof stop === 'string' && TURN_ENDS.has(stop);
       return { state: ended ? 'idle' : 'working', cwd: o.cwd };
     }
     if (o.type !== 'user') continue; // system lines and Claude Code's own records
@@ -71,7 +83,7 @@ export function turnState(text: string): Turn | undefined {
 /**
  * Finds the Claude Code sessions that are working now: their transcript (<dir>/<project>/<session>.jsonl) ends
  * mid-turn, and the session or one of its subagents (<dir>/<project>/<session>/subagents/) wrote within IDLE_AFTER_MS.
- * A transcript is read again only when it changed.
+ * Also the ones stopped by the account, and the ones used lately. A transcript is read again only when it changed.
  */
 export class BusySessions {
   private readonly seen = new Map<string, { mtimeMs: number; size: number; turn: Turn | undefined }>();
@@ -81,26 +93,55 @@ export class BusySessions {
   /** The transcripts of working sessions whose folder owns(cwd) accepts. */
   async working(owns: (cwd: string | undefined) => boolean, now = Date.now()): Promise<string[]> {
     const out: string[] = [];
+    for (const { file, st } of await this.transcripts(now, SUBAGENT_WINDOW_MS)) {
+      let last = st.mtimeMs;
+      // While a subagent runs, the session waits for its result and writes nothing to its own transcript.
+      if (now - last > IDLE_AFTER_MS) last = Math.max(last, await newestWrite(path.join(file.slice(0, -'.jsonl'.length), 'subagents')));
+      if (now - last > IDLE_AFTER_MS) continue;
+      const turn = await this.turnOf(file, st);
+      // No message found (a last line too long to read whole): count it as working until it goes quiet.
+      if ((turn?.state ?? 'working') === 'working' && owns(turn?.cwd)) out.push(file);
+    }
+    return out;
+  }
+
+  /**
+   * The transcripts of sessions whose folder owns(cwd) accepts that stopped on a usage limit or a rejected token within
+   * CONTINUE_MAX_AGE_MS: Claude Code continues them after an extension restart.
+   */
+  async stopped(owns: (cwd: string | undefined) => boolean, now = Date.now()): Promise<string[]> {
+    const out: string[] = [];
+    for (const { file, st } of await this.transcripts(now, CONTINUE_MAX_AGE_MS)) {
+      const turn = await this.turnOf(file, st);
+      if (turn?.stopped && owns(turn.cwd)) out.push(file);
+    }
+    return out;
+  }
+
+  /** The transcripts of sessions whose folder owns(cwd) accepts that wrote within withinMs. */
+  async recent(owns: (cwd: string | undefined) => boolean, withinMs: number, now = Date.now()): Promise<string[]> {
+    const out: string[] = [];
+    for (const { file, st } of await this.transcripts(now, withinMs)) {
+      if (owns((await this.turnOf(file, st))?.cwd)) out.push(file);
+    }
+    return out;
+  }
+
+  /** The transcripts (<dir>/<project>/<session>.jsonl) changed within withinMs. */
+  private async transcripts(now: number, withinMs: number): Promise<Array<{ file: string; st: fs.Stats }>> {
+    const out: Array<{ file: string; st: fs.Stats }> = [];
     for (const project of await dirents(this.dir)) {
       if (!project.isDirectory()) continue;
       const pd = path.join(this.dir, project.name);
       for (const e of await dirents(pd)) {
         if (!e.isFile() || !e.name.endsWith('.jsonl')) continue;
         const file = path.join(pd, e.name);
-        let st: fs.Stats;
         try {
-          st = await fs.promises.stat(file);
+          const st = await fs.promises.stat(file);
+          if (now - st.mtimeMs <= withinMs) out.push({ file, st });
         } catch {
-          continue;
+          /* file vanished */
         }
-        if (now - st.mtimeMs > SUBAGENT_WINDOW_MS) continue;
-        let last = st.mtimeMs;
-        // While a subagent runs, the session waits for its result and writes nothing to its own transcript.
-        if (now - last > IDLE_AFTER_MS) last = Math.max(last, await newestWrite(path.join(pd, e.name.slice(0, -'.jsonl'.length), 'subagents')));
-        if (now - last > IDLE_AFTER_MS) continue;
-        const turn = await this.turnOf(file, st);
-        // No message found (a last line too long to read whole): count it as working until it goes quiet.
-        if ((turn?.state ?? 'working') === 'working' && owns(turn?.cwd)) out.push(file);
       }
     }
     return out;

@@ -66,6 +66,11 @@ const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 const RECENT_EVENT_MS = 10 * 60 * 1000;
 /** While a restart after a switch waits for Claude sessions to finish their turn, they are checked this often. */
 const RESTART_POLL_MS = 5_000;
+/**
+ * A window with no Claude tab to reopen, whose folders had a Claude session write within this, may have Claude in the
+ * side bar: its extensions restart instead (see restartWhenIdle).
+ */
+const RECENT_SESSION_MS = 6 * 60 * 60 * 1000;
 /** claudeAccounts.afterSwitch values that restart Claude sessions after a switch (see restartWhenIdle). */
 const RESTART_MODES = new Set(['restartClaude', 'restartExtensions', 'reloadWindow']);
 const NONE_LEFT_WARN_INTERVAL_MS = 10 * 60 * 1000;
@@ -624,15 +629,19 @@ class Controller implements vscode.Disposable {
 
   /**
    * Restarts this window's Claude sessions, so they run on the token now in the setting. restartClaude closes and
-   * reopens Claude Code's session tabs (reopenClaudeTabs), touching nothing else; where it cannot (sessions in the side
-   * bar, or a Claude Code without Reopen Closed Session) it restarts the extension host, as restartExtensions does
-   * (Claude Code reopens its sessions; the window, editors and terminals stay). reloadWindow reloads the whole window.
+   * reopens Claude Code's session tabs (reopenClaudeTabs), touching nothing else. It restarts the extension host instead,
+   * as restartExtensions does (Claude Code reopens its sessions; the window, editors and terminals stay), when a session
+   * of this window stopped on a usage limit or a rejected token within the hour: Claude Code continues such a step only
+   * in sessions it restarts itself (claudeCode.continueAfterReload). Also where tabs cannot be reopened (sessions in the
+   * side bar, or a Claude Code without Reopen Closed Session), or none was though this window used Claude lately.
+   * reloadWindow reloads the whole window.
    * It waits until no Claude session of this window is in the middle of a turn, so no answer is cut, and says nothing.
    * No restart loop: the error that caused a switch is older than lastSwitchAt, so it is ignored afterwards.
    */
   private restartWhenIdle(): void {
     if (this.restartTimer !== undefined) return; // already waiting: it restarts on the latest token
     const busy = new BusySessions(this.projectsDir());
+    const owns = (cwd: string | undefined) => this.ownsCwd(cwd);
     let waiting = 0;
     const attempt = async (): Promise<void> => {
       let mode = this.afterSwitchMode();
@@ -641,7 +650,7 @@ class Controller implements vscode.Disposable {
         this.log.info(`No restart: claudeAccounts.afterSwitch is now "${mode}".`);
         return;
       }
-      const working = await busy.working((cwd) => this.ownsCwd(cwd)).catch(() => []);
+      const working = await busy.working(owns).catch(() => []);
       if (working.length) {
         if (!waiting++) {
           const names = working.map((f) => path.basename(f, '.jsonl')).join(', ');
@@ -651,16 +660,27 @@ class Controller implements vscode.Disposable {
         return;
       }
       if (mode === 'restartClaude') {
-        if (await canReopenClaudeTabs()) {
+        const stopped = await busy.stopped(owns).catch(() => []);
+        if (stopped.length) {
+          // Only a session Claude Code restarts after an extension restart continues its step; a reopened tab waits for a prompt.
+          const names = stopped.map((f) => path.basename(f, '.jsonl')).join(', ');
+          this.log.info(`${stopped.length === 1 ? 'A Claude session' : `${stopped.length} Claude sessions`} of this window stopped on the account: restarting extensions, so Claude Code continues ${stopped.length === 1 ? 'it' : 'them'}: ${names}`);
+        } else if (await canReopenClaudeTabs()) {
           const n = await reopenClaudeTabs((m) => this.log.info(m)).catch((e) => {
             this.log.error(`Restarting Claude tabs failed: ${String(e)}`);
             return 0;
           });
-          this.log.info(`Restarted ${n === 1 ? 'a Claude session' : `${n} Claude sessions`} on the new account, by reopening ${n === 1 ? 'its tab' : 'their tabs'}.`);
-          this.restartTimer = undefined;
-          return;
+          const missed = n === 0 ? await busy.recent(owns, RECENT_SESSION_MS).catch(() => []) : [];
+          if (!missed.length) {
+            this.log.info(`Restarted ${n === 1 ? 'a Claude session' : `${n} Claude sessions`} on the new account, by reopening ${n === 1 ? 'its tab' : 'their tabs'}.`);
+            this.restartTimer = undefined;
+            return;
+          }
+          // Claude is in the side bar, or in a tab Claude Code has not titled yet.
+          this.log.info(`No Claude tab was reopened, but this window used Claude lately: restarting extensions instead.`);
+        } else {
+          this.log.info("Claude Code's sessions are in the side bar, or it cannot reopen a closed session: restarting extensions instead.");
         }
-        this.log.info("Claude Code's sessions are in the side bar, or it cannot reopen a closed session: restarting extensions instead.");
         mode = 'restartExtensions';
       }
       const reload = mode === 'reloadWindow';

@@ -12,7 +12,7 @@ Keep several Claude Code accounts in VS Code and switch to the next one automati
 - **Switch back** when an account gets its usage back and the one in use is still blocked.
 - **Usage at a glance:** percent used and time to reset for every account, in the view and the status bar.
 - **Browser sign-in:** add an account without copying tokens by hand.
-- **Chats keep going:** after a switch, Claude chats restart on the new account once they finish their answer. Only Claude's tabs are closed and reopened; nothing else restarts.
+- **Chats keep going:** after a switch, Claude chats restart on the new account once they finish their answer. Only Claude's tabs are closed and reopened; nothing else restarts. A chat stopped by a usage limit carries on by itself: for it, the extensions restart, as only then does Claude Code continue the step.
 - **Tokens stored encrypted** by your operating system.
 
 ## Requirements
@@ -54,7 +54,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 | `claudeAccounts.autoSwitch` | `true` | Switch when the account in use hits a usage limit |
 | `claudeAccounts.switchOnAuthError` | `true` | Switch when Claude Code rejects the token in use |
 | `claudeAccounts.switchBackWhenReset` | `true` | Switch to an account that gets its usage back while the one in use is still blocked |
-| `claudeAccounts.afterSwitch` | `restartClaude` | After a switch: `restartClaude` (reopen Claude's tabs; restarts the extensions when Claude opens in the side bar), `restartExtensions`, `reloadWindow`, `notify` or `none` |
+| `claudeAccounts.afterSwitch` | `restartClaude` | After a switch: `restartClaude` (reopen Claude's tabs; restarts the extensions when a chat stopped on a usage limit, so it carries on, or when Claude is in the side bar), `restartExtensions`, `reloadWindow`, `notify` or `none` |
 | `claudeAccounts.fallbackCooldownMinutes` | `60` | How long an account stays blocked when the reset time is unknown |
 | `claudeAccounts.projectsDir` | (empty) | Folder of Claude Code transcripts. Empty means `~/.claude/projects` |
 
