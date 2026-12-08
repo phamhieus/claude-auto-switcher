@@ -3,10 +3,12 @@
 :root {
   --accent: #d97757;
   --fg: var(--vscode-foreground);
+  --fg2: color-mix(in srgb, var(--fg) 80%, var(--bg));
   --muted: var(--vscode-descriptionForeground);
   --bg: var(--vscode-sideBar-background, var(--vscode-editor-background));
   --warn: var(--vscode-editorWarning-foreground, #cca700);
   --err: var(--vscode-errorForeground, #f48771);
+  --ok: var(--vscode-charts-green, #7cc694);
   --line: color-mix(in srgb, var(--fg) 8%, transparent);
   --fill: color-mix(in srgb, var(--fg) 7%, transparent);
   --hover: color-mix(in srgb, var(--fg) 4.5%, transparent);
@@ -58,7 +60,7 @@ button {
   height: 100%;
 }
 
-:is(.btn, .icon-btn, .link, .menu-item, .card, .switch, .add-card, .auto-text):focus-visible {
+:is(.btn, .icon-btn, .link, .menu-item, .card, .switch, .add-card, .chip-btn):focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 1px;
 }
@@ -68,8 +70,15 @@ button {
 .now {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 8px 8px 18px;
+  gap: 18px;
+  padding: 8px 8px 20px;
+}
+
+/* Who is in use, then the chips saying how. */
+.now-id {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .now-head {
@@ -84,19 +93,7 @@ button {
   min-width: 0;
   display: flex;
   flex-direction: column;
-}
-
-.now-eyebrow {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.now-eyebrow.warn {
-  color: var(--warn);
-}
-
-.now-eyebrow.err {
-  color: var(--err);
+  gap: 1px;
 }
 
 .now-name {
@@ -111,11 +108,92 @@ button {
 .now-sub {
   font-size: 12px;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.now-hint {
+  font-size: 12px;
+  color: var(--muted);
+  text-wrap: pretty;
 }
 
 .now-note {
   font-size: 12px;
   color: var(--err);
+}
+
+/* chips: the status of the account in use, how new sessions get it, and whether Remote Control works */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--fill);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg2);
+  white-space: nowrap;
+}
+
+.chip .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.chip.warn {
+  color: var(--warn);
+}
+
+.chip.err {
+  color: var(--err);
+}
+
+.chip.ok {
+  color: var(--ok);
+}
+
+.chip-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.chip-dot.warn {
+  background: var(--warn);
+}
+
+.chip-dot.err {
+  background: var(--err);
+}
+
+.chip-dot.muted {
+  background: var(--soft);
+}
+
+/* "Remote off" switches to Claude Code's login. */
+.chip-btn {
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.chip-btn:hover {
+  background: var(--track);
+  color: var(--fg);
 }
 
 .token-note {
@@ -124,10 +202,6 @@ button {
 
 .token-note.fading {
   opacity: 0;
-}
-
-.now-link {
-  align-self: flex-start;
 }
 
 /* avatars: one neutral tone; status shows as a dot on the large one */
@@ -176,47 +250,69 @@ button {
   background: var(--soft);
 }
 
-/* usage figures */
+/* usage windows: one row each (name, when it resets, how much is used) over a bar */
 
-.stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: 14px 20px;
-}
-
-.stat {
+.wins {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 14px;
+}
+
+.win {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
   min-width: 0;
 }
 
-.stat-label {
-  font-size: 12px;
-  color: var(--muted);
+.win-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
 }
 
-.stat-value {
-  font-size: 22px;
+.win-label {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg2);
+}
+
+.win-foot {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The window whose limit was reached: when usage comes back. */
+.win-foot.back {
+  color: var(--fg2);
+}
+
+.win-value {
+  flex: none;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
 
-.stat-unit {
+.win-unit {
   margin-left: 1px;
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--muted);
 }
 
-.stat-foot {
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.win .bar {
+  height: 4px;
+  border-radius: 4px;
 }
 
 .usage-empty {
@@ -242,7 +338,7 @@ button {
 }
 
 .lvl-low {
-  --lvl: color-mix(in srgb, var(--fg) 62%, transparent);
+  --lvl: var(--fg2);
 }
 .lvl-mid {
   --lvl: var(--warn);
@@ -251,12 +347,12 @@ button {
   --lvl: var(--err);
 }
 
-.lvl-mid .stat-value,
+.lvl-mid .win-value,
 .u.lvl-mid {
   color: var(--warn);
 }
 
-.lvl-high .stat-value,
+.lvl-high .win-value,
 .u.lvl-high {
   color: var(--err);
 }
@@ -294,17 +390,49 @@ button {
 
 /* auto-switch */
 
+/* out of usage, with auto-switch off: an account that still has usage, to switch to */
+
+.suggest {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 14px;
+  border-radius: 10px;
+  background: var(--fill);
+  animation: rise 0.2s ease-out;
+}
+
+.suggest-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.suggest-text strong {
+  font-weight: 600;
+}
+
+.suggest .btn {
+  font-size: 12px;
+}
+
+/* auto-switch */
+
 .auto {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding-top: 14px;
+  padding-top: 16px;
   border-top: 1px solid var(--line);
 }
 
 .auto-text {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   cursor: pointer;
 }
 
@@ -312,9 +440,46 @@ button {
   font-weight: 500;
 }
 
+.auto-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* A dot for each account that could take over: green ready, amber out of usage, red token rejected, grey off. */
+.backups {
+  display: flex;
+  flex: none;
+  gap: 3px;
+}
+
+.backup {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+
+.backup.ready {
+  background: var(--ok);
+}
+
+.backup.limited {
+  background: var(--warn);
+}
+
+.backup.rejected {
+  background: var(--err);
+}
+
 .auto-desc {
+  min-width: 0;
   font-size: 12px;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .switch {
@@ -356,7 +521,7 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 14px 4px 6px 8px;
+  padding: 18px 8px 8px;
   border-top: 1px solid var(--line);
 }
 
@@ -398,7 +563,7 @@ button {
   align-items: center;
   gap: 12px;
   min-height: 52px;
-  padding: 8px 4px 8px 8px;
+  padding: 8px 6px 8px 8px;
   border-radius: 8px;
   transition: background 0.15s ease, opacity 0.15s ease;
 }
@@ -557,6 +722,10 @@ button {
   background: var(--accent);
 }
 
+.card.health-limited .in-use::before {
+  background: var(--warn);
+}
+
 /* Refresh and Use float over the end of the row text, so they take no room while hidden. */
 .card-end .row-actions {
   position: absolute;
@@ -583,6 +752,24 @@ button {
 /* Renaming: they would cover the text box and the /login tag. */
 .card:has(.name-input) .row-actions {
   display: none;
+}
+
+/* A switch to this account is under way: its Use button stays shown, with the loader, until the switch is done. */
+.card.is-switching .row-actions > * {
+  visibility: visible;
+  opacity: 1;
+}
+
+/* A switch under way: its button shows the loader, and the other ways to switch wait for it. */
+.btn.is-switching,
+.chip-btn.is-switching {
+  cursor: progress;
+}
+
+.btn:disabled:not(.is-switching),
+.chip-btn:disabled:not(.is-switching) {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* A usage check in progress for this account: a soft streak of the accent sweeping under the row text, and the
@@ -703,7 +890,7 @@ button {
 
 .btn.wide {
   width: 100%;
-  height: 34px;
+  height: 36px;
   font-size: 13px;
 }
 
@@ -716,8 +903,8 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: none;
   border-radius: 6px;
@@ -892,17 +1079,13 @@ button {
 }
 
 .loader.lg {
-  width: 44px;
-  height: 44px;
-  margin: 0 0 14px;
+  width: 56px;
+  height: 56px;
+  margin: 0;
 }
 
 .loader.lg circle {
-  stroke-width: 0.9;
-}
-
-.icon-btn.is-loading {
-  cursor: progress;
+  stroke-width: 0.6;
 }
 
 @keyframes spin {
@@ -1019,12 +1202,13 @@ button {
 
 /* ------------------------------------------------------------ empty state and first sign-in */
 
+/* Lower in a tall view, as in the design; never pushed out of a short one. With the body's 12px sides: 32px. */
 .empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 56px 12px 16px;
+  gap: 20px;
+  padding: clamp(32px, 14vh, 112px) 20px 16px;
   text-align: center;
 }
 
@@ -1033,26 +1217,32 @@ button {
   place-items: center;
   width: 56px;
   height: 56px;
-  margin-bottom: 14px;
   border-radius: 50%;
   background: var(--fill);
+  color: var(--fg2);
 }
 
 .empty-logo .icon {
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
+}
+
+.empty-text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 260px;
 }
 
 .empty-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
 .empty-desc {
-  max-width: 260px;
-  margin: 0 0 16px;
+  margin: 0;
   font-size: 12.5px;
   color: var(--muted);
   text-wrap: pretty;
@@ -1074,29 +1264,16 @@ button {
 
 .empty-actions.pair .btn {
   width: 100%;
-  height: 34px;
+  height: 36px;
+  font-size: 13px;
 }
 
 .empty-hint {
   max-width: 260px;
-  margin: 10px 0 0;
+  margin: 0;
   font-size: 12px;
   color: var(--muted);
   text-wrap: pretty;
-}
-
-.empty-links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 4px 8px;
-  margin-top: 6px;
-}
-
-.link-sep {
-  color: var(--muted);
-  opacity: 0.6;
 }
 
 /* ------------------------------------------------------------ high contrast, reduced motion */
@@ -1107,8 +1284,8 @@ body.vscode-high-contrast-light .card:is(:hover, :focus-within) {
   outline-offset: -1px;
 }
 
-body.vscode-high-contrast :is(.banner, .avatar, .empty-logo),
-body.vscode-high-contrast-light :is(.banner, .avatar, .empty-logo) {
+body.vscode-high-contrast :is(.banner, .avatar, .empty-logo, .chip, .suggest),
+body.vscode-high-contrast-light :is(.banner, .avatar, .empty-logo, .chip, .suggest) {
   border: 1px solid var(--vscode-contrastBorder);
 }
 

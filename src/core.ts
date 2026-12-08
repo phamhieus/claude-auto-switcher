@@ -8,7 +8,10 @@ export interface Account {
   id: string;
   label: string;
   enabled: boolean;
-  /** Last characters of the token, for display only. The token itself lives in SecretStorage. */
+  /**
+   * Last characters of the token, for display only. The token itself lives in SecretStorage. Empty for an account added
+   * with `claude auth login` only: it is used through its saved login (usageLogin), moved into /login.
+   */
   tokenHint: string;
   addedAt: number;
   /** Epoch ms until which the account is out of usage. */
@@ -21,10 +24,12 @@ export interface Account {
   /** The same Claude account as Claude Code's own login (/login): a usage limit on one counts for both. At most one account. */
   login?: boolean;
   /**
-   * Signed in with `claude auth login` in a Claude Code config folder of its own, kept only to read its usage with /usage,
-   * which costs no quota. email: the account that login signs in to, as Claude Code reported it.
+   * Signed in with `claude auth login` in a Claude Code config folder of its own: its usage is read there with /usage,
+   * which costs no quota, and the login is moved into Claude Code's own login (/login) to use the account with Remote
+   * Control (see moveLoginTo). email: the account that login signs in to, as Claude Code reported it; uuid: its Claude
+   * account id, from the saved login.
    */
-  usageLogin?: { email?: string };
+  usageLogin?: { email?: string; uuid?: string };
 }
 
 /** A usage limit: until when (epoch ms), and the rateLimitType when Claude Code reported one. */
@@ -175,7 +180,20 @@ export function isLimited(a: Account, now: number): boolean {
 }
 
 export function isAvailable(a: Account, now: number): boolean {
-  return a.enabled && !isLimited(a, now) && a.authFailedAt === undefined;
+  return a.enabled && !isLimited(a, now) && a.authFailedAt === undefined && canSignIn(a);
+}
+
+/** Whether the account has a token. Without one, it is used through its saved login only. */
+export function hasToken(a: Pick<Account, 'tokenHint'>): boolean {
+  return !!a.tokenHint;
+}
+
+/**
+ * Whether the account has something to sign in with: a token, a saved login, or the link to /login. An account added
+ * with a login only has nothing left once that login stops working, until it is signed in to again.
+ */
+export function canSignIn(a: Account): boolean {
+  return hasToken(a) || !!a.usageLogin || !!a.login;
 }
 
 export type Health = 'ready' | 'limited' | 'rejected' | 'disabled';
@@ -189,16 +207,22 @@ export function health(a: Account, now: number): Health {
 }
 
 /**
- * The first available account after the current one in list order (step -1: before it), wrapping around.
- * Without a current account it starts at the first account (step -1: the last).
+ * The first available account after the current one in list order (step -1: before it), wrapping around, that accept
+ * also takes. Without a current account it starts at the first account (step -1: the last).
  */
-export function pickNext(accounts: Account[], currentId: string | undefined, now: number, step: 1 | -1 = 1): Account | undefined {
+export function pickNext(
+  accounts: Account[],
+  currentId: string | undefined,
+  now: number,
+  step: 1 | -1 = 1,
+  accept: (a: Account) => boolean = () => true,
+): Account | undefined {
   const n = accounts.length;
   let start = accounts.findIndex((a) => a.id === currentId);
   if (start < 0) start = step > 0 ? -1 : n;
   for (let k = 1; k <= n; k++) {
     const a = accounts[(((start + step * k) % n) + n) % n];
-    if (a.id !== currentId && isAvailable(a, now)) return a;
+    if (a.id !== currentId && isAvailable(a, now) && accept(a)) return a;
   }
   return undefined;
 }
@@ -360,6 +384,53 @@ export function parseTranscriptLine(line: string): TranscriptEvent | undefined {
     return { kind: 'auth', uuid, cwd, timestamp, text };
   }
   return undefined;
+}
+
+// ---------- Claude Code's saved login (.credentials.json) ----------
+
+/** The scope Remote Control needs. A setup-token token lacks it; a login made with /login or `claude auth login` has it. */
+export const SESSIONS_SCOPE = 'user:sessions:claude_code';
+
+/** A Claude subscription login as Claude Code saves it (claudeAiOauth in .credentials.json): what it takes to sign in again. */
+export interface StoredLogin {
+  refreshToken: string;
+  /** The scopes the refresh token was issued with. Claude Code needs them to sign in from it. */
+  scopes: string[];
+  accountUuid?: string;
+  organizationUuid?: string;
+  subscriptionType?: string;
+}
+
+/**
+ * Where Claude Code saves its login in a config folder when it keeps it in a file, as on Windows and Linux:
+ * <CLAUDE_CONFIG_DIR>/.credentials.json, else ~/.claude/.credentials.json. On macOS it uses the Keychain instead.
+ */
+export function credentialsFile(configDir: string | undefined, home: string): string {
+  return path.join(configDir || path.join(home, '.claude'), '.credentials.json');
+}
+
+/**
+ * The subscription login in the text of .credentials.json. null: none in it (signed out, or an API key login);
+ * undefined: not JSON, for example caught while Claude Code writes it.
+ */
+export function parseStoredLogin(text: string): StoredLogin | null | undefined {
+  let o: any;
+  try {
+    o = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const c = o?.claudeAiOauth;
+  if (!c || typeof c !== 'object' || typeof c.refreshToken !== 'string' || !c.refreshToken) return null;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const scopes = Array.isArray(c.scopes) ? c.scopes.filter((s: unknown): s is string => typeof s === 'string' && !!s) : [];
+  return {
+    refreshToken: c.refreshToken,
+    scopes,
+    accountUuid: str(c.accountUuid),
+    organizationUuid: str(c.organizationUuid),
+    subscriptionType: str(c.subscriptionType),
+  };
 }
 
 // ---------- Claude Code's session tabs ----------
@@ -649,6 +720,49 @@ export function briefUsage(
   const w = windows.reduce((a, b) => (b.percent > a.percent ? b : a));
   const left = w.resetsAt !== undefined && w.resetsAt > now ? formatDuration(w.resetsAt - now) : undefined;
   return { text: `${Math.round(w.percent)}%${left ? ` ${left}` : ''}`, percent: w.percent, key: w.key, left };
+}
+
+// ---------- switching before the limit (claudeAccounts.switchAtPercent) ----------
+
+/** The windows a switch before the limit looks at: the plan's 5-hour and weekly ones, not the weekly ones of one model. */
+export const PLAN_WINDOWS: readonly string[] = ['five_hour', 'seven_day'];
+const FIVE_HOURS_MS = 5 * 3600_000;
+
+/**
+ * Until when a reading stays at percent or more: the latest reset of its plan windows used that much, or 5 hours from
+ * now for one with no reset time. Undefined when none is. A window that has reset since the reading counts as unused.
+ */
+export function overUntil(windows: UsageWindow[] | undefined, percent: number, now: number): number | undefined {
+  let until: number | undefined;
+  for (const w of windows ?? []) {
+    if (!PLAN_WINDOWS.includes(w.key) || w.percent < percent) continue;
+    if (w.resetsAt !== undefined && w.resetsAt <= now) continue;
+    const end = w.resetsAt ?? now + FIVE_HOURS_MS;
+    if (until === undefined || end > until) until = end;
+  }
+  return until;
+}
+
+/**
+ * Where to go before the account in use reaches its limit: when one of its plan windows is at percent or more, the
+ * first account after it in list order that is available and whose reading, at most maxAgeMs old, has its plan windows
+ * under percent. Undefined when the account in use is under percent or has no reading, or when no account qualifies.
+ * An account without a reading, or with an old one, is not chosen: how much it has left is not known.
+ */
+export function pickBeforeLimit(
+  accounts: Account[],
+  currentId: string,
+  readings: Record<string, QuotaReading | undefined>,
+  percent: number,
+  now: number,
+  maxAgeMs: number,
+): Account | undefined {
+  if (overUntil(readings[currentId]?.windows, percent, now) === undefined) return undefined;
+  return pickNext(accounts, currentId, now, 1, (a) => {
+    const r = readings[a.id];
+    if (!r?.windows?.some((w) => PLAN_WINDOWS.includes(w.key)) || r.fetchedAt === undefined || now - r.fetchedAt > maxAgeMs) return false;
+    return overUntil(r.windows, percent, now) === undefined;
+  });
 }
 
 /** Length of the usage window a limit type belongs to, so the view can show how far along the wait is. */

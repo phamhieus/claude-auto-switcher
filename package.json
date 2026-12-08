@@ -173,12 +173,12 @@
       },
       {
         "command": "claudeAccounts.usageSignIn",
-        "title": "Check Usage for Free: Sign In to an Account…",
+        "title": "Save a Login for Remote Control…",
         "category": "Claude Accounts"
       },
       {
         "command": "claudeAccounts.usageSignOut",
-        "title": "Stop Free Usage Checks of an Account…",
+        "title": "Remove the Saved Login of an Account…",
         "category": "Claude Accounts"
       },
       {
@@ -186,6 +186,12 @@
         "title": "Refresh Usage",
         "category": "Claude Accounts",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "claudeAccounts.checkingUsage",
+        "title": "Checking Usage…",
+        "category": "Claude Accounts",
+        "icon": "$(loading~spin)"
       },
       {
         "command": "claudeAccounts.showLog",
@@ -203,9 +209,23 @@
         {
           "command": "claudeAccounts.disableAutoSwitch",
           "when": "claudeAccounts.autoSwitchOn"
+        },
+        {
+          "command": "claudeAccounts.checkingUsage",
+          "when": "false"
         }
       ],
       "view/title": [
+        {
+          "command": "claudeAccounts.refreshUsage",
+          "when": "view == claudeAccounts.list && !claudeAccounts.usageLoading",
+          "group": "navigation@1"
+        },
+        {
+          "command": "claudeAccounts.checkingUsage",
+          "when": "view == claudeAccounts.list && claudeAccounts.usageLoading",
+          "group": "navigation@1"
+        },
         {
           "command": "claudeAccounts.markLimitedAndSwitch",
           "when": "view == claudeAccounts.list",
@@ -256,6 +276,13 @@
           "default": true,
           "description": "When the account in use hits a usage limit, switch to the next enabled account that has usage left. Toggle it from the Auto-switch switch in the Accounts view or from the status bar menu."
         },
+        "claudeAccounts.switchAtPercent": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 100,
+          "markdownDescription": "Switch before the account in use runs out: once it has used this percent of its 5-hour or weekly usage, switch to the next account whose usage, read in the last 30 minutes, is under it. `0` turns this off. Needs auto-switch on. Usage is read about every 10 minutes, so a usage limit can still come first: then it switches as usual. An account you pick yourself while it is already past this percent is kept until those windows reset."
+        },
         "claudeAccounts.switchOnAuthError": {
           "type": "boolean",
           "default": true,
@@ -276,7 +303,7 @@
             "none"
           ],
           "enumDescriptions": [
-            "In every VS Code window, once no Claude session there is in the middle of a turn, close and reopen Claude Code's session tabs, without a notification: they resume with the new token, and nothing else restarts. The extensions restart instead where a session stopped on a usage limit within the hour, since Claude Code continues the step only then (claudeCode.continueAfterReload), and where Claude is in the side bar, which cannot be reopened this way.",
+            "In every VS Code window, once no Claude session there is in the middle of a turn, close and reopen Claude Code's session tabs, without a notification: they resume with the new token, and nothing else restarts. After a switch caused by a usage limit or a rejected token (auto-switch, Switch Account on the limit warning, Mark Out of Usage & Switch), the extensions restart instead in the windows where a chat stopped on it within the hour, so Claude Code continues that chat (claudeCode.continueAfterReload). An account you pick yourself only reopens the tabs: a stopped chat then waits for a message (\"continue\"). Chats in the side bar cannot be reopened this way: they keep the old token until they restart.",
             "In every VS Code window, restart the extensions once no Claude session there is in the middle of a turn, without a notification. Claude Code reopens its sessions with the new token; the window, editors and terminals stay as they are.",
             "Like restartExtensions, but reload the whole window instead of only the extensions.",
             "Show a notification with New Chat and Reload Window buttons.",
@@ -284,6 +311,16 @@
           ],
           "default": "restartClaude",
           "description": "What to do after switching accounts. Open Claude sessions keep the old token until they restart."
+        },
+        "claudeAccounts.switchLogins": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Switching to an account with a saved login (**Save a login for Remote Control** in its **⋯** menu) moves that login into Claude Code's own login (`/login`), so Remote Control works with it. The login `/login` held goes back to its own account first. Needs Claude Code to keep logins in a file, as on Windows and Linux: otherwise the account's token is used. Off: always use tokens."
+        },
+        "claudeAccounts.useInTerminals": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Also give VS Code's integrated terminals the account in use, as `CLAUDE_CODE_OAUTH_TOKEN`, so `claude` run there uses it. New terminals get it; VS Code offers to relaunch the ones already open. On Claude Code's own login, terminals get no token and `claude` there uses its own login."
         },
         "claudeAccounts.fallbackCooldownMinutes": {
           "type": "number",

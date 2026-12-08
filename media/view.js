@@ -9,14 +9,15 @@
    * @typedef {{ key: string, label: string, percent: number, resetsAt?: number }} UsageWindow
    * @typedef {{ windows: UsageWindow[], fetchedAt?: number, error?: string, retryAt?: number }} Usage
    * @typedef {{ id: string, label: string, tokenHint: string, enabled: boolean, current: boolean,
-   *   health: 'ready'|'limited'|'rejected'|'disabled', limitLabel?: string, limitedUntil?: number,
+   *   health: 'ready'|'limited'|'rejected'|'disabled', limitLabel?: string, limitType?: string, limitedUntil?: number,
    *   windowMs?: number, authError?: string, checking?: boolean, login?: boolean, loginActive?: boolean,
    *   usageLogin?: boolean, usageEmail?: string, usage?: Usage }} Card
-   * @typedef {{ until: number, label: string, windowMs: number | null }} LoginLimit
-   * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string }} SignIn
+   * @typedef {{ until: number, label: string, type?: string | null, windowMs: number | null }} LoginLimit
+   * @typedef {{ type?: string | null, until: number }} Limit
+   * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string, hint?: string }} SignIn
    * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean,
    *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
-   *   loginSignedOut?: boolean, version?: string }} State
+   *   loginSignedOut?: boolean, version?: string, switching?: string | null }} State
    * @typedef {{ id: string, value: string, fresh?: boolean, suggested?: string }} Editing
    */
 
@@ -72,10 +73,11 @@
     close: S('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
     sync: S('<path d="M2.5 7a5.5 5.5 0 0 1 9.6-2.6M13.5 9a5.5 5.5 0 0 1-9.6 2.6M12.5 1.8v2.8H9.7M3.5 14.2v-2.8h2.8"/>'),
     link: S('<path d="M6.5 9.5l3-3M7.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M8.5 11.5l-1 1A2.5 2.5 0 0 1 4 9l1-1"/>'),
-    // The activity bar icon (media/accounts.svg): a spark inside two turning arrows.
-    logo: S(
-      '<path fill="currentColor" stroke-width=".5" d="M12.1 12L12.69 7.68Q12.48 5.82 12 6Q11.52 5.82 11.31 7.68L11.9 12ZM12.08 12.06L14.4 10.03Q15.03 8.87 14.57 8.68Q14.27 8.28 13.3 9.19L11.92 11.94ZM12.05 12.09L15.9 10.67Q17.33 9.65 16.95 9.3Q16.87 8.8 15.24 9.45L11.95 11.91ZM11.98 12.1L14.56 13.26Q15.76 13.31 15.75 12.81Q15.97 12.36 14.85 11.91L12.02 11.9ZM11.94 12.08L14.74 14.84Q16.22 15.65 16.37 15.17Q16.79 14.87 15.55 13.72L12.06 11.92ZM11.9 12.02L12.11 15.44Q12.64 16.8 13.08 16.55Q13.58 16.58 13.45 15.12L12.1 11.98ZM11.9 11.98L10.33 16.04Q10.1 17.9 10.61 17.84Q11.04 18.12 11.67 16.36L12.1 12.02ZM11.94 11.92L9.22 13.16Q8.31 14.07 8.7 14.39Q8.88 14.86 10.03 14.28L12.06 12.08ZM11.98 11.9L7.97 12.16Q6.34 12.73 6.6 13.16Q6.54 13.67 8.26 13.51L12.02 12.1ZM12.05 11.91L9.29 9.74Q7.89 9.21 7.78 9.71Q7.43 10.06 8.63 10.95L11.95 12.09ZM12.09 11.94L10.5 8.62Q9.44 7.46 9.13 7.86Q8.65 8.01 9.37 9.41L11.91 12.06Z"/>' +
-        '<path d="M3.31 14.33A9 9 0 0 1 18.36 5.64M15.4 5.64h2.96V2.7M20.69 9.67A9 9 0 0 1 5.64 18.36M8.6 18.36H5.64v2.94"/>',
+    // A terminal prompt: how new sessions get the account in use.
+    prompt: S('<path d="M3 4.5 6.5 8 3 11.5M8.5 12H13"/>'),
+    // Two people: the empty list.
+    people: S(
+      '<circle cx="9" cy="9" r="3.5"/><path d="M3 19.5c.8-3 3.2-4.8 6-4.8s5.2 1.8 6 4.8M16 5.5a3.5 3.5 0 0 1 0 7M18 14.9c1.6.7 2.6 2.2 3 4.6"/>',
       '0 0 24 24',
     ),
   };
@@ -116,7 +118,19 @@
 
   /** @param {string} command @param {string} [id] */
   function send(command, id) {
+    // One switch at a time: the one under way shows as loading until it is done.
+    if ((command === 'use' || command === 'useLogin') && switchingTo()) return;
     vscode.postMessage({ type: 'command', command, id });
+  }
+
+  /** The switch under way: the account id it goes to, or '/login' for Claude Code's own login with none linked. */
+  function switchingTo() {
+    return state?.switching || null;
+  }
+
+  /** The loader and "Switching…", for the button of a switch under way. */
+  function switchingLabel() {
+    return [icon('loader'), 'Switching…'];
   }
 
   /** "2h 13m", "45m", "3d 4h" */
@@ -136,12 +150,6 @@
     return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${t}`;
   }
 
-  /** "just now", "3m ago", "2h ago" */
-  function ago(ts) {
-    const ms = Date.now() - ts;
-    return ms < 60000 ? 'just now' : `${rel(ms)} ago`;
-  }
-
   /** @param {string} label */
   function initials(label) {
     const local = label.includes('@') ? label.split('@')[0] : label;
@@ -154,12 +162,15 @@
   /** "weekly limit" → "Weekly limit" @param {string} s */
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-  /** Status of an account: its words, its colour class, and what the line above the name in use says. */
+  /** The same name, case and surrounding spaces ignored. @param {string} a @param {string} b */
+  const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+  /** Status of an account: its words, its colour class, and what the status chip of the account in use says. */
   const HEALTH = {
-    ready: { tone: '', text: 'Ready', inUse: 'In use' },
-    limited: { tone: 'warn', text: 'Limited', inUse: 'In use · out of usage' },
-    rejected: { tone: 'err', text: 'Token rejected', inUse: 'In use · token rejected' },
-    disabled: { tone: 'muted', text: 'Off', inUse: 'In use · turned off' },
+    ready: { tone: '', text: 'Ready', chip: 'In use' },
+    limited: { tone: 'warn', text: 'Limited', chip: 'Out of usage' },
+    rejected: { tone: 'err', text: 'Token rejected', chip: 'Token rejected' },
+    disabled: { tone: 'muted', text: 'Off', chip: 'Turned off' },
   };
 
   const REJECTED = 'Claude Code rejected this token. Update it from the ⋯ menu.';
@@ -181,7 +192,10 @@
 
   // ------------------------------------------------------------------ pieces
 
-  /** Initials on a neutral disc; the large one carries a status dot. @param {Card} a @param {boolean} [large] */
+  /**
+   * Initials on a neutral disc; the large one carries a status dot.
+   * @param {{ label: string, health: Card['health'] }} a @param {boolean} [large]
+   */
   function avatar(a, large) {
     return h(
       'span',
@@ -217,23 +231,40 @@
     return u.error || '';
   }
 
-  /** Large usage figures for the account in use. @param {Card} a */
-  function heroUsage(a) {
+  /** The usage window that shows this limit, so it can count down there instead of in a note of its own. @param {Card} a @param {Limit} lim */
+  const limitWindow = (a, lim) => (lim.type ? a.usage?.windows.find((w) => w.key === lim.type) : undefined);
+
+  /**
+   * The usage of the account in use, one row per window: its name, when it resets and how much is used, over a bar. The
+   * window whose limit was reached counts down to when usage comes back instead.
+   * @param {Card} a @param {Limit | null} lim
+   */
+  function heroUsage(a, lim) {
     const u = a.usage;
     if (!u || !u.windows.length) return h('div', { class: 'usage-empty', text: usageProblem(u) || 'No usage data yet' });
+    const read = u.fetchedAt ? `. Read at ${clock(u.fetchedAt)}` : '';
     return h(
       'div',
-      { class: 'stats' },
-      u.windows.map((w) =>
-        h(
+      { class: 'wins' },
+      u.windows.map((w) => {
+        const back = lim && lim.type === w.key ? lim.until : 0;
+        return h(
           'div',
-          { class: `stat lvl-${level(w.percent)}`, title: w.resetsAt ? `${w.label} window resets ${clock(w.resetsAt)}` : null },
-          h('div', { class: 'stat-label', text: w.label }),
-          h('div', { class: 'stat-value' }, String(Math.round(w.percent)), h('span', { class: 'stat-unit', text: '%' })),
+          { class: `win lvl-${level(w.percent)}`, title: `${w.label}: ${Math.round(w.percent)}% used${w.resetsAt ? `, resets ${clock(w.resetsAt)}` : ''}${read}` },
+          h(
+            'div',
+            { class: 'win-head' },
+            h('span', { class: 'win-label', text: w.label }),
+            h(
+              'span',
+              { class: `win-foot${back ? ' back' : ''}` },
+              back ? countdown(back, 'back in ') : w.resetsAt ? countdown(w.resetsAt, 'resets in ') : w.percent > 0 ? 'reset time unknown' : 'not started',
+            ),
+            h('span', { class: 'win-value' }, String(Math.round(w.percent)), h('span', { class: 'win-unit', text: '%' })),
+          ),
           h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { '--p': `${w.percent}%` } })),
-          h('div', { class: 'stat-foot' }, w.resetsAt ? countdown(w.resetsAt, 'Resets in ') : w.percent > 0 ? 'Reset time unknown' : 'Not started'),
-        ),
-      ),
+        );
+      }),
     );
   }
 
@@ -266,9 +297,6 @@
       const left = Number(el.dataset.at) - now;
       el.textContent = left > 0 ? `${el.dataset.prefix || ''}${rel(left)}` : 'any moment now';
     }
-    for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.js-ago'))) {
-      el.textContent = `Updated ${ago(Number(el.dataset.at))}`;
-    }
     for (const m of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.limit'))) {
       const span = Number(m.dataset.window);
       const fill = /** @type {HTMLElement | null} */ (m.querySelector('.bar-fill'));
@@ -291,7 +319,7 @@
           h('div', { class: 'banner-title', text: si.title }),
           h('div', {
             class: 'banner-desc',
-            text: si.stage === 'starting' ? 'Getting the sign-in page ready…' : 'Sign in to the account you want, then click Authorize.',
+            text: si.stage === 'starting' ? 'Getting the sign-in page ready…' : si.hint || 'Sign in to the account you want, then click Authorize.',
           }),
         ),
         h(
@@ -336,11 +364,15 @@
       'section',
       { class: 'empty', role: 'status' },
       h('span', { class: 'loader lg', 'aria-hidden': 'true' }, icon('loader')),
-      h('h2', { class: 'empty-title', text: si.title }),
-      h('p', {
-        class: 'empty-desc',
-        text: si.stage === 'starting' ? 'Getting the sign-in page ready…' : 'Sign in to the account you want to add, then click Authorize.',
-      }),
+      h(
+        'div',
+        { class: 'empty-text' },
+        h('h2', { class: 'empty-title', text: si.title }),
+        h('p', {
+          class: 'empty-desc',
+          text: si.stage === 'starting' ? 'Getting the sign-in page ready…' : si.hint || 'Sign in to the account you want to add, then click Authorize.',
+        }),
+      ),
       si.url
         ? h(
             'div',
@@ -363,58 +395,146 @@
           )
         : null,
       si.url ? h('p', { class: 'empty-hint', text: 'Browser signed in to another account? Paste the link into a private window.' }) : null,
-      h('div', { class: 'empty-links' }, h('button', { class: 'link', 'data-key': 'si-cancel', onClick: () => vscode.postMessage({ type: 'signIn', action: 'cancel' }) }, 'Cancel')),
+      h('button', { class: 'btn ghost', 'data-key': 'si-cancel', onClick: () => vscode.postMessage({ type: 'signIn', action: 'cancel' }) }, 'Cancel'),
     );
   }
 
-  /** The account in use: who it is, how much usage it has left, and the auto-switch switch. @param {State} s */
+  /**
+   * The account in use: who it is, how new sessions get it, how much usage it has left, an account to switch to when it
+   * ran out and auto-switch is off, and the auto-switch switch.
+   * @param {State} s
+   */
   function hero(s) {
     const cur = s.accounts.find((a) => a.current);
     if (!cur || !cur.login) tokenNote = null; // shown again the next time its token comes into use
     // Only the other accounts can take over: the one in use (or linked to the login in use) does not count.
     const others = s.accounts.filter((a) => !inUse(a));
-    const ready = { ready: others.filter((a) => a.health === 'ready').length, of: others.length };
+    const out = cur ? cur.health === 'limited' : s.using === 'login' && !!s.loginLimit;
     return h(
       'section',
       { class: 'now', 'aria-label': 'Account in use' },
-      cur
-        ? h(
-            'div',
-            { class: 'now-head' },
-            avatar(cur, true),
-            h(
-              'div',
-              { class: 'now-text' },
-              h('div', { class: `now-eyebrow ${HEALTH[cur.health].tone}`, text: HEALTH[cur.health].inUse }),
-              h('div', { class: 'now-name', title: `${cur.label}  ·  ${cur.tokenHint}`, text: cur.label }),
-            ),
-          )
-        : s.using === 'login'
-          ? loginHero(s)
-          : h(
-              'div',
-              { class: 'now-text' },
-              h('div', { class: 'now-name', text: 'No account in use' }),
-              h('div', { class: 'now-sub', text: 'Claude Code is not using any account from this list. Pick one below.' }),
-            ),
-      cur && cur.health === 'limited' && cur.limitedUntil ? limitNote(cur) : null,
-      cur && cur.health === 'rejected' ? h('div', { class: 'now-note', text: cur.authError || REJECTED }) : null,
+      cur ? accountHero(cur) : s.using === 'login' ? loginHero(s) : noAccountHero(),
+      out && !s.autoSwitch ? suggestion(others) : null,
+      autoSwitch(s, others),
+    );
+  }
+
+  /**
+   * Who is in use: initials, a name and a line under it, then chips saying how it is used.
+   * @param {{ label: string, health: Card['health'] }} a @param {string} name @param {string} sub @param {string} title
+   * @param {HTMLElement[]} chips
+   */
+  function identity(a, name, sub, title, chips) {
+    return h(
+      'div',
+      { class: 'now-id' },
+      h(
+        'div',
+        { class: 'now-head' },
+        avatar(a, true),
+        h('div', { class: 'now-text' }, h('div', { class: 'now-name', title, text: name }), sub ? h('div', { class: 'now-sub', text: sub }) : null),
+      ),
+      h('div', { class: 'chips' }, chips),
+    );
+  }
+
+  /** "● In use", or what keeps the account in use from working. @param {Card['health']} health */
+  function statusChip(health) {
+    const tone = HEALTH[health].tone;
+    return h('span', { class: `chip ${tone}` }, h('span', { class: `chip-dot ${tone}`, 'aria-hidden': 'true' }), HEALTH[health].chip);
+  }
+
+  /** How new sessions get the account in use: its token, or Claude Code's own login. @param {boolean} login */
+  function viaChip(login) {
+    return h(
+      'span',
+      { class: 'chip', title: login ? "New sessions use Claude Code's own login (/login)." : "New sessions get this account's token." },
+      icon('prompt'),
+      login ? 'via /login' : 'via token',
+    );
+  }
+
+  /**
+   * Whether Remote Control works: only through Claude Code's own login. Off, it is a button that switches to the login,
+   * unless canSwitch is false.
+   * @param {boolean} on @param {boolean} [canSwitch]
+   */
+  function remoteChip(on, canSwitch = true) {
+    if (on) return h('span', { class: 'chip ok', title: "Remote Control works: new sessions use Claude Code's own login." }, icon('check'), 'Remote Control');
+    if (!canSwitch) return h('span', { class: 'chip', title: 'Remote Control does not work: nobody is signed in to Claude Code.' }, icon('close'), 'Remote off');
+    const to = switchingTo();
+    const toLogin = to !== null && (to === '/login' || state?.accounts.some((a) => a.id === to && a.login) === true);
+    return h(
+      'button',
+      {
+        class: `chip chip-btn${toLogin ? ' is-switching' : ''}`,
+        'data-key': 'use-login',
+        title: toLogin
+          ? "Switching to Claude Code's own login…"
+          : 'Remote Control does not work with account tokens. Click to use the account you signed in to with /login instead.',
+        'aria-label': toLogin ? "Switching to Claude Code's own login" : 'Remote Control is off. Use Claude Code login instead',
+        'aria-busy': toLogin ? 'true' : null,
+        disabled: to !== null,
+        onClick: () => send('useLogin'),
+      },
+      toLogin ? switchingLabel() : [icon('close'), 'Remote off'],
+    );
+  }
+
+  /** An account from the list in use, through its token. @param {Card} cur */
+  function accountHero(cur) {
+    /** @type {Limit | null} */
+    const lim = cur.health === 'limited' && cur.limitedUntil ? { type: cur.limitType, until: cur.limitedUntil } : null;
+    const email = cur.usageEmail && !sameName(cur.usageEmail, cur.label) ? cur.usageEmail : '';
+    return [
+      identity(cur, cur.label, email || `Token ${cur.tokenHint}`, `${cur.label}  ·  ${cur.tokenHint}`, [statusChip(cur.health), viaChip(false), remoteChip(false)]),
+      // A limit no usage window shows gets a note of its own; otherwise that window counts down.
+      lim && !limitWindow(cur, lim) ? limitNote(cur) : null,
+      cur.health === 'rejected' ? h('div', { class: 'now-note', text: cur.authError || REJECTED }) : null,
       // The /login account on its token: the same account, but Remote Control works only through the login.
-      cur && cur.login ? tokenInUseNote(cur.id) : null,
-      cur ? heroUsage(cur) : null,
-      s.using !== 'login'
-        ? h(
-            'button',
-            {
-              class: 'link now-link',
-              'data-key': 'use-login',
-              title: "Remote Control does not work with account tokens. New sessions use the account you signed in to with /login instead.",
-              onClick: () => send('useLogin'),
-            },
-            'Use Claude Code login for Remote Control',
-          )
-        : null,
-      autoSwitch(s, ready),
+      cur.login ? tokenInUseNote(cur.id) : null,
+      heroUsage(cur, lim),
+    ];
+  }
+
+  /** New sessions use a token that is not in the list. */
+  function noAccountHero() {
+    return h(
+      'div',
+      { class: 'now-id' },
+      h(
+        'div',
+        { class: 'now-text' },
+        h('div', { class: 'now-name', text: 'No account in use' }),
+        h('div', { class: 'now-hint', text: 'Claude Code is not using any account from this list. Pick one below.' }),
+      ),
+      h('div', { class: 'chips' }, remoteChip(false)),
+    );
+  }
+
+  /**
+   * The account in use is out of usage and auto-switch is off: the first other account with usage left, to switch to.
+   * @param {Card[]} others
+   */
+  function suggestion(others) {
+    const next = others.find((a) => a.health === 'ready' && !(a.usage?.windows || []).some((w) => w.percent >= 100));
+    if (!next) return null;
+    return h(
+      'div',
+      { class: 'suggest' },
+      h('span', { class: 'suggest-text' }, h('strong', { text: next.label }), ' still has usage left'),
+      h(
+        'button',
+        {
+          class: `btn primary${switchingTo() === next.id ? ' is-switching' : ''}`,
+          'data-key': 'suggest:' + next.id,
+          title: `Use ${next.label} in Claude Code`,
+          'aria-busy': switchingTo() === next.id ? 'true' : null,
+          disabled: switchingTo() !== null,
+          onClick: () => send('use', next.id),
+        },
+        switchingTo() === next.id ? switchingLabel() : 'Switch',
+      ),
     );
   }
 
@@ -435,75 +555,59 @@
     if (Date.now() >= tokenNote.until) return null;
     return h('div', {
       class: 'now-note token-note',
-      text: 'Its token is in use, not /login, so Remote Control does not work. Use Claude Code login below: it is the same account.',
+      text: 'Its token is in use, not /login, so Remote Control does not work. Click Remote off to use the login: it is the same account.',
     });
   }
 
   /**
-   * Claude Code's own login in use. With a linked account (the same Claude account) it shows that account and its usage.
+   * Claude Code's own login in use, so Remote Control works. With a linked account (the same Claude account) it shows
+   * that account and its usage.
    * @param {State} s
    */
   function loginHero(s) {
     const l = s.accounts.find((a) => a.login);
     const lim = s.loginLimit;
+    /** @type {Limit | null} */
+    const limit = lim ? { type: lim.type, until: lim.until } : null;
     const email = s.loginEmail || '';
     const name = s.loginName || '';
+    const chips = [statusChip(lim ? 'limited' : 'ready'), viaChip(true), remoteChip(!s.loginSignedOut, false)];
     const note = s.loginSignedOut
       ? h('div', { class: 'now-note', text: 'Nobody is signed in to Claude Code. Run /login in a Claude chat.' })
-      : lim
+      : lim && limit && !(l && limitWindow(l, limit))
         ? limitNote({ limitedUntil: lim.until, limitLabel: lim.label, windowMs: lim.windowMs })
         : null;
     if (l) {
-      return [
-        h(
-          'div',
-          { class: 'now-head' },
-          avatar(l, true),
-          h(
-            'div',
-            { class: 'now-text' },
-            h('div', { class: `now-eyebrow ${lim ? 'warn' : ''}`, text: lim ? 'In use · Claude Code login · out of usage' : 'In use · Claude Code login' }),
-            h('div', { class: 'now-name', title: [l.label, "Claude Code's own login (/login)", name, email].filter(Boolean).join('  ·  '), text: l.label }),
-            h('div', { class: 'now-sub', title: 'Signed in with /login in Claude Code, so Remote Control works.', text: signedInAs(l.label) }),
-          ),
-        ),
-        note,
-        heroUsage(l),
-      ];
+      // Name and email of the login, leaving out what the label already says.
+      const sub = [name, email].filter((x) => x && !sameName(x, l.label)).join(' · ');
+      const title = [l.label, "Claude Code's own login (/login)", name, email].filter(Boolean).join('  ·  ');
+      return [identity({ label: l.label, health: lim ? 'limited' : l.health }, l.label, sub || "Claude Code's login", title, chips), note, heroUsage(l, limit)];
     }
+    const who = name || email;
     return [
-      h(
-        'div',
-        { class: 'now-text' },
-        h('div', { class: `now-eyebrow ${lim ? 'warn' : ''}`, text: lim ? 'In use · Claude Code login · out of usage' : 'In use · Claude Code login' }),
-        h('div', { class: 'now-name', title: [name, email].filter(Boolean).join('  ·  ') || null, text: name || email || 'Claude Code login' }),
-        name && email ? h('div', { class: 'now-sub', text: email }) : null,
-        h('div', {
-          class: 'now-sub',
-          text: 'New sessions use the account you signed in to with /login, so Remote Control works. Pick an account below to switch.',
-        }),
-        s.loginSignedOut
-          ? null
-          : h('div', {
-              class: 'now-sub',
-              text: email
-                ? `Is it in the list too? Name it ${email}, or choose "This is my /login account" in its ⋯ menu.`
-                : 'Is that account in the list too? Choose "This is my /login account" in its ⋯ menu.',
-            }),
+      identity(
+        { label: who || 'Claude', health: lim ? 'limited' : 'ready' },
+        who || 'Claude Code login',
+        name && email ? email : who ? "Claude Code's login" : '',
+        [name, email].filter(Boolean).join('  ·  ') || "Claude Code's own login (/login)",
+        chips,
       ),
       note,
+      s.loginSignedOut
+        ? null
+        : h('div', {
+            class: 'now-hint',
+            text: email
+              ? `Is it in the list too? Name it ${email}, or choose "This is my /login account" in its ⋯ menu.`
+              : 'Is that account in the list too? Choose "This is my /login account" in its ⋯ menu.',
+          }),
     ];
-
-    /** "Hieu · me@example.com · Remote Control on", leaving out what the label already says. @param {string} label */
-    function signedInAs(label) {
-      const same = (/** @type {string} */ x) => x.toLowerCase() === label.trim().toLowerCase();
-      return [name, email].filter((x) => x && !same(x)).concat('Remote Control on').join(' · ');
-    }
   }
 
-  /** @param {State} s @param {{ ready: number, of: number }} ready */
-  function autoSwitch(s, ready) {
+  /** The switch, and a dot for each account that could take over, coloured by its status. @param {State} s @param {Card[]} others */
+  function autoSwitch(s, others) {
     const on = s.autoSwitch;
+    const ready = others.filter((a) => a.health === 'ready').length;
     const toggle = () => send(on ? 'autoSwitchOff' : 'autoSwitchOn');
     return h(
       'div',
@@ -512,7 +616,12 @@
         'div',
         { class: 'auto-text', onClick: toggle },
         h('div', { class: 'auto-title', text: 'Auto-switch' }),
-        h('div', { class: 'auto-desc', text: on ? `${ready.ready} of ${ready.of} ready to take over` : 'Asks you before switching' }),
+        h(
+          'div',
+          { class: 'auto-sub' },
+          others.length ? h('span', { class: 'backups', 'aria-hidden': 'true' }, others.map((a) => h('span', { class: `backup ${a.health}` }))) : null,
+          h('span', { class: 'auto-desc', text: on ? `${ready} of ${others.length} ready to take over` : 'Asks you before switching' }),
+        ),
       ),
       h(
         'button',
@@ -532,38 +641,27 @@
     );
   }
 
-  /** "Accounts 5 · Updated 3m ago ↻" @param {State} s */
+  /** "Accounts 5 · Drag to reorder". Refresh usage is in the view's title bar. @param {State} s */
   function sectionHead(s) {
-    const times = s.accounts.map((a) => a.usage?.fetchedAt || 0).filter(Boolean);
-    const newest = times.length ? Math.max(...times) : 0;
     return h(
       'div',
       { class: 'section-head' },
       h('span', { class: 'section-title', text: 'Accounts' }),
       h('span', { class: 'count', text: String(s.accounts.length) }),
       h('span', { class: 'grow' }),
-      newest ? h('span', { class: 'js-ago section-hint', 'data-at': newest }) : null,
-      h(
-        'button',
-        {
-          class: `icon-btn${s.usageLoading ? ' is-loading' : ''}`,
-          'data-key': 'refresh',
-          title: s.usageLoading ? 'Checking usage…' : 'Refresh usage',
-          'aria-label': 'Refresh usage',
-          'aria-busy': s.usageLoading ? 'true' : null,
-          onClick: () => send('refreshUsage'),
-        },
-        icon(s.usageLoading ? 'loader' : 'refresh'),
-      ),
+      s.accounts.length > 1 ? h('span', { class: 'section-hint', text: 'Drag to reorder' }) : null,
     );
   }
 
   /** @param {Card} a @param {number} i @param {number} n */
   function accountCard(a, i, n) {
+    const to = switchingTo();
+    const toThis = to === a.id;
     return h(
       'li',
       {
-        class: `card health-${a.health}${a.current ? ' is-current' : ''}${a.checking ? ' is-checking' : ''}`,
+        class: `card health-${a.health}${a.current ? ' is-current' : ''}${a.checking ? ' is-checking' : ''}${toThis ? ' is-switching' : ''}`,
+        'aria-busy': toThis ? 'true' : null,
         tabindex: '0',
         draggable: editing && editing.id === a.id ? 'false' : 'true',
         'data-id': a.id,
@@ -598,7 +696,7 @@
         h(
           'span',
           { class: 'row-actions' },
-          a.checking
+          a.checking || toThis
             ? null
             : h(
                 'button',
@@ -620,17 +718,24 @@
             : h(
                 'button',
                 {
-                  class: 'btn small use',
+                  class: `btn small use${toThis ? ' is-switching' : ''}`,
                   'data-key': 'use:' + a.id,
-                  title: a.login
+                  // While a switch is under way, this one or another, Use waits for it.
+                  disabled: to !== null,
+                  'aria-busy': toThis ? 'true' : null,
+                  title: toThis
+                    ? `Switching to ${a.label}…`
+                    : a.login
                     ? `Use ${a.label} through Claude Code's own login (/login), so Remote Control works`
-                    : `Use ${a.label} in Claude Code`,
+                    : a.usageLogin
+                      ? `Use ${a.label}: its saved login goes into Claude Code's own login (/login), so Remote Control works`
+                      : `Use ${a.label} in Claude Code`,
                   onClick: (e) => {
                     e.stopPropagation();
                     send('use', a.id);
                   },
                 },
-                'Use',
+                toThis ? switchingLabel() : 'Use',
               ),
         ),
         a.current
@@ -663,8 +768,9 @@
 
   /** @param {Card} a */
   function nameText(a) {
-    const free = a.usageLogin ? `  ·  usage checked for free${a.usageEmail ? ` as ${a.usageEmail}` : ''}` : '';
-    return h('span', { class: 'name', title: `${a.label}  ·  ${a.tokenHint}${free}`, text: a.label });
+    const free = a.usageLogin ? `  ·  login saved${a.usageEmail ? ` as ${a.usageEmail}` : ''}: Remote Control, usage checked for free` : '';
+    const how = a.tokenHint ? `  ·  ${a.tokenHint}` : a.usageLogin ? '' : '  ·  no token and no saved login: sign in again';
+    return h('span', { class: 'name', title: `${a.label}${how}${free}`, text: a.label });
   }
 
   /** The name of the account being renamed, as a text box in its place. Enter saves, Escape cancels, leaving it saves. @param {Card} a */
@@ -857,12 +963,16 @@
     return h(
       'section',
       { class: 'empty' },
-      h('div', { class: 'empty-logo', 'aria-hidden': 'true' }, icon('logo')),
-      h('h2', { class: 'empty-title', text: 'No accounts yet' }),
-      h('p', {
-        class: 'empty-desc',
-        text: 'Add each Claude Code account once. When one runs out of usage, the next one takes over.',
-      }),
+      h('div', { class: 'empty-logo', 'aria-hidden': 'true' }, icon('people')),
+      h(
+        'div',
+        { class: 'empty-text' },
+        h('h2', { class: 'empty-title', text: 'No accounts yet' }),
+        h('p', {
+          class: 'empty-desc',
+          text: 'Add each Claude Code account once. When one runs out of usage, the next one takes over.',
+        }),
+      ),
       h(
         'div',
         { class: 'empty-actions' },
@@ -876,13 +986,7 @@
           },
           'Sign in with browser',
         ),
-      ),
-      h(
-        'div',
-        { class: 'empty-links' },
-        h('button', { class: 'link', 'data-key': 'empty-paste', onClick: () => send('addWithToken') }, 'Paste a token'),
-        h('span', { class: 'link-sep', 'aria-hidden': 'true', text: '·' }),
-        h('button', { class: 'link', 'data-key': 'empty-import', onClick: () => send('importCurrent') }, 'Import current token'),
+        h('button', { class: 'btn ghost wide', 'data-key': 'empty-paste', onClick: () => send('addWithToken') }, 'Paste a token'),
       ),
     );
   }
@@ -911,11 +1015,14 @@
     /** @type {Array<'-' | [string, string, keyof typeof ICONS, string?, boolean?]>} */
     const items = [];
     if (!inUse(a)) items.push(['Use this account', 'use', 'swap']);
-    items.push(['Rename…', 'rename', 'edit'], ['Update token…', 'updateToken', 'key']);
+    // An account added with a login only has no token: it can get one, for when its login cannot go into /login.
+    items.push(['Rename…', 'rename', 'edit'], [a.tokenHint ? 'Update token…' : 'Add a token…', 'updateToken', 'key']);
     items.push(a.login ? ['Unlink from /login', 'toggleLogin', 'link'] : ['This is my /login account', 'toggleLogin', 'link']);
-    // The account linked to /login already checks its usage through the login, for free.
-    if (a.usageLogin) items.push(['Stop free usage checks', 'usageSignOut', 'close']);
-    else if (!a.login) items.push(['Check usage for free (sign in)…', 'usageSignIn', 'external']);
+    // The account linked to /login is used through the login already, and checks its usage through it for free.
+    // Without a token, the saved login is all it signs in with: it is not removed apart from the account.
+    if (a.usageLogin) {
+      if (a.tokenHint) items.push(['Remove saved login', 'usageSignOut', 'close']);
+    } else if (!a.login) items.push([a.tokenHint ? 'Save a login for Remote Control…' : 'Sign in again…', 'usageSignIn', 'external']);
     items.push(a.enabled ? ['Disable', 'disable', 'ban'] : ['Enable', 'enable', 'check']);
     if (a.health === 'limited' || a.health === 'rejected') items.push(['Clear limit or error', 'clearStatus', 'reset']);
     items.push('-', ['Move up', 'moveUp', 'up', '', i === 0], ['Move down', 'moveDown', 'down', '', i === n - 1], '-', ['Remove…', 'remove', 'trash', 'danger']);
