@@ -21,10 +21,12 @@ import {
   isPlausibleToken,
   lastErrorLine,
   loginBlock,
+  loginCanMove,
   limitLabel,
   limitWindowMs,
   nameTakenBy,
   normalizeToken,
+  oldUsageLogins,
   overUntil,
   parseLoginInfo,
   parseSignInUrl,
@@ -268,6 +270,31 @@ test('an account added with a login only has no token, and is usable while it ha
   assert.equal(canSignIn(lost), false, 'login gone, no token');
   assert.equal(isAvailable(lost, now), false);
   assert.equal(pickNext([acc('a'), lost, loginOnly], 'a', now)?.id, 'l', 'skips an account with nothing to sign in with');
+});
+
+test('loginCanMove: a login saved by 0.5.3 or 0.5.4 stays for usage checks until the user agrees', () => {
+  // As 0.5.3 and 0.5.4 saved it: an email only, on an account with a token.
+  const old = acc('old', { usageLogin: { email: 'old@example.com' } });
+  assert.equal(loginCanMove(old), false, 'switches with its token, as before the upgrade');
+  assert.equal(loginCanMove(acc('yes', { usageLogin: { email: 'y@example.com', uuid: 'u-y', remote: true } })), true);
+  assert.equal(loginCanMove(acc('no', { usageLogin: { email: 'n@example.com', uuid: 'u-n', remote: false } })), false, 'kept for usage only');
+  // Added with its login only: there is no other way to use it.
+  assert.equal(loginCanMove(acc('l', { tokenHint: '', usageLogin: { email: 'l@example.com', uuid: 'u-l' } })), true);
+  assert.equal(loginCanMove(acc('t')), false, 'no saved login');
+});
+
+test('oldUsageLogins lists the accounts to ask about: a token and a login with no choice made', () => {
+  const list = [
+    acc('old', { usageLogin: { email: 'old@example.com' } }),
+    acc('asked', { usageLogin: { email: 'a@example.com', remote: false } }),
+    acc('remote', { usageLogin: { email: 'r@example.com', uuid: 'u-r', remote: true } }),
+    acc('loginOnly', { tokenHint: '', usageLogin: { email: 'l@example.com', uuid: 'u-l' } }),
+    acc('token'),
+  ];
+  assert.deepEqual(
+    oldUsageLogins(list).map((a) => a.id),
+    ['old'],
+  );
 });
 
 test('pickNext goes forward in list order, wraps, and skips unusable accounts', () => {

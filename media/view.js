@@ -11,7 +11,7 @@
    * @typedef {{ id: string, label: string, tokenHint: string, enabled: boolean, current: boolean,
    *   health: 'ready'|'limited'|'rejected'|'disabled', limitLabel?: string, limitType?: string, limitedUntil?: number,
    *   windowMs?: number, authError?: string, checking?: boolean, login?: boolean, loginActive?: boolean,
-   *   usageLogin?: boolean, usageEmail?: string, usage?: Usage }} Card
+   *   usageLogin?: boolean, usageEmail?: string, usageLoginRemote?: boolean, usage?: Usage }} Card
    * @typedef {{ until: number, label: string, type?: string | null, windowMs: number | null }} LoginLimit
    * @typedef {{ type?: string | null, until: number }} Limit
    * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string, hint?: string }} SignIn
@@ -727,7 +727,7 @@
                   'aria-label': `Use ${a.label}`,
                   title: a.login
                     ? `Use ${a.label} through Claude Code's own login (/login), so Remote Control works`
-                    : a.usageLogin
+                    : a.usageLoginRemote
                       ? `Use ${a.label}: its saved login goes into Claude Code's own login (/login), so Remote Control works`
                       : `Use ${a.label} in Claude Code`,
                   onClick: (e) => {
@@ -763,7 +763,9 @@
 
   /** @param {Card} a */
   function nameText(a) {
-    const free = a.usageLogin ? `  ·  login saved${a.usageEmail ? ` as ${a.usageEmail}` : ''}: Remote Control, usage checked for free` : '';
+    const free = a.usageLogin
+      ? `  ·  login saved${a.usageEmail ? ` as ${a.usageEmail}` : ''}: ${a.usageLoginRemote ? 'Remote Control, usage checked for free' : 'usage checked for free (switches with its token)'}`
+      : '';
     const how = a.tokenHint ? `  ·  ${a.tokenHint}` : a.usageLogin ? '' : '  ·  no token and no saved login: sign in again';
     return h('span', { class: 'name', title: `${a.label}${how}${free}`, text: a.label });
   }
@@ -1016,6 +1018,8 @@
     // The account linked to /login is used through the login already, and checks its usage through it for free.
     // Without a token, the saved login is all it signs in with: it is not removed apart from the account.
     if (a.usageLogin) {
+      // A login saved by 0.5.3 or 0.5.4 checks usage only, until the user lets it go into /login.
+      if (!a.usageLoginRemote) items.push(['Use saved login for Remote Control', 'loginForRemote', 'link']);
       if (a.tokenHint) items.push(['Remove saved login', 'usageSignOut', 'close']);
     } else if (!a.login) items.push([a.tokenHint ? 'Save a login for Remote Control…' : 'Sign in again…', 'usageSignIn', 'external']);
     items.push(a.enabled ? ['Disable', 'disable', 'ban'] : ['Enable', 'enable', 'check']);

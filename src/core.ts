@@ -27,9 +27,9 @@ export interface Account {
    * Signed in with `claude auth login` in a Claude Code config folder of its own: its usage is read there with /usage,
    * which costs no quota, and the login is moved into Claude Code's own login (/login) to use the account with Remote
    * Control (see moveLoginTo). email: the account that login signs in to, as Claude Code reported it; uuid: its Claude
-   * account id, from the saved login.
+   * account id, from the saved login. remote: whether the login may go into /login (see loginCanMove).
    */
-  usageLogin?: { email?: string; uuid?: string };
+  usageLogin?: { email?: string; uuid?: string; remote?: boolean };
 }
 
 /** A usage limit: until when (epoch ms), and the rateLimitType when Claude Code reported one. */
@@ -194,6 +194,23 @@ export function hasToken(a: Pick<Account, 'tokenHint'>): boolean {
  */
 export function canSignIn(a: Account): boolean {
   return hasToken(a) || !!a.usageLogin || !!a.login;
+}
+
+/**
+ * Whether switching to the account may move its saved login into Claude Code's own login (/login), which replaces the
+ * login /login has. usageLogin.remote says so once set: true where the login was saved for Remote Control, false where
+ * the user keeps it for usage checks only. Unset, the login was saved by 0.5.3 or 0.5.4, only to check usage, and the
+ * account switches with its token until the user agrees (see oldUsageLogins). An account without a token was added
+ * with its login, to be used through it.
+ */
+export function loginCanMove(a: Pick<Account, 'tokenHint' | 'usageLogin'>): boolean {
+  if (!a.usageLogin) return false;
+  return a.usageLogin.remote ?? !hasToken(a);
+}
+
+/** The accounts with a login saved by 0.5.3 or 0.5.4, only to check usage, not yet asked about (see loginCanMove). */
+export function oldUsageLogins(accounts: Account[]): Account[] {
+  return accounts.filter((a) => a.usageLogin && a.usageLogin.remote === undefined && hasToken(a));
 }
 
 export type Health = 'ready' | 'limited' | 'rejected' | 'disabled';

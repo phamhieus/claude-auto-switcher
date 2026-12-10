@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
-import { Account, formatTime, health, Health, isLimited, Limit, limitLabel, limitWindowMs, usageLabel, UsageWindow } from './core';
+import { Account, formatTime, health, Health, isLimited, Limit, limitLabel, limitWindowMs, loginCanMove, usageLabel, UsageWindow } from './core';
 import type { UsageVia } from './throttle';
 
 export interface SignInState {
@@ -105,6 +105,8 @@ interface Card {
   /** Signed in a second time to read its usage with /usage, for free; the email of that login. */
   usageLogin: boolean;
   usageEmail?: string;
+  /** Its saved login goes into /login when it is switched to, for Remote Control (see loginCanMove). */
+  usageLoginRemote: boolean;
   usage?: {
     windows: Array<{ key: string; label: string; percent: number; resetsAt?: number }>;
     fetchedAt?: number;
@@ -133,6 +135,7 @@ function card(a: Account, s: ViewState): Card {
     loginActive: !!a.login && s.using === 'login',
     usageLogin: !!a.usageLogin,
     usageEmail: a.usageLogin?.email,
+    usageLoginRemote: loginCanMove(a),
     usage: u
       ? {
           windows: liveWindows(u, s.now).map((w) => ({ ...w, label: usageLabel(w.key) })),
@@ -176,6 +179,7 @@ const COMMANDS: Record<string, string> = {
   toggleLogin: 'claudeAccounts.toggleLoginAccount',
   usageSignIn: 'claudeAccounts.usageSignIn',
   usageSignOut: 'claudeAccounts.usageSignOut',
+  loginForRemote: 'claudeAccounts.loginForRemote',
 };
 
 /** Add account with the way to get the token chosen in the view's Add account popup. */
