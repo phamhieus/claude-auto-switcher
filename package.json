@@ -309,12 +309,12 @@
           ],
           "enumDescriptions": [
             "In every VS Code window, once no Claude session there is in the middle of a turn, close and reopen Claude Code's session tabs, without a notification: they resume with the new token, and nothing else restarts. After a switch caused by a usage limit or a rejected token (auto-switch, Switch Account on the limit warning, Mark Out of Usage & Switch), the extensions restart instead in the windows where a chat stopped on it within the hour, so Claude Code continues that chat (claudeCode.continueAfterReload). An account you pick yourself only reopens the tabs: a stopped chat then waits for a message (\"continue\"). Chats in the side bar cannot be reopened this way: when one still runs on the old token once the tabs are reopened, the extensions restart, so Claude Code restarts it with the new one.",
-            "In every VS Code window, restart the extensions once no Claude session there is in the middle of a turn, without a notification. Claude Code reopens its sessions with the new token; the window, editors and terminals stay as they are.",
+            "In every VS Code window, restart the extensions after each account switch once no Claude session there is in the middle of a turn. Claude Code restores all open chats, including side-bar chats and unnamed tabs, with the new account. The window, editors and terminals stay as they are. This also restarts the other extensions.",
             "Like restartExtensions, but reload the whole window instead of only the extensions.",
             "Show a notification with New Chat and Reload Window buttons.",
             "Do nothing."
           ],
-          "default": "restartClaude",
+          "default": "restartExtensions",
           "description": "What to do after switching accounts. Open Claude sessions keep the old token until they restart."
         },
         "claudeAccounts.switchLogins": {

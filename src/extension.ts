@@ -692,7 +692,7 @@ class Controller implements vscode.Disposable {
   /**
    * Runs a switch, inside the switch queue, away from an account that ran out: a usage limit, a rejected token, an
    * account marked out of usage, or one blocked while another has usage again. Chats it stopped continue after the
-   * switch (see restartWhenIdle). Any other switch, an account picked by hand above all, only reopens Claude's tabs.
+   * switch in restartClaude mode (see restartWhenIdle). Other switches in that mode first reopen Claude's tabs.
    */
   private async forLimit<T>(run: () => Promise<T>): Promise<T> {
     this.limitSwitch = true;
@@ -1065,7 +1065,7 @@ class Controller implements vscode.Disposable {
 
   /**
    * What follows a switch, by claudeAccounts.afterSwitch. offerLogin: the switch went to an account token, so offer the login back.
-   * restartClaude (the default), restartExtensions and reloadWindow restart this window's Claude sessions once they finish
+   * restartExtensions (the default), restartClaude and reloadWindow restart this window's Claude sessions once they finish
    * their turn, saying nothing (see restartWhenIdle): the switch is in the log, and the status bar shows the new account.
    * Every switch is announced to the other windows, which follow their own afterSwitch (see onOtherWindowSwitched).
    */
@@ -1094,7 +1094,7 @@ class Controller implements vscode.Disposable {
   }
 
   private afterSwitchMode(): string {
-    return this.cfg().get<string>('afterSwitch', 'restartClaude');
+    return this.cfg().get<string>('afterSwitch', 'restartExtensions');
   }
 
   /**
@@ -1118,8 +1118,9 @@ class Controller implements vscode.Disposable {
    * itself (claudeCode.continueAfterReload), while a reopened tab waits for a message. It also restarts the extension
    * host when, the tabs reopened, a chat of this window still runs on the old account (chatsOnOldAccount): one in the
    * side bar is not a tab, and Claude Code offers no way to restart it but its own restart. Otherwise an account picked
-   * by hand does not restart the extension host. restartExtensions restarts the extension host (Claude Code reopens its
-   * sessions; the window, editors and terminals stay). reloadWindow reloads the whole window.
+   * by hand in restartClaude mode does not restart the extension host. The default, restartExtensions, always restarts
+   * the extension host (Claude Code restores all its chats, including side-bar chats and unnamed tabs; the window,
+   * editors and terminals stay). reloadWindow reloads the whole window.
    * It waits until no Claude session of this window is in the middle of a turn, so no answer is cut, and says nothing.
    * No restart loop: the error that caused a switch is older than lastSwitchAt, so it is ignored afterwards.
    */
