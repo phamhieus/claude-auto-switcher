@@ -2,7 +2,7 @@
 
 Keep several Claude Code accounts in VS Code and switch to the next one automatically when the account in use hits its usage limit.
 
-![The Accounts view: the account in use with its 5-hour and weekly usage, the auto-switch toggle and the list of accounts](docs/images/overview.png)
+![The Accounts view, dark and light: the account in use with its usage and whether Remote Control works, the auto-switch toggle and the list of accounts](docs/images/overview.png)
 
 > An independent, unofficial extension. Not made by or affiliated with Anthropic.
 
@@ -12,9 +12,10 @@ Keep several Claude Code accounts in VS Code and switch to the next one automati
 - **Switch back** when an account gets its usage back and the one in use is still blocked.
 - **Switch before the limit**, if you want: at a percent of the 5-hour or weekly usage you choose.
 - **Terminals too:** `claude` run in VS Code's terminals uses the account in use.
-- **Usage at a glance:** percent used and time to reset for every account, in the view and the status bar.
+- **Usage at a glance:** percent used and time to reset for every account, in the view and the status bar. A plan with only a weekly limit, such as Ultra, shows it as one large figure, with an **Ultra** tag.
+- **Remote Control at a glance:** under the account in use, the remote mark says Remote Control works; struck through, it does not, and clicking it switches to your `/login` account.
 - **Browser sign-in:** add an account without copying tokens by hand.
-- **All open chats reload:** after each account switch, every VS Code window restarts its extensions once Claude finishes its answer. Claude Code restores its chats on the new account, including chats in the side bar and unnamed tabs.
+- **All open chats reload:** after each account switch, every VS Code window restarts its extensions once Claude finishes its answer. Claude Code restores its chats on the new account, including chats in the side bar and unnamed tabs. While Claude is still answering, **Switch queued** says so.
 - **Picks up where it stopped:** a chat cut off by a usage limit carries on by itself on the new account, with no need to type "continue".
 - **Tokens stored encrypted** by your operating system.
 
@@ -23,13 +24,20 @@ Keep several Claude Code accounts in VS Code and switch to the next one automati
 - VS Code 1.94 or later, with the Claude Code extension.
 - The `claude` command, for sign-in and usage checks. If it is not on your PATH, the one that comes with the Claude Code extension is used.
 
+## Install and update
+
+- **From the Marketplace:** install [Claude Auto Switcher](https://marketplace.visualstudio.com/items?itemName=phamhieus.claude-auto-switcher), or search for it in the Extensions view. VS Code keeps it up to date.
+- **From a `.vsix` file:** in the Extensions view, choose **⋯ → Install from VSIX…** and pick the file. A newer file installed over the old one updates it; reload the window when VS Code asks.
+
+Your accounts, tokens and saved logins stay when you update.
+
 ## Quick start
 
 1. Open **Claude Accounts** in the activity bar.
 2. Click **Sign in with browser**, sign in and click **Authorize**. The account is named with its email; change the name if you like.
 3. Repeat for each account.
 4. Drag the rows to set the order: auto-switch tries them from top to bottom.
-5. Click **Use** on the account you want to start with.
+5. Point at the account you want to start with and click **Use**, or double-click it.
 
 Is your browser signed in to a different Claude account? Choose **Add account → Copy sign-in link** and open the link in a private window. You can also **Paste a token** you made with `claude setup-token`.
 
@@ -41,12 +49,12 @@ Is your browser signed in to a different Claude account? Choose **Add account �
 - VS Code's integrated terminals get the same variable, so `claude` run there uses the same account. New terminals get it at once; VS Code offers to relaunch the ones already open.
 - With `claudeAccounts.switchAtPercent` set, it also switches when the account in use reaches that percent of its 5-hour or weekly usage, to the next account whose usage is under it.
 - The extension watches Claude Code's transcripts. When a session reports a usage limit, it marks that account until the reset time and switches to the next ready account.
-- Claude Code reads the account only when a chat starts. By default, every account switch, manual or automatic, restarts the extensions in each VS Code window once no Claude chat there is mid-answer. Claude Code restores all open chats with the new account, including side-bar chats and unnamed tabs, so the switch does not depend on finding a tab by its title or detecting its process. This also restarts the other extensions; the window, editors and terminals stay open. A recently interrupted step can continue when `claudeCode.continueAfterReload` is on. Set `claudeAccounts.afterSwitch` to `restartClaude` if you prefer reopening named Claude tabs first, with an extension restart only for detected chats left on the old account or chats stopped by an account limit.
-- Usage is checked with `/usage`, which is free, for your `/login` account and any account with a saved login (**Save a login for Remote Control** in its **⋯** menu). For the other accounts it sends one tiny request, which costs a few tokens.
+- Claude Code reads the account only when a chat starts. By default, every account switch, manual or automatic, restarts the extensions in each VS Code window once no Claude chat there is mid-answer. Claude Code restores all open chats with the new account, including side-bar chats and unnamed tabs, so the switch does not depend on finding a tab by its title or detecting its process. This also restarts the other extensions; the window, editors and terminals stay open. New chats use the new account at once; while Claude is still answering, the window where you switched shows **Switch queued**, the others show it in the status bar, and it goes away when the chats restart. A recently interrupted step can continue when `claudeCode.continueAfterReload` is on. Set `claudeAccounts.afterSwitch` to `restartClaude` if you prefer reopening named Claude tabs first, with an extension restart only for detected chats left on the old account or chats stopped by an account limit.
+- Usage is checked with `/usage`, which is free, for your `/login` account and any account with a saved login (**Save a login for Remote Control** in its **⋯** menu). For the other accounts it sends one tiny request, which costs a few tokens. Refresh them all from the view's title bar, or one account with **Refresh usage** in its **⋯** menu.
 
 ## Remote Control
 
-Remote Control does not work with `setup-token` tokens: it needs a login. There are two ways to get one.
+Remote Control does not work with `setup-token` tokens: it needs a login. Under the account in use, the remote mark shows whether new chats have Remote Control; struck through, they do not. There are two ways to get it.
 
 **Save a login for each account** (Windows and Linux). Accounts added with the browser have one already. For accounts added with a token, choose **Save a login for Remote Control** in the account's **⋯** menu and sign in to that account in your browser. From then on, switching to the account, by hand or automatically, moves its login into Claude Code's own login (`/login`), so Remote Control works on it. The login that was in `/login` goes back to its own account first. Nothing opens in your browser when you switch.
 
@@ -57,7 +65,7 @@ Remote Control does not work with `setup-token` tokens: it needs a login. There 
 - It needs Claude Code to keep logins in a file, as it does on Windows and Linux. On macOS, or where Claude Code keeps logins in Credential Manager, the account's token is used instead.
 - Turn it off with `claudeAccounts.switchLogins`.
 
-**Or use Claude Code's own login as it is.** Choose **Use Claude Code Login**, under the account in use or from the status bar. If your `/login` account is also in the list, name it with its email, or choose **This is my /login account** in its **⋯** menu, so the two share one usage limit.
+**Or use Claude Code's own login as it is.** Click the struck-out remote mark under the account in use, or click the account in the status bar and choose **Claude Code login**. If your `/login` account is also in the list, name it with its email, or choose **This is my /login account** in its **⋯** menu, so the two share one usage limit.
 
 ## Shortcuts
 
@@ -92,6 +100,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 
 - **Still out of usage after a switch:** that chat started on the old account. With the default `claudeAccounts.afterSwitch: restartExtensions`, all open Claude chats reload once every Claude chat in the window finishes its answer (**Log** says which one it waits for). If you previously selected another mode, choose `restartExtensions` to reload all chats after each switch. A chat in another tool keeps the old account: start a new chat.
 - **A chat stopped by a limit did not carry on:** Claude Code can continue a stopped step after an extension restart, within an hour of the stop, at most twice per chat, and only with `claudeCode.continueAfterReload` on. In `restartClaude` mode, switching by hand only reopens tabs, so a stopped chat may need a message. Otherwise type "continue" in the chat.
+- **Remote Control says "Claude.ai login expired":** that chat started while an account token was in use, and keeps the token until it restarts, even after you switch to your `/login` account. Wait for the chats to restart after the switch (**Switch queued** shows while Claude finishes its answer), or run **Developer: Reload Window**.
 - **A Claude tab went missing after a switch:** run **Claude Code: Reopen Closed Session**. **Log** names the tab.
 - **`claude` in a VS Code terminal still uses the old account:** that terminal was open before the switch. Relaunch it from the warning on its tab, or open a new one.
 - **Token rejected:** choose **Update token…** in the account's **⋯** menu.
