@@ -156,6 +156,10 @@ class Controller implements vscode.Disposable {
   private restartForLimit = false;
   /** When the latest switch the restart follows happened: chats started before it run on the previous account. */
   private restartSince = 0;
+  /** A switch the restart follows was made in this window, not only announced by another one. */
+  private restartHere = false;
+  /** Shown while the restart after a switch waits for Claude to finish its turn (see showQueued). */
+  private queuedNotice?: { here: boolean; report: (message: string) => void; close: () => void };
   /** Set while a switch away from an account that ran out runs (see forLimit). */
   private limitSwitch = false;
   /** The targets of the switches under way, latest last: an account id, or SWITCHING_TO_LOGIN (see showSwitching). */
@@ -278,6 +282,7 @@ class Controller implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.closeQueued();
     this.signIn?.run.cancel();
     this.watcher?.dispose();
     for (const d of this.disposables) d.dispose();
@@ -1075,7 +1080,7 @@ class Controller implements vscode.Disposable {
     const told = this.broadcast.announce(limit);
     if (RESTART_MODES.has(mode)) {
       // After the signal is written: the restart would cut the write short.
-      void told.then(() => this.restartWhenIdle(limit));
+      void told.then(() => this.restartWhenIdle(limit, true));
       return;
     }
     if (mode !== 'notify') return;
@@ -1106,7 +1111,7 @@ class Controller implements vscode.Disposable {
   private onOtherWindowSwitched(limit: boolean): void {
     if (!RESTART_MODES.has(this.afterSwitchMode())) return;
     this.log.info(limit ? 'Another window switched accounts, away from one that ran out.' : 'Another window switched accounts.');
-    this.restartWhenIdle(limit);
+    this.restartWhenIdle(limit, false);
   }
 
   /**
@@ -1124,10 +1129,13 @@ class Controller implements vscode.Disposable {
    * It waits until no Claude session of this window is in the middle of a turn, so no answer is cut, and says nothing.
    * No restart loop: the error that caused a switch is older than lastSwitchAt, so it is ignored afterwards.
    */
-  private restartWhenIdle(limit: boolean): void {
+  private restartWhenIdle(limit: boolean, here: boolean): void {
     // A restart already waiting runs on the latest token; one switch that ran out among them lets stopped chats continue.
     this.restartForLimit ||= limit;
     this.restartSince = Date.now();
+    this.restartHere ||= here;
+    // Queued already: name the newest account. A notice shown only in the status bar comes up as one, here.
+    if (this.queuedNotice) this.showQueued();
     if (this.restartTimer !== undefined) return;
     const busy = new BusySessions(this.projectsDir());
     const owns = (cwd: string | undefined) => this.ownsCwd(cwd);
@@ -1139,6 +1147,7 @@ class Controller implements vscode.Disposable {
       if (!RESTART_MODES.has(mode)) {
         this.restartTimer = undefined;
         this.restartForLimit = false;
+        this.closeQueued();
         this.log.info(`No restart: claudeAccounts.afterSwitch is now "${mode}".`);
         return;
       }
@@ -1148,9 +1157,11 @@ class Controller implements vscode.Disposable {
           const names = working.map((f) => path.basename(f, '.jsonl')).join(', ');
           this.log.info(`Restart waits for ${working.length === 1 ? 'a Claude session' : `${working.length} Claude sessions`} of this window to finish its turn: ${names}`);
         }
+        this.showQueued();
         this.restartTimer = setTimeout(() => void attempt(), RESTART_POLL_MS);
         return;
       }
+      this.closeQueued();
       const limit = this.restartForLimit;
       this.restartForLimit = false;
       if (mode === 'restartClaude' && escalate) mode = 'restartExtensions';
@@ -1191,6 +1202,57 @@ class Controller implements vscode.Disposable {
       }, 15_000);
     };
     this.restartTimer = setTimeout(() => void attempt(), 0);
+  }
+
+  /**
+   * Says that a switch is queued while the restart after it waits for Claude to finish its turn: the open chats move to the
+   * new account then, while new ones use it already. A notification in the window where the switch was made, which goes
+   * away when the restart starts; the status bar in the others. Called again, it names the newest account.
+   */
+  private showQueued(): void {
+    const here = this.restartHere;
+    const to = this.newChatsAccount();
+    const message = here
+      ? `Claude is still working. Open chats switch to ${to} once it finishes the current task; new chats use it already.`
+      : `waiting for Claude to finish, then chats switch to ${to}`;
+    if (this.queuedNotice && this.queuedNotice.here === here) {
+      this.queuedNotice.report(message);
+      return;
+    }
+    this.queuedNotice?.close(); // shown in the other place: it comes up again here
+    let report: (m: string) => void = () => undefined;
+    let close: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => (close = resolve));
+    let last = message;
+    this.queuedNotice = {
+      here,
+      report: (m: string) => {
+        last = m;
+        report(m);
+      },
+      close: () => close(),
+    };
+    void vscode.window.withProgress(
+      { location: here ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window, title: 'Switch queued' },
+      (progress) => {
+        report = (m) => progress.report({ message: m });
+        report(last);
+        return done;
+      },
+    );
+  }
+
+  /** Takes away the notice that a switch is queued (see showQueued). */
+  private closeQueued(): void {
+    this.queuedNotice?.close();
+    this.queuedNotice = undefined;
+    this.restartHere = false;
+  }
+
+  /** The account new Claude chats use, as the user knows it. */
+  private newChatsAccount(): string {
+    const a = this.store.get(this.currentId ?? '') ?? (this.settingToken() ? undefined : this.loginAccount());
+    return a ? `"${a.label}"` : "Claude Code's own login";
   }
 
   /**
