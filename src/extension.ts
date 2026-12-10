@@ -47,6 +47,7 @@ import {
 import { SwitchBroadcast } from './broadcast';
 import { BusySessions } from './busy';
 import { bundledClaudeDir, claudeFallbackDir, claudeOnPath, pathKey, setClaudeFallbackDir } from './claudePath';
+import { claudeChatsOf } from './claudeChats';
 import { canReopenClaudeTabs, reopenClaudeTabs } from './claudeTabs';
 import { afterCheck, nextCheckAt, UsageVia } from './throttle';
 import { findVsCodeConsoleHost, LoginRun, setVsCodeConsoleHost, SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
@@ -80,6 +81,10 @@ const USAGE_LOADING_CONTEXT = 'claudeAccounts.usageLoading';
 const RECENT_EVENT_MS = 10 * 60 * 1000;
 /** While a restart after a switch waits for Claude sessions to finish their turn, they are checked this often. */
 const RESTART_POLL_MS = 5_000;
+/** How long the claude process of a Claude tab just closed may take to end: looked at sooner, it seems still open. */
+const CLOSED_CHAT_EXIT_MS = 3_000;
+/** The button that offers to reload the window. */
+const RELOAD_WINDOW = 'Reload Window';
 /** What switchingTo holds while a switch goes to Claude Code's own login with no account linked to it. */
 const SWITCHING_TO_LOGIN = '/login';
 /** claudeAccounts.afterSwitch values that restart Claude sessions after a switch (see restartWhenIdle). */
@@ -151,6 +156,8 @@ class Controller implements vscode.Disposable {
   private restartTimer?: NodeJS.Timeout;
   /** The restart waiting follows a switch away from an account that ran out, here or in another window (see restartWhenIdle). */
   private restartForLimit = false;
+  /** When the latest switch the restart follows happened: chats started before it run on the previous account. */
+  private restartSince = 0;
   /** Set while a switch away from an account that ran out runs (see forLimit). */
   private limitSwitch = false;
   /** The targets of the switches under way, latest last: an account id, or SWITCHING_TO_LOGIN (see showSwitching). */
@@ -1119,6 +1126,7 @@ class Controller implements vscode.Disposable {
   private restartWhenIdle(limit: boolean): void {
     // A restart already waiting runs on the latest token; one switch that ran out among them lets stopped chats continue.
     this.restartForLimit ||= limit;
+    this.restartSince = Date.now();
     if (this.restartTimer !== undefined) return;
     const busy = new BusySessions(this.projectsDir());
     const owns = (cwd: string | undefined) => this.ownsCwd(cwd);
@@ -1145,8 +1153,10 @@ class Controller implements vscode.Disposable {
       if (mode === 'restartClaude') {
         const stopped = limit ? await busy.stopped(owns).catch(() => []) : [];
         if (!stopped.length) {
+          const since = this.restartSince;
           await this.reopenClaudeSessions(busy, owns);
           this.restartTimer = undefined;
+          void this.offerReloadForOldChats(busy, owns, since);
           return;
         }
         const names = stopped.map((f) => path.basename(f, '.jsonl')).join(', ');
@@ -1199,6 +1209,42 @@ class Controller implements vscode.Disposable {
         `${stopped.length === 1 ? 'A Claude session' : `${stopped.length} Claude sessions`} of this window stopped on the old account's limit: send ${stopped.length === 1 ? 'it' : 'them'} a message (for example "continue") to go on.`,
       );
     }
+  }
+
+  /**
+   * After restartClaude: the chats of this window it could not restart (in the side bar, not tabs) still run on the
+   * account they started with, Remote Control included. They are found by their claude processes, which this extension
+   * host started before the switch (since). Offers to reload the window, which restarts them on the new account once no
+   * Claude session of it is in the middle of a turn. Nothing when a newer switch came meanwhile: its own restart looks.
+   */
+  private async offerReloadForOldChats(busy: BusySessions, owns: (cwd: string | undefined) => boolean, since: number): Promise<void> {
+    // The processes of the tabs just closed take a moment to end.
+    await new Promise((r) => setTimeout(r, CLOSED_CHAT_EXIT_MS));
+    const old = (await claudeChatsOf(process.pid)).filter((c) => c.startedAt < since);
+    if (!old.length || since !== this.restartSince) return;
+    const one = old.length === 1;
+    this.log.info(
+      `${one ? 'A Claude chat' : `${old.length} Claude chats`} of this window could not restart, in the side bar: ${one ? 'it runs' : 'they run'} on the previous account, Remote Control included, until the window reloads (claude process ${old.map((c) => c.pid).join(', ')}).`,
+    );
+    const pick = await vscode.window.showInformationMessage(
+      `${one ? 'A Claude chat in the side bar still runs' : `${old.length} Claude chats in the side bar still run`} on the previous account, Remote Control included. Reload the window to move ${one ? 'it' : 'them'} to the new one.`,
+      RELOAD_WINDOW,
+    );
+    if (pick === RELOAD_WINDOW && since === this.restartSince) await this.reloadWhenIdle(busy, owns);
+  }
+
+  /** Reloads the window once no Claude session of it is in the middle of a turn, so no answer is cut. */
+  private async reloadWhenIdle(busy: BusySessions, owns: (cwd: string | undefined) => boolean): Promise<void> {
+    let status: vscode.Disposable | undefined;
+    while ((await busy.working(owns).catch(() => [])).length) {
+      if (!status) {
+        this.log.info('The window reloads once Claude finishes its turn.');
+        status = vscode.window.setStatusBarMessage('$(sync~spin) Reloading once Claude finishes its turn…');
+      }
+      await new Promise((r) => setTimeout(r, RESTART_POLL_MS));
+    }
+    status?.dispose();
+    await vscode.commands.executeCommand('workbench.action.reloadWindow');
   }
 
   /** Switches to the next available account (step -1: the previous one), or explains why there is none. */

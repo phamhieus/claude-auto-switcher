@@ -90,7 +90,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 
 ## Troubleshooting
 
-- **Still out of usage after a switch:** that chat started on the old account. It restarts once every Claude chat in the window finishes its answer (**Log** says which one it waits for). A chat in the side bar or in another tool keeps the old account: start a new chat.
+- **Still out of usage after a switch:** that chat started on the old account. It restarts once every Claude chat in the window finishes its answer (**Log** says which one it waits for). A chat in the side bar is not a tab, so it cannot be reopened: it keeps the old account, Remote Control included, and you are offered **Reload Window**, which waits for Claude to finish its answer. A chat in another tool keeps the old account too: start a new chat.
 - **A chat stopped by a limit did not carry on:** Claude Code continues a stopped step only after a switch caused by the limit (not one you pick yourself), within an hour of the stop, at most twice per chat, and only with `claudeCode.continueAfterReload` on. Otherwise type "continue" in the chat.
 - **A Claude tab went missing after a switch:** run **Claude Code: Reopen Closed Session**. **Log** names the tab.
 - **`claude` in a VS Code terminal still uses the old account:** that terminal was open before the switch. Relaunch it from the warning on its tab, or open a new one.
