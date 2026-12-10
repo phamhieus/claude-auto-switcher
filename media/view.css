@@ -778,34 +778,24 @@ button {
   display: flex;
   align-items: center;
   flex: none;
-  gap: 2px;
+  gap: 4px;
 }
 
-/* Refresh and Use float over the end of the row text, so they take no room while hidden. */
-.card-end .row-actions {
-  position: absolute;
-  right: calc(100% + 4px);
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.row-actions > * {
+/* Use keeps its room in the row and shows on hover or focus. */
+.card-end .use {
   visibility: hidden;
   opacity: 0;
-  transition: opacity 0.15s ease, visibility 0.15s;
+  transition: opacity 0.15s ease, visibility 0.15s, background 0.15s ease;
 }
 
-.card:hover .row-actions > *,
-.card:focus-within .row-actions > * {
+.card:hover .card-end .use,
+.card:focus-within .card-end .use {
   visibility: visible;
   opacity: 1;
 }
 
-/* Renaming: they would cover the text box and the /login tag. */
-.card:has(.name-input) .row-actions {
+/* Renaming: the text box takes its room. */
+.card:has(.name-input) .card-end .use {
   display: none;
 }
 
@@ -871,15 +861,6 @@ button {
   }
 }
 
-/* Opaque, so the row text under it does not show through. */
-.row-actions .row-refresh {
-  background: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
-}
-
-.row-actions .row-refresh:hover {
-  background: color-mix(in srgb, var(--fg) 10%, var(--bg));
-}
-
 /* ------------------------------------------------------------ buttons and links */
 
 .btn {
@@ -908,15 +889,24 @@ button {
   opacity: 0.88;
 }
 
-.btn.secondary,
-.card-end .use {
+.btn.secondary {
   background: var(--vscode-button-secondaryBackground, var(--fill));
   color: var(--vscode-button-secondaryForeground, var(--fg));
 }
 
-.btn.secondary:hover,
-.card-end .use:hover {
+.btn.secondary:hover {
   background: var(--vscode-button-secondaryHoverBackground, var(--track));
+}
+
+/* Use in a row: a quiet fill, no border. */
+.card-end .use {
+  border: 0;
+  background: var(--fill);
+  color: var(--fg);
+}
+
+.card-end .use:hover {
+  background: var(--track);
 }
 
 .btn.ghost {

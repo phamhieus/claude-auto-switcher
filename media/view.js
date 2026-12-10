@@ -726,49 +726,29 @@
       h(
         'div',
         { class: 'card-end' },
-        // Shown on hover or focus, floating over the end of the row text. Hidden while a check runs: the bar under the row shows it.
-        h(
-          'span',
-          { class: 'row-actions' },
-          a.checking || toThis
-            ? null
-            : h(
-                'button',
-                {
-                  class: 'icon-btn row-refresh',
-                  'data-key': 'refresh:' + a.id,
-                  title: `Refresh usage of ${a.label}`,
-                  'aria-label': `Refresh usage of ${a.label}`,
-                  onClick: (e) => {
-                    e.stopPropagation();
-                    send('refreshUsage', a.id);
-                  },
-                  onDblclick: (e) => e.stopPropagation(), // a double click on the card switches to the account
+        // Before the menu button, its room kept and shown on hover or focus, so the row text does not move.
+        // While a switch is under way, this one or another, no row offers Use: the line under the name shows the switch.
+        using || to !== null
+          ? null
+          : h(
+              'button',
+              {
+                class: 'btn small use',
+                'data-key': 'use:' + a.id,
+                'aria-label': `Use ${a.label}`,
+                title: a.login
+                  ? `Use ${a.label} through Claude Code's own login (/login), so Remote Control works`
+                  : a.usageLoginRemote
+                    ? `Use ${a.label}: its saved login goes into Claude Code's own login (/login), so Remote Control works`
+                    : `Use ${a.label} in Claude Code`,
+                onClick: (e) => {
+                  e.stopPropagation();
+                  send('use', a.id);
                 },
-                icon('refresh'),
-              ),
-          // While a switch is under way, this one or another, no row offers Use: the line under the name shows the switch.
-          using || to !== null
-            ? null
-            : h(
-                'button',
-                {
-                  class: 'btn small use',
-                  'data-key': 'use:' + a.id,
-                  'aria-label': `Use ${a.label}`,
-                  title: a.login
-                    ? `Use ${a.label} through Claude Code's own login (/login), so Remote Control works`
-                    : a.usageLoginRemote
-                      ? `Use ${a.label}: its saved login goes into Claude Code's own login (/login), so Remote Control works`
-                      : `Use ${a.label} in Claude Code`,
-                  onClick: (e) => {
-                    e.stopPropagation();
-                    send('use', a.id);
-                  },
-                },
-                'Use',
-              ),
-        ),
+                onDblclick: (e) => e.stopPropagation(), // a double click on the card switches to the account
+              },
+              'Use',
+            ),
         h(
           'button',
           {
@@ -1043,6 +1023,7 @@
     /** @type {Array<'-' | [string, string, keyof typeof ICONS, string?, boolean?]>} */
     const items = [];
     if (!inUse(a)) items.push(['Use this account', 'use', 'swap']);
+    items.push(['Refresh usage', 'refreshUsage', 'refresh', '', a.checking]);
     // An account added with a login only has no token: it can get one, for when its login cannot go into /login.
     items.push(['Rename…', 'rename', 'edit'], [a.tokenHint ? 'Update token…' : 'Add a token…', 'updateToken', 'key']);
     items.push(a.login ? ['Unlink from /login', 'toggleLogin', 'link'] : ['This is my /login account', 'toggleLogin', 'link']);
