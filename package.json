@@ -2,7 +2,7 @@
   "name": "claude-auto-switcher",
   "displayName": "Claude Auto Switcher",
   "description": "Keep several Claude Code accounts, sign in with your browser, pick the one in use, and switch automatically when one runs out of usage.",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "publisher": "phamhieus",
   "license": "MIT",
   "repository": {
