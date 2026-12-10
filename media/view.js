@@ -11,13 +11,13 @@
    * @typedef {{ id: string, label: string, tokenHint: string, enabled: boolean, current: boolean,
    *   health: 'ready'|'limited'|'rejected'|'disabled', limitLabel?: string, limitType?: string, limitedUntil?: number,
    *   windowMs?: number, authError?: string, checking?: boolean, login?: boolean, loginActive?: boolean,
-   *   usageLogin?: boolean, usageEmail?: string, usageLoginRemote?: boolean, usage?: Usage }} Card
+   *   usageLogin?: boolean, usageEmail?: string, usageLoginRemote?: boolean, plan?: string, usage?: Usage }} Card
    * @typedef {{ until: number, label: string, type?: string | null, windowMs: number | null }} LoginLimit
    * @typedef {{ type?: string | null, until: number }} Limit
    * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string, hint?: string }} SignIn
    * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean,
    *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
-   *   loginSignedOut?: boolean, version?: string, switching?: string | null }} State
+   *   loginSignedOut?: boolean, version?: string, switching?: string | null, loginPlan?: string | null }} State
    * @typedef {{ id: string, value: string, fresh?: boolean, suggested?: string }} Editing
    */
 
@@ -237,31 +237,53 @@
 
   /**
    * The usage of the account in use, two windows to a row: each its name, how much is used, a bar, and when it resets.
-   * The window whose limit was reached counts down to when usage comes back instead.
+   * A plan with one window only (Ultra: a weekly limit) shows it large, beside its name and when it resets. The window
+   * whose limit was reached counts down to when usage comes back instead.
    * @param {Card} a @param {Limit | null} lim
    */
   function heroUsage(a, lim) {
     const u = a.usage;
     if (!u || !u.windows.length) return h('div', { class: 'usage-empty', text: usageProblem(u) || 'No usage data yet' });
     const read = u.fetchedAt ? `. Read at ${clock(u.fetchedAt)}` : '';
+    /** @param {UsageWindow} w */
+    const title = (w) => `${w.label}: ${Math.round(w.percent)}% used${w.resetsAt ? `, resets ${clock(w.resetsAt)}` : ''}${read}`;
+    if (u.windows.length === 1) {
+      const w = u.windows[0];
+      return h(
+        'div',
+        { class: `win-one lvl-${level(w.percent)}`, title: title(w) },
+        h(
+          'div',
+          { class: 'win-one-top' },
+          h('span', { class: 'win-big' }, String(Math.round(w.percent)), h('span', { class: 'win-big-unit', text: '%' })),
+          h('div', { class: 'win-one-side' }, h('span', { class: 'win-one-label', text: `${w.label} usage` }), winFoot(w, lim)),
+        ),
+        h('div', { class: 'bar bar-big' }, h('div', { class: 'bar-fill', style: { '--p': `${w.percent}%` } })),
+      );
+    }
     return h(
       'div',
       { class: 'wins' },
-      u.windows.map((w) => {
-        const back = lim && lim.type === w.key ? lim.until : 0;
-        return h(
+      u.windows.map((w) =>
+        h(
           'div',
-          { class: `win lvl-${level(w.percent)}`, title: `${w.label}: ${Math.round(w.percent)}% used${w.resetsAt ? `, resets ${clock(w.resetsAt)}` : ''}${read}` },
+          { class: `win lvl-${level(w.percent)}`, title: title(w) },
           h('span', { class: 'win-label', text: w.label }),
           h('span', { class: 'win-value' }, String(Math.round(w.percent)), h('span', { class: 'win-unit', text: '%' })),
           h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { '--p': `${w.percent}%` } })),
-          h(
-            'span',
-            { class: `win-foot${back ? ' back' : ''}` },
-            back ? countdown(back, 'Back in ') : w.resetsAt ? countdown(w.resetsAt, 'Resets in ') : w.percent > 0 ? 'Reset time unknown' : 'Not started',
-          ),
-        );
-      }),
+          winFoot(w, lim),
+        ),
+      ),
+    );
+  }
+
+  /** When a window resets, or for the window whose limit was reached, when usage comes back. @param {UsageWindow} w @param {Limit | null} lim */
+  function winFoot(w, lim) {
+    const back = lim && lim.type === w.key ? lim.until : 0;
+    return h(
+      'span',
+      { class: `win-foot${back ? ' back' : ''}` },
+      back ? countdown(back, 'Back in ') : w.resetsAt ? countdown(w.resetsAt, 'Resets in ') : w.percent > 0 ? 'Reset time unknown' : 'Not started',
     );
   }
 
@@ -454,6 +476,15 @@
   }
 
   /**
+   * The plan, when it is Ultra: its only usage limit is weekly, which the chip explains. Other plans show none.
+   * @param {string | null | undefined} plan
+   */
+  function planChip(plan) {
+    if (!plan || !/ultra/i.test(plan)) return null;
+    return h('span', { class: 'chip', title: 'Claude Ultra plan: one weekly usage limit, no 5-hour limit.' }, 'Ultra');
+  }
+
+  /**
    * Whether Remote Control works: only through Claude Code's own login. Off, it is a button that switches to the login,
    * unless canSwitch is false.
    * @param {boolean} on @param {boolean} [canSwitch]
@@ -486,7 +517,7 @@
     const lim = cur.health === 'limited' && cur.limitedUntil ? { type: cur.limitType, until: cur.limitedUntil } : null;
     const email = cur.usageEmail && !sameName(cur.usageEmail, cur.label) ? cur.usageEmail : '';
     return [
-      identity(cur, cur.label, email || `Token ${cur.tokenHint}`, `${cur.label}  ·  ${cur.tokenHint}`, [statusChip(cur.health), viaChip(false), remoteChip(false)]),
+      identity(cur, cur.label, email || `Token ${cur.tokenHint}`, `${cur.label}  ·  ${cur.tokenHint}`, [statusChip(cur.health), viaChip(false), planChip(cur.plan), remoteChip(false)]),
       // A limit no usage window shows gets a note of its own; otherwise that window counts down.
       lim && !limitWindow(cur, lim) ? limitNote(cur) : null,
       cur.health === 'rejected' ? h('div', { class: 'now-note', text: cur.authError || REJECTED }) : null,
@@ -568,7 +599,7 @@
     const limit = lim ? { type: lim.type, until: lim.until } : null;
     const email = s.loginEmail || '';
     const name = s.loginName || '';
-    const chips = [statusChip(lim ? 'limited' : 'ready'), viaChip(true), remoteChip(!s.loginSignedOut, false)];
+    const chips = [statusChip(lim ? 'limited' : 'ready'), viaChip(true), planChip(l?.plan ?? s.loginPlan), remoteChip(!s.loginSignedOut, false)];
     const note = s.loginSignedOut
       ? h('div', { class: 'now-note', text: 'Nobody is signed in to Claude Code. Run /login in a Claude chat.' })
       : lim && limit && !(l && limitWindow(l, limit))

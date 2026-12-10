@@ -182,6 +182,10 @@ class Controller implements vscode.Disposable {
    * at once; Claude Code's global config may name the previous account for a while. Undefined where it is not readable.
    */
   private mainLoginUuid: string | undefined;
+  /** The plan of the login in /login (subscriptionType in its saved login), where it is readable. */
+  private mainLoginPlan: string | undefined;
+  /** The plan of each account's saved login, by account id (see refreshPlans). */
+  private readonly savedPlans: Record<string, string> = {};
   /** Looking into or asking about logins saved by 0.5.3 or 0.5.4 (see askAboutOldLogins). */
   private oldLoginsAsking = false;
 
@@ -293,6 +297,8 @@ class Controller implements vscode.Disposable {
       loginSignedOut: this.loginInfo === null,
       version: String(this.ctx.extension.packageJSON.version ?? ''),
       switching: this.switchingTo.at(-1),
+      plans: Object.fromEntries(this.store.list().map((a) => [a.id, this.planOf(a)])),
+      loginPlan: this.mainLoginPlan,
     };
   }
 
@@ -363,10 +369,40 @@ class Controller implements vscode.Disposable {
 
   /** Reads which Claude account the login in /login belongs to, from the saved login (see mainLoginUuid). */
   private async refreshMainLogin(): Promise<void> {
-    const uuid = (await readStoredLogin(this.claudeConfigDir()))?.accountUuid;
-    if (uuid === this.mainLoginUuid) return;
-    this.mainLoginUuid = uuid;
+    const login = await readStoredLogin(this.claudeConfigDir());
+    if (login?.accountUuid === this.mainLoginUuid && login?.subscriptionType === this.mainLoginPlan) return;
+    this.mainLoginUuid = login?.accountUuid;
+    this.mainLoginPlan = login?.subscriptionType;
     this.render();
+  }
+
+  /**
+   * Reads the plan of each saved login from its folder (subscriptionType in .credentials.json), for the view: an Ultra
+   * plan has a weekly limit only, which the view says. Where Claude Code keeps logins out of files, none is known.
+   */
+  private async refreshPlans(): Promise<void> {
+    let changed = false;
+    const seen = new Set<string>();
+    for (const a of this.store.list()) {
+      if (!a.usageLogin) continue;
+      seen.add(a.id);
+      const plan = (await readStoredLogin(this.usageLoginDir(a.id)))?.subscriptionType;
+      if (plan === this.savedPlans[a.id]) continue;
+      if (plan) this.savedPlans[a.id] = plan;
+      else delete this.savedPlans[a.id];
+      changed = true;
+    }
+    for (const id of Object.keys(this.savedPlans)) {
+      if (seen.has(id)) continue;
+      delete this.savedPlans[id];
+      changed = true;
+    }
+    if (changed) this.render();
+  }
+
+  /** The plan of the account, from the login it is used or read through: /login's, else its saved login's. */
+  private planOf(a: Account): string | undefined {
+    return this.usesLogin(a) || this.loginIsInMain(a) ? this.mainLoginPlan : this.savedPlans[a.id];
   }
 
   /** After the account in use was linked to the login: new sessions move from its token to the login. */
@@ -1308,6 +1344,7 @@ class Controller implements vscode.Disposable {
   private async tick(): Promise<void> {
     await this.refreshLoginInfo();
     await this.refreshMainLogin();
+    await this.refreshPlans();
     this.render();
     if (vscode.window.state.focused) void this.refreshUsage(false);
     if (this.ticking || !vscode.window.state.focused) return;

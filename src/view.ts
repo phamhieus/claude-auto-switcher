@@ -55,6 +55,10 @@ export interface ViewState {
   version: string;
   /** A switch under way: the account it goes to, or '/login' for Claude Code's own login with no account linked. */
   switching?: string;
+  /** Each account's plan (subscriptionType of the login it is used or read through), where known. */
+  plans: Record<string, string | undefined>;
+  /** The plan of the login in /login, where known. */
+  loginPlan?: string;
 }
 
 /** The usage windows still current: a window whose reset time has passed is back at 0%. */
@@ -107,6 +111,8 @@ interface Card {
   usageEmail?: string;
   /** Its saved login goes into /login when it is switched to, for Remote Control (see loginCanMove). */
   usageLoginRemote: boolean;
+  /** Its plan, as Claude Code saved it with the login (subscriptionType), where known. */
+  plan?: string;
   usage?: {
     windows: Array<{ key: string; label: string; percent: number; resetsAt?: number }>;
     fetchedAt?: number;
@@ -136,6 +142,7 @@ function card(a: Account, s: ViewState): Card {
     usageLogin: !!a.usageLogin,
     usageEmail: a.usageLogin?.email,
     usageLoginRemote: loginCanMove(a),
+    plan: s.plans[a.id],
     usage: u
       ? {
           windows: liveWindows(u, s.now).map((w) => ({ ...w, label: usageLabel(w.key) })),
@@ -266,6 +273,7 @@ export class AccountsView implements vscode.WebviewViewProvider {
       loginSignedOut: s.loginSignedOut,
       version: s.version,
       switching: s.switching ?? null,
+      loginPlan: s.loginPlan ?? null,
       loginLimit: s.loginBlock
         ? {
             until: s.loginBlock.until,
