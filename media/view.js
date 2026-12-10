@@ -193,15 +193,16 @@
   // ------------------------------------------------------------------ pieces
 
   /**
-   * Initials on a neutral disc; the large one carries a status dot.
-   * @param {{ label: string, health: Card['health'] }} a @param {boolean} [large]
+   * Initials on a neutral disc. The large one carries a status dot; in the list, only the account in use does, and
+   * inUse is what its dot says on hover.
+   * @param {{ label: string, health: Card['health'] }} a @param {boolean} [large] @param {string | null} [inUse]
    */
-  function avatar(a, large) {
+  function avatar(a, large, inUse) {
     return h(
       'span',
       { class: `avatar${large ? ' lg' : ''}`, 'aria-hidden': 'true' },
       initials(a.label),
-      large ? h('span', { class: `avatar-dot ${HEALTH[a.health].tone}` }) : null,
+      large || inUse ? h('span', { class: `avatar-dot ${HEALTH[a.health].tone}`, title: inUse || null }) : null,
     );
   }
 
@@ -235,8 +236,8 @@
   const limitWindow = (a, lim) => (lim.type ? a.usage?.windows.find((w) => w.key === lim.type) : undefined);
 
   /**
-   * The usage of the account in use, one row per window: its name, when it resets and how much is used, over a bar. The
-   * window whose limit was reached counts down to when usage comes back instead.
+   * The usage of the account in use, two windows to a row: each its name, how much is used, a bar, and when it resets.
+   * The window whose limit was reached counts down to when usage comes back instead.
    * @param {Card} a @param {Limit | null} lim
    */
   function heroUsage(a, lim) {
@@ -251,25 +252,22 @@
         return h(
           'div',
           { class: `win lvl-${level(w.percent)}`, title: `${w.label}: ${Math.round(w.percent)}% used${w.resetsAt ? `, resets ${clock(w.resetsAt)}` : ''}${read}` },
-          h(
-            'div',
-            { class: 'win-head' },
-            h('span', { class: 'win-label', text: w.label }),
-            h(
-              'span',
-              { class: `win-foot${back ? ' back' : ''}` },
-              back ? countdown(back, 'back in ') : w.resetsAt ? countdown(w.resetsAt, 'resets in ') : w.percent > 0 ? 'reset time unknown' : 'not started',
-            ),
-            h('span', { class: 'win-value' }, String(Math.round(w.percent)), h('span', { class: 'win-unit', text: '%' })),
-          ),
+          h('span', { class: 'win-label', text: w.label }),
+          h('span', { class: 'win-value' }, String(Math.round(w.percent)), h('span', { class: 'win-unit', text: '%' })),
           h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { '--p': `${w.percent}%` } })),
+          h(
+            'span',
+            { class: `win-foot${back ? ' back' : ''}` },
+            back ? countdown(back, 'Back in ') : w.resetsAt ? countdown(w.resetsAt, 'Resets in ') : w.percent > 0 ? 'Reset time unknown' : 'Not started',
+          ),
         );
       }),
     );
   }
 
-  /** One line under an account's name: its usage ("5h 62% · 7d 24%"), or what is wrong with it. @param {Card} a */
+  /** One line under an account's name: its usage ("5h 62% · 7d 24%"), what is wrong with it, or the switch to it under way. @param {Card} a */
   function rowStatus(a) {
+    if (switchingTo() === a.id) return h('div', { class: 'row-sub switching' }, icon('loader'), h('span', { class: 'row-sub-text', text: 'Switching…' }));
     if (a.health === 'limited' && a.limitedUntil) {
       return h('div', { class: 'row-sub warn' }, `${cap(a.limitLabel || 'limited')} · `, countdown(a.limitedUntil, 'back in '));
     }
@@ -414,7 +412,8 @@
       'section',
       { class: 'now', 'aria-label': 'Account in use' },
       cur ? accountHero(cur) : s.using === 'login' ? loginHero(s) : noAccountHero(),
-      out && !s.autoSwitch ? suggestion(others) : null,
+      // Not while a switch is under way: the row of the account it goes to shows it.
+      out && !s.autoSwitch && !switchingTo() ? suggestion(others) : null,
       autoSwitch(s, others),
     );
   }
@@ -526,14 +525,12 @@
       h(
         'button',
         {
-          class: `btn primary${switchingTo() === next.id ? ' is-switching' : ''}`,
+          class: 'btn primary',
           'data-key': 'suggest:' + next.id,
           title: `Use ${next.label} in Claude Code`,
-          'aria-busy': switchingTo() === next.id ? 'true' : null,
-          disabled: switchingTo() !== null,
           onClick: () => send('use', next.id),
         },
-        switchingTo() === next.id ? switchingLabel() : 'Switch',
+        'Switch',
       ),
     );
   }
@@ -653,14 +650,20 @@
     );
   }
 
-  /** @param {Card} a @param {number} i @param {number} n */
+  /**
+   * One account in the list. The one in use is shaded, with its name in bold and a dot on its initials. While a switch
+   * is under way, the line under the name of the account it goes to says so, and no row offers Use.
+   * @param {Card} a @param {number} i @param {number} n
+   */
   function accountCard(a, i, n) {
     const to = switchingTo();
     const toThis = to === a.id;
+    const using = inUse(a);
     return h(
       'li',
       {
-        class: `card health-${a.health}${a.current ? ' is-current' : ''}${a.checking ? ' is-checking' : ''}${toThis ? ' is-switching' : ''}`,
+        class: `card health-${a.health}${using ? ' is-current' : ''}${a.checking ? ' is-checking' : ''}${toThis ? ' is-switching' : ''}`,
+        'aria-current': using ? 'true' : null,
         'aria-busy': toThis ? 'true' : null,
         tabindex: '0',
         draggable: editing && editing.id === a.id ? 'false' : 'true',
@@ -673,11 +676,11 @@
         },
         onKeydown: (e) => cardKey(e, a, i, n),
         onDblclick: () => {
-          if (!inUse(a)) send('use', a.id);
+          if (!using) send('use', a.id);
         },
       },
       h('span', { class: 'grip', title: 'Drag to reorder' }, icon('grip')),
-      avatar(a),
+      avatar(a, false, a.current ? 'In use' : a.loginActive ? "In use through Claude Code's own login (/login)" : null),
       h(
         'div',
         { class: 'card-body' },
@@ -713,19 +716,16 @@
                 },
                 icon('refresh'),
               ),
-          inUse(a)
+          // While a switch is under way, this one or another, no row offers Use: the line under the name shows the switch.
+          using || to !== null
             ? null
             : h(
                 'button',
                 {
-                  class: `btn small use${toThis ? ' is-switching' : ''}`,
+                  class: 'btn small use',
                   'data-key': 'use:' + a.id,
-                  // While a switch is under way, this one or another, Use waits for it.
-                  disabled: to !== null,
-                  'aria-busy': toThis ? 'true' : null,
-                  title: toThis
-                    ? `Switching to ${a.label}…`
-                    : a.login
+                  'aria-label': `Use ${a.label}`,
+                  title: a.login
                     ? `Use ${a.label} through Claude Code's own login (/login), so Remote Control works`
                     : a.usageLogin
                       ? `Use ${a.label}: its saved login goes into Claude Code's own login (/login), so Remote Control works`
@@ -735,14 +735,9 @@
                     send('use', a.id);
                   },
                 },
-                toThis ? switchingLabel() : 'Use',
+                'Use',
               ),
         ),
-        a.current
-          ? h('span', { class: 'in-use', text: 'In use' })
-          : a.loginActive
-            ? h('span', { class: 'in-use', title: "In use through Claude Code's own login (/login)", text: 'In use' })
-            : null,
         h(
           'button',
           {

@@ -204,15 +204,16 @@ button {
   opacity: 0;
 }
 
-/* avatars: one neutral tone; status shows as a dot on the large one */
+/* avatars: one neutral tone; status shows as a dot on the large one, and in the list on the account in use */
 
 .avatar {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   font-size: 11.5px;
   font-weight: 600;
@@ -221,7 +222,6 @@ button {
 }
 
 .avatar.lg {
-  position: relative;
   width: 40px;
   height: 40px;
   font-size: 14px;
@@ -231,11 +231,16 @@ button {
   position: absolute;
   right: -1px;
   bottom: -1px;
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg);
+}
+
+.avatar.lg .avatar-dot {
+  width: 10px;
+  height: 10px;
 }
 
 .avatar-dot.warn {
@@ -250,38 +255,30 @@ button {
   background: var(--soft);
 }
 
-/* usage windows: one row each (name, when it resets, how much is used) over a bar */
+/* usage windows, two to a row: the name, how much is used in large figures, a bar, and when it resets */
 
 .wins {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
 }
 
 .win {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-}
-
-.win-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .win-label {
-  flex: none;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--fg2);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .win-foot {
-  flex: 1;
-  min-width: 0;
   font-size: 11.5px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -292,20 +289,20 @@ button {
 
 /* The window whose limit was reached: when usage comes back. */
 .win-foot.back {
-  color: var(--fg2);
+  color: var(--warn);
 }
 
 .win-value {
-  flex: none;
-  font-size: 15px;
+  font-size: 24px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 
 .win-unit {
   margin-left: 1px;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--muted);
 }
@@ -569,8 +566,13 @@ button {
 }
 
 .card:hover,
-.card:focus-within {
+.card:focus-within,
+.card.is-current {
   background: var(--hover);
+}
+
+.card.is-current .name {
+  font-weight: 600;
 }
 
 .card.health-disabled :is(.avatar, .card-body) {
@@ -696,34 +698,30 @@ button {
   opacity: 0.6;
 }
 
+/* A switch to this account under way: the loader and "Switching…" in the accent, in place of its usage. */
+.row-sub.switching {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+
+.row-sub.switching .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.row-sub-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .card-end {
   position: relative;
   display: flex;
   align-items: center;
   flex: none;
   gap: 2px;
-}
-
-.in-use {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 4px;
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.in-use::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.card.health-limited .in-use::before {
-  background: var(--warn);
 }
 
 /* Refresh and Use float over the end of the row text, so they take no room while hidden. */
@@ -754,14 +752,7 @@ button {
   display: none;
 }
 
-/* A switch to this account is under way: its Use button stays shown, with the loader, until the switch is done. */
-.card.is-switching .row-actions > * {
-  visibility: visible;
-  opacity: 1;
-}
-
-/* A switch under way: its button shows the loader, and the other ways to switch wait for it. */
-.btn.is-switching,
+/* A switch to the login under way: Remote off shows the loader, and the other ways to switch wait for it. */
 .chip-btn.is-switching {
   cursor: progress;
 }
@@ -776,7 +767,7 @@ button {
    usage line breathing, so the last reading stays readable while the new one loads. */
 .row-progress {
   position: absolute;
-  left: 50px;
+  left: 52px;
   right: 8px;
   bottom: 3px;
   height: 2px;
@@ -1281,6 +1272,13 @@ button {
 body.vscode-high-contrast .card:is(:hover, :focus-within),
 body.vscode-high-contrast-light .card:is(:hover, :focus-within) {
   outline: 1px dashed var(--vscode-contrastActiveBorder, var(--focus));
+  outline-offset: -1px;
+}
+
+/* The shading of the account in use does not show in high contrast: a solid border marks it instead. */
+body.vscode-high-contrast .card.is-current,
+body.vscode-high-contrast-light .card.is-current {
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--focus));
   outline-offset: -1px;
 }
 
