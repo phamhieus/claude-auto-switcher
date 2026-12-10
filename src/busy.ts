@@ -25,10 +25,17 @@ export interface Turn {
   cwd?: string;
   /** The turn ended on a usage limit or a rejected token: the account's fault, not the step's. Only when true. */
   stopped?: true;
+  /**
+   * When the session last did something (ms): the newest timestamp in the transcript. Claude Code also writes records
+   * of its own with none (cost-state, api-request-route…), for example when a tab opens: they do not count. Absent
+   * when no line has one.
+   */
+  at?: number;
 }
 
 interface Line {
   type?: string;
+  timestamp?: string;
   cwd?: string;
   isSidechain?: boolean;
   isMeta?: boolean;
@@ -47,6 +54,8 @@ interface Line {
  */
 export function turnState(text: string): Turn | undefined {
   const lines = text.split('\n');
+  let at: number | undefined;
+  const found = (turn: Turn): Turn => (at === undefined ? turn : { ...turn, at });
   for (let i = lines.length - 1; i >= 0; i--) {
     const raw = lines[i].trim();
     if (!raw) continue;
@@ -56,15 +65,21 @@ export function turnState(text: string): Turn | undefined {
     } catch {
       continue; // the first line of a tail is usually cut
     }
-    if (!o || typeof o !== 'object' || o.isSidechain || o.isMeta || o.isCompactSummary) continue;
+    if (!o || typeof o !== 'object') continue;
+    // Lines are added in order: the last one with a timestamp has the newest.
+    if (at === undefined && typeof o.timestamp === 'string') {
+      const t = Date.parse(o.timestamp);
+      if (!Number.isNaN(t)) at = t;
+    }
+    if (o.isSidechain || o.isMeta || o.isCompactSummary) continue;
     if (o.type === 'assistant') {
       const stop = o.message?.stop_reason;
       if (o.isApiErrorMessage) {
         const stopped = o.error === 'rate_limit' || o.error === 'authentication_failed';
-        return stopped ? { state: 'idle', cwd: o.cwd, stopped } : { state: 'idle', cwd: o.cwd };
+        return found(stopped ? { state: 'idle', cwd: o.cwd, stopped } : { state: 'idle', cwd: o.cwd });
       }
       const ended = typeof stop === 'string' && TURN_ENDS.has(stop);
-      return { state: ended ? 'idle' : 'working', cwd: o.cwd };
+      return found({ state: ended ? 'idle' : 'working', cwd: o.cwd });
     }
     if (o.type !== 'user') continue; // system lines and Claude Code's own records
     const content = o.message?.content;
@@ -72,18 +87,20 @@ export function turnState(text: string): Turn | undefined {
     const texts = parts
       .filter((p): p is { type: 'text'; text: string } => (p as { type?: unknown })?.type === 'text' && typeof (p as { text?: unknown }).text === 'string')
       .map((p) => p.text.trimStart());
-    if (texts.some((t) => t.startsWith('[Request interrupted by user'))) return { state: 'idle', cwd: o.cwd };
-    if (parts.some((p) => (p as { type?: unknown })?.type === 'tool_result')) return { state: 'working', cwd: o.cwd };
+    if (texts.some((t) => t.startsWith('[Request interrupted by user'))) return found({ state: 'idle', cwd: o.cwd });
+    if (parts.some((p) => (p as { type?: unknown })?.type === 'tool_result')) return found({ state: 'working', cwd: o.cwd });
     if (texts.length && texts.every((t) => LOCAL_COMMAND.test(t))) continue;
-    return { state: 'working', cwd: o.cwd }; // a prompt, or a task notification Claude answers
+    return found({ state: 'working', cwd: o.cwd }); // a prompt, or a task notification Claude answers
   }
   return undefined;
 }
 
 /**
  * Finds the Claude Code sessions that are working now: their transcript (<dir>/<project>/<session>.jsonl) ends
- * mid-turn, and the session or one of its subagents (<dir>/<project>/<session>/subagents/) wrote within IDLE_AFTER_MS.
- * Also the ones stopped by the account, and the ones used lately. A transcript is read again only when it changed.
+ * mid-turn, and the session did something (Turn.at) or one of its subagents (<dir>/<project>/<session>/subagents/)
+ * wrote within IDLE_AFTER_MS. Also the ones stopped by the account, and the ones used lately. A transcript is read
+ * again only when it changed. Its modification time alone does not say a session is active: Claude Code adds records of
+ * its own to the transcript of a session long finished, for example when its tab opens.
  */
 export class BusySessions {
   private readonly seen = new Map<string, { mtimeMs: number; size: number; turn: Turn | undefined }>();
@@ -94,11 +111,17 @@ export class BusySessions {
   async working(owns: (cwd: string | undefined) => boolean, now = Date.now()): Promise<string[]> {
     const out: string[] = [];
     for (const { file, st } of await this.transcripts(now, SUBAGENT_WINDOW_MS)) {
-      let last = st.mtimeMs;
       // While a subagent runs, the session waits for its result and writes nothing to its own transcript.
-      if (now - last > IDLE_AFTER_MS) last = Math.max(last, await newestWrite(path.join(file.slice(0, -'.jsonl'.length), 'subagents')));
-      if (now - last > IDLE_AFTER_MS) continue;
+      let subagents: number | undefined;
+      const quiet = async (last: number): Promise<boolean> => {
+        if (now - last <= IDLE_AFTER_MS) return false;
+        if (subagents === undefined) subagents = await newestWrite(path.join(file.slice(0, -'.jsonl'.length), 'subagents'));
+        return now - subagents > IDLE_AFTER_MS;
+      };
+      if (await quiet(st.mtimeMs)) continue; // nothing written lately: the transcript is not even read
       const turn = await this.turnOf(file, st);
+      // Written lately, but only records of Claude Code's own: the session did nothing since.
+      if (await quiet(activeAt(turn, st))) continue;
       // No message found (a last line too long to read whole): count it as working until it goes quiet.
       if ((turn?.state ?? 'working') === 'working' && owns(turn?.cwd)) out.push(file);
     }
@@ -113,16 +136,17 @@ export class BusySessions {
     const out: string[] = [];
     for (const { file, st } of await this.transcripts(now, CONTINUE_MAX_AGE_MS)) {
       const turn = await this.turnOf(file, st);
-      if (turn?.stopped && owns(turn.cwd)) out.push(file);
+      if (turn?.stopped && now - activeAt(turn, st) <= CONTINUE_MAX_AGE_MS && owns(turn.cwd)) out.push(file);
     }
     return out;
   }
 
-  /** The transcripts of sessions whose folder owns(cwd) accepts that wrote within withinMs. */
+  /** The transcripts of sessions whose folder owns(cwd) accepts that did something within withinMs. */
   async recent(owns: (cwd: string | undefined) => boolean, withinMs: number, now = Date.now()): Promise<string[]> {
     const out: string[] = [];
     for (const { file, st } of await this.transcripts(now, withinMs)) {
-      if (owns((await this.turnOf(file, st))?.cwd)) out.push(file);
+      const turn = await this.turnOf(file, st);
+      if (now - activeAt(turn, st) <= withinMs && owns(turn?.cwd)) out.push(file);
     }
     return out;
   }
@@ -167,6 +191,11 @@ async function dirents(dir: string): Promise<fs.Dirent[]> {
   } catch {
     return [];
   }
+}
+
+/** When a session last did something: its newest timestamp, else (no line has one) when its transcript changed. */
+function activeAt(turn: Turn | undefined, st: fs.Stats): number {
+  return turn?.at ?? st.mtimeMs;
 }
 
 /** The latest modification time of the files in dir, 0 when there are none. */

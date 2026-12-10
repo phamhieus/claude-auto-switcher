@@ -47,6 +47,21 @@ test('turnState: lines that neither start nor end a turn are skipped', () => {
   assert.deepEqual(turnState(assistant('tool_use')), { state: 'working', cwd });
 });
 
+test('turnState: when the session last did something, from the newest timestamp', () => {
+  const t1 = '2026-12-03T12:29:47.484Z';
+  const t2 = '2026-12-08T09:27:02.160Z';
+  const notification = user('<task-notification><task-id>b1</task-id></task-notification>', { timestamp: t1 });
+  const costState = JSON.stringify({ type: 'cost-state', sessionId: 's', totalCostUSD: 0 });
+  // Claude Code's own records carry no timestamp: the prompt is still the newest thing the session did.
+  assert.deepEqual(turnState([notification, costState, record, costState].join('\n')), { state: 'working', cwd, at: Date.parse(t1) });
+  // A later line with one counts, message or not.
+  const dequeued = JSON.stringify({ type: 'queue-operation', operation: 'dequeue', timestamp: t2 });
+  assert.equal(turnState([notification, dequeued, costState].join('\n'))?.at, Date.parse(t2));
+  assert.equal(turnState([user('go', { timestamp: t1 }), assistant('tool_use', { isSidechain: true, timestamp: t2 })].join('\n'))?.at, Date.parse(t2));
+  assert.equal(turnState(user('go', { timestamp: 'not a date' }))?.at, undefined);
+  assert.equal(turnState(user('go'))?.at, undefined);
+});
+
 test('turnState: a turn stopped by the account, not by another API error', () => {
   const apiError = (error: string) => assistant('stop_sequence', { isApiErrorMessage: true, error });
   assert.deepEqual(turnState(toolResult + '\n' + apiError('rate_limit')), { state: 'idle', cwd, stopped: true });
@@ -112,4 +127,36 @@ test('BusySessions: sessions stopped by the account within the hour, and session
   assert.deepEqual(await sessions.stopped(owns, now), [stopped]);
   assert.deepEqual((await sessions.recent(owns, 3 * 60 * 60 * 1000, now)).filter((f) => f.startsWith(project)).sort(), [done, path.join(project, 'old.jsonl'), stopped].sort());
   assert.deepEqual((await sessions.recent(owns, 30 * 60 * 1000, now)).filter((f) => f.startsWith(project)), [stopped]);
+});
+
+test('BusySessions: records Claude Code adds to a finished session do not make it active', async () => {
+  const dir = path.join(root, 'records');
+  const project = path.join(dir, 'd--records');
+  fs.mkdirSync(project, { recursive: true });
+  const now = Date.now();
+  const daysAgo = new Date(now - 5 * 24 * 60 * 60 * 1000).toISOString();
+  const costState = JSON.stringify({ type: 'cost-state', sessionId: 's', totalCostUSD: 0 });
+  // Written just now (opening their tabs adds records), but the sessions did nothing for days.
+  const write = (name: string, lines: string[]) => {
+    const file = path.join(project, `${name}.jsonl`);
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    return file;
+  };
+  // Its last message is a task notification Claude never answered: mid-turn, but long dead.
+  write('reopened', [assistant('end_turn', { timestamp: daysAgo }), user('<task-notification><task-id>b1</task-id></task-notification>', { timestamp: daysAgo }), costState, record, costState]);
+  write('old-limit', [user('go', { timestamp: daysAgo }), assistant('stop_sequence', { isApiErrorMessage: true, error: 'rate_limit', timestamp: daysAgo }), costState]);
+  const minuteAgo = new Date(now - 60_000).toISOString();
+  const working = write('working', [user('go', { timestamp: minuteAgo }), assistant('tool_use', { timestamp: minuteAgo }), costState]);
+  const limited = write('limited', [user('go', { timestamp: minuteAgo }), assistant('stop_sequence', { isApiErrorMessage: true, error: 'rate_limit', timestamp: minuteAgo })]);
+
+  const sessions = new BusySessions(dir);
+  const owns = (c: string | undefined) => c === undefined || c === cwd;
+  assert.deepEqual(await sessions.working(owns, now), [working]);
+  assert.deepEqual(await sessions.stopped(owns, now), [limited]);
+  assert.deepEqual((await sessions.recent(owns, 60 * 60 * 1000, now)).sort(), [limited, working].sort());
+
+  // A subagent of the old one writing: it waits for the subagent's result.
+  fs.mkdirSync(path.join(project, 'reopened', 'subagents'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'reopened', 'subagents', 'agent-a1.jsonl'), assistant('tool_use') + '\n');
+  assert.deepEqual((await sessions.working(owns, now)).sort(), [path.join(project, 'reopened.jsonl'), working].sort());
 });
