@@ -73,6 +73,8 @@
     close: S('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
     sync: S('<path d="M2.5 7a5.5 5.5 0 0 1 9.6-2.6M13.5 9a5.5 5.5 0 0 1-9.6 2.6M12.5 1.8v2.8H9.7M3.5 14.2v-2.8h2.8"/>'),
     link: S('<path d="M6.5 9.5l3-3M7.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M8.5 11.5l-1 1A2.5 2.5 0 0 1 4 9l1-1"/>'),
+    // VS Code's Remote mark, > and <: Remote Control works.
+    remote: S('<path d="M2.5 2.5 6.5 6.5 2.5 10.5M13.5 5.5 9.5 9.5 13.5 13.5"/>'),
     // A terminal prompt: how new sessions get the account in use.
     prompt: S('<path d="M3 4.5 6.5 8 3 11.5M8.5 12H13"/>'),
     // Two people: the empty list.
@@ -490,7 +492,7 @@
    * @param {boolean} on @param {boolean} [canSwitch]
    */
   function remoteChip(on, canSwitch = true) {
-    if (on) return h('span', { class: 'chip ok', title: "Remote Control works: new sessions use Claude Code's own login." }, icon('check'), 'Remote Control');
+    if (on) return h('span', { class: 'chip ok', title: "Remote Control works: new sessions use Claude Code's own login." }, icon('remote'), 'Remote Control');
     if (!canSwitch) return h('span', { class: 'chip', title: 'Remote Control does not work: nobody is signed in to Claude Code.' }, icon('close'), 'Remote off');
     const to = switchingTo();
     const toLogin = to !== null && (to === '/login' || state?.accounts.some((a) => a.id === to && a.login) === true);
