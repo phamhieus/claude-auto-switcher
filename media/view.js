@@ -75,6 +75,8 @@
     link: S('<path d="M6.5 9.5l3-3M7.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M8.5 11.5l-1 1A2.5 2.5 0 0 1 4 9l1-1"/>'),
     // VS Code's Remote mark, > and <: Remote Control works.
     remote: S('<path d="M2.5 2.5 6.5 6.5 2.5 10.5M13.5 5.5 9.5 9.5 13.5 13.5"/>'),
+    // The same, struck through: Remote Control does not work.
+    remoteOff: S('<path d="M2.5 2.5 6.5 6.5 2.5 10.5M13.5 5.5 9.5 9.5 13.5 13.5M2 14 14 2"/>'),
     // A terminal prompt: how new sessions get the account in use.
     prompt: S('<path d="M3 4.5 6.5 8 3 11.5M8.5 12H13"/>'),
     // Two people: the empty list.
@@ -128,11 +130,6 @@
   /** The switch under way: the account id it goes to, or '/login' for Claude Code's own login with none linked. */
   function switchingTo() {
     return state?.switching || null;
-  }
-
-  /** The loader and "Switching…", for the button of a switch under way. */
-  function switchingLabel() {
-    return [icon('loader'), 'Switching…'];
   }
 
   /** "2h 13m", "45m", "3d 4h" */
@@ -492,14 +489,19 @@
    * @param {boolean} on @param {boolean} [canSwitch]
    */
   function remoteChip(on, canSwitch = true) {
-    if (on) return h('span', { class: 'chip ok', title: "Remote Control works: new sessions use Claude Code's own login." }, icon('remote'), 'Remote Control');
-    if (!canSwitch) return h('span', { class: 'chip', title: 'Remote Control does not work: nobody is signed in to Claude Code.' }, icon('close'), 'Remote off');
+    // On, its text goes when the row of chips would not fit on one line (see fitChips). Off, it is an icon alone. The
+    // text stays for screen readers, and in the title.
+    const text = (/** @type {string} */ t) => h('span', { class: 'chip-text', text: t });
+    if (on) return h('span', { class: 'chip ok chip-remote', title: "Remote Control works: new sessions use Claude Code's own login." }, icon('remote'), text('Remote Control'));
+    if (!canSwitch) {
+      return h('span', { class: 'chip chip-remote icon-only', title: 'Remote Control does not work: nobody is signed in to Claude Code.' }, icon('remoteOff'), text('Remote off'));
+    }
     const to = switchingTo();
     const toLogin = to !== null && (to === '/login' || state?.accounts.some((a) => a.id === to && a.login) === true);
     return h(
       'button',
       {
-        class: `chip chip-btn${toLogin ? ' is-switching' : ''}`,
+        class: `chip chip-btn chip-remote icon-only${toLogin ? ' is-switching' : ''}`,
         'data-key': 'use-login',
         title: toLogin
           ? "Switching to Claude Code's own login…"
@@ -509,9 +511,19 @@
         disabled: to !== null,
         onClick: () => send('useLogin'),
       },
-      toLogin ? switchingLabel() : [icon('close'), 'Remote off'],
+      toLogin ? [icon('loader'), text('Switching…')] : [icon('remoteOff'), text('Remote off')],
     );
   }
+
+  /** Keeps each row of chips on one line: one that would wrap shows the Remote chip as its icon alone. */
+  function fitChips() {
+    for (const row of document.querySelectorAll('.chips')) {
+      row.classList.remove('compact');
+      const chips = /** @type {HTMLElement[]} */ (Array.from(row.children));
+      if (chips.some((c) => c.offsetTop !== chips[0].offsetTop)) row.classList.add('compact');
+    }
+  }
+  window.addEventListener('resize', fitChips);
 
   /** An account from the list in use, through its token. @param {Card} cur */
   function accountHero(cur) {
@@ -585,7 +597,7 @@
     if (Date.now() >= tokenNote.until) return null;
     return h('div', {
       class: 'now-note token-note',
-      text: 'Its token is in use, not /login, so Remote Control does not work. Click Remote off to use the login: it is the same account.',
+      text: 'Its token is in use, not /login, so Remote Control does not work. Click the struck-out Remote Control icon to use the login: it is the same account.',
     });
   }
 
@@ -1239,6 +1251,7 @@
     } finally {
       rendering = false;
     }
+    fitChips();
     updateClocks();
     const again = focused ? /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(focused)}"]`)) : null;
     again?.focus();

@@ -152,6 +152,23 @@ button {
   height: 12px;
 }
 
+/* A row of chips that would wrap (fitChips): the Remote chip keeps its icon. Its text stays for screen readers, and in
+   its title. */
+.chips.compact .chip-remote,
+.chip-remote.icon-only {
+  padding: 0 6px;
+}
+
+.chips.compact .chip-remote .chip-text,
+.chip-remote.icon-only .chip-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .chip.warn {
   color: var(--warn);
 }
