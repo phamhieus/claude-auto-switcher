@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -66,6 +67,38 @@ export function readAccess(dir: string): Access {
 /** The Telegram user ids allowed to message the bot, when strangers are turned away (dmPolicy allowlist). */
 export function allowedSenders(a: Access): string[] {
   return a.dmPolicy === 'allowlist' && Array.isArray(a.allowFrom) ? a.allowFrom.filter((x) => typeof x === 'string') : [];
+}
+
+/** The Telegram user ids in allowFrom, whatever the policy. */
+export function allowedIds(a: Access): string[] {
+  return Array.isArray(a.allowFrom) ? a.allowFrom.filter((x): x is string => typeof x === 'string' && x !== '') : [];
+}
+
+/** Whether anyone may message the bot: someone in allowFrom, with direct messages not turned off. */
+export function anyoneAllowed(a: Access): boolean {
+  return a.dmPolicy !== 'disabled' && allowedIds(a).length > 0;
+}
+
+/** a without id in allowFrom; the rest stays as it is. */
+export function disallowSender(a: Access, id: string): Access {
+  return { ...a, allowFrom: (Array.isArray(a.allowFrom) ? a.allowFrom : []).filter((x) => x !== id) };
+}
+
+/** Something wrong with the Telegram bot or its session, which the Telegram row of the Accounts view shows. */
+export type TelegramWarn = 'rejected' | 'failed' | 'otherSession' | 'nobodyAllowed';
+
+/**
+ * What the Telegram row warns about, the first that applies: Telegram turned the bot token down (rejected), this
+ * window's session stopped with an error (failed: its terminal is still open, with the error), another window's session
+ * holds the bot (otherPid: the live process in bot.pid; while this window's session runs, that is its own), nobody may
+ * message the bot.
+ */
+export function telegramWarn(s: { rejected?: boolean; running: boolean; failed: boolean; allowed: boolean; otherPid?: number }): TelegramWarn | undefined {
+  if (s.rejected) return 'rejected';
+  if (s.failed) return 'failed';
+  if (!s.running && s.otherPid !== undefined) return 'otherSession';
+  if (!s.allowed) return 'nobodyAllowed';
+  return undefined;
 }
 
 /** a with id allowed and everyone else turned away silently (allowlist): no pairing code is sent to strangers. */
@@ -376,6 +409,26 @@ export const sendMessage = (token: string, chatId: number | string, text: string
 /** Shows "typing…" in a chat for up to 5 seconds, or until the bot sends a message there. */
 export const sendTyping = (token: string, chatId: number | string, signal?: AbortSignal) =>
   call<boolean>(token, 'sendChatAction', { chat_id: chatId, action: 'typing' }, signal);
+
+/** Letters and digits that cannot be taken for one another (no 0/O, 1/I/L). */
+const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+/**
+ * A pairing code, "K7P 2QX": the bot sends it to whoever messaged it, and the Accounts view shows it, so the person
+ * allowing them can tell that the message they see is theirs.
+ */
+export function pairingCode(randomInt: (max: number) => number = crypto.randomInt): string {
+  const c = () => CODE_CHARS[randomInt(CODE_CHARS.length)];
+  return `${c()}${c()}${c()} ${c()}${c()}${c()}`;
+}
+
+/** A bot token with its secret hidden but for a few characters at each end: "7012345678:AAH••••••••Qx4". */
+export function maskToken(token: string): string {
+  const i = token.indexOf(':');
+  if (i < 0) return '••••••••';
+  const secret = token.slice(i + 1);
+  return `${token.slice(0, i)}:${secret.slice(0, 3)}••••••••${secret.length > 9 ? secret.slice(-3) : ''}`;
+}
 
 /** "Hiếu (@phamhieu)" */
 export function personName(u: TgUser): string {

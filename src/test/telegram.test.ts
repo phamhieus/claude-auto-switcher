@@ -5,14 +5,19 @@ import * as os from 'os';
 import * as path from 'path';
 import { findClaude, findOnPath } from '../claudePath';
 import {
+  allowedIds,
   allowedSenders,
   allowSender,
+  anyoneAllowed,
+  disallowSender,
   findBunDir,
   findSavedBotToken,
   forgetFailedStart,
   forgetSavedBotToken,
   isPlausibleBotToken,
   livePoller,
+  maskToken,
+  pairingCode,
   pathWith,
   personName,
   pluginInstalled,
@@ -22,6 +27,7 @@ import {
   TELEGRAM_CHANNEL,
   TELEGRAM_PLUGIN,
   telegramStateDir,
+  telegramWarn,
   transcriptExists,
   transcriptFile,
   typingChat,
@@ -263,4 +269,48 @@ test('a transcript is found in whichever project folder holds it', () => {
 test('a person is named with their username when they have one', () => {
   assert.equal(personName({ id: 1, is_bot: false, first_name: 'An', last_name: 'Lê', username: 'an' }), 'An Lê (@an)');
   assert.equal(personName({ id: 1, is_bot: false, first_name: '' }), 'Someone');
+});
+
+test('anyone counts as allowed only with someone in allowFrom and direct messages on', () => {
+  assert.ok(anyoneAllowed({ dmPolicy: 'allowlist', allowFrom: ['1'] }));
+  assert.ok(anyoneAllowed({ dmPolicy: 'pairing', allowFrom: ['1'] }));
+  assert.ok(!anyoneAllowed({ dmPolicy: 'allowlist', allowFrom: [] }));
+  assert.ok(!anyoneAllowed({ dmPolicy: 'allowlist', allowFrom: ['', 2 as unknown as string] }));
+  assert.ok(!anyoneAllowed({ dmPolicy: 'disabled', allowFrom: ['1'] }));
+  assert.ok(!anyoneAllowed({}));
+  assert.deepEqual(allowedIds({ allowFrom: ['1', '', 3 as unknown as string, '4'] }), ['1', '4']);
+});
+
+test('taking someone off the allowlist keeps the rest of access.json', () => {
+  const a = { dmPolicy: 'allowlist', allowFrom: ['1', '2'], groups: { g: {} }, pending: {} };
+  assert.deepEqual(disallowSender(a, '1'), { ...a, allowFrom: ['2'] });
+  assert.deepEqual(disallowSender(a, '9').allowFrom, ['1', '2']);
+  assert.deepEqual(disallowSender({}, '1'), { allowFrom: [] });
+});
+
+test('the Telegram row warns about the first problem: token, failed session, other window, nobody allowed', () => {
+  const ok = { running: false, failed: false, allowed: true };
+  assert.equal(telegramWarn(ok), undefined);
+  assert.equal(telegramWarn({ ...ok, allowed: false }), 'nobodyAllowed');
+  assert.equal(telegramWarn({ ...ok, allowed: false, otherPid: 42 }), 'otherSession');
+  assert.equal(telegramWarn({ ...ok, allowed: false, otherPid: 42, failed: true }), 'failed');
+  assert.equal(telegramWarn({ ...ok, allowed: false, otherPid: 42, failed: true, rejected: true }), 'rejected');
+  // While this window's session runs, the process in bot.pid is its own.
+  assert.equal(telegramWarn({ ...ok, running: true, otherPid: 42 }), undefined);
+});
+
+test('a pairing code is two groups of three characters that cannot be mistaken for one another', () => {
+  assert.match(pairingCode(), /^[A-HJKMNP-Z2-9]{3} [A-HJKMNP-Z2-9]{3}$/);
+  assert.equal(pairingCode(() => 0), 'AAA AAA');
+  let i = 0;
+  const seq = [1, 2, 3, 30, 29, 28];
+  assert.equal(pairingCode(() => seq[i++]), 'BCD 987');
+});
+
+test('a masked token shows the bot number and a few characters of the secret only', () => {
+  assert.equal(maskToken(TOKEN), '123456789:AAA••••••••AAA');
+  assert.equal(maskToken('1:abcdefghijKLM'), '1:abc••••••••KLM');
+  assert.equal(maskToken('1:abc'), '1:abc••••••••');
+  assert.equal(maskToken('nocolon'), '••••••••');
+  assert.ok(!maskToken(`123456789:${'x'.repeat(10)}SECRETPART${'y'.repeat(15)}`).includes('SECRET'));
 });

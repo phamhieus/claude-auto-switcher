@@ -19,7 +19,13 @@
    *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
    *   loginSignedOut?: boolean, version?: string, switching?: string | null, loginPlan?: string | null,
    *   telegram?: Telegram | null }} State
-   * @typedef {{ bot?: string, state: 'off'|'ready'|'running' }} Telegram
+   * @typedef {{ id: string, name: string, username?: string, addedAt?: number }} TgPerson
+   * @typedef {{ stage: 'token'|'checking'|'waiting'|'confirm'|'done', more?: boolean, checking?: 'plugin'|'token', saved?: boolean,
+   *   error?: string, bot?: { username: string, name?: string }, expired?: boolean, code?: string, allowed?: string[],
+   *   person?: { id: string, name: string, username?: string, text?: string, at: number } }} TgSetup
+   * @typedef {{ bot?: string, botName?: string, state: 'off'|'ready'|'running',
+   *   warn?: 'rejected'|'failed'|'otherSession'|'nobodyAllowed', activity?: 'working'|'replied', terminal?: boolean,
+   *   people?: TgPerson[], token?: string, setup?: TgSetup }} Telegram
    * @typedef {{ id: string, value: string, fresh?: boolean, suggested?: string }} Editing
    */
 
@@ -44,6 +50,18 @@
   /** The note that the /login account's token is in use: shown for a few seconds each time that account comes into use. @type {{ id: string, until: number } | null} */
   let tokenNote = null;
   const TOKEN_NOTE_MS = 6000;
+  /** The Telegram settings page is open in place of the list. */
+  let tgPage = false;
+  /** What is typed in set-up's token box: kept here, never in the saved state, and dropped once set-up moves on. */
+  let tgToken = '';
+  let tgShowToken = false;
+  /** The token typed does not look like one. */
+  let tgBadToken = false;
+  /** Remove this bot was clicked: the settings page asks in place. */
+  let tgAskRemove = false;
+  /** A bot token from @BotFather: the bot's number, a colon, then the secret (isPlausibleBotToken). */
+  const BOT_TOKEN = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
+  const BAD_TOKEN = 'That isn’t a bot token. It looks like 123456789:AAH… with no spaces.';
 
   // ------------------------------------------------------------------ icons
 
@@ -81,6 +99,12 @@
     remoteOff: S('<path d="M2.5 2.5 6.5 6.5 2.5 10.5M13.5 5.5 9.5 9.5 13.5 13.5M2 14 14 2"/>'),
     // A terminal prompt: how new sessions get the account in use.
     prompt: S('<path d="M3 4.5 6.5 8 3 11.5M8.5 12H13"/>'),
+    // A phone: Telegram remote.
+    phone: S('<rect x="4.5" y="1.5" width="7" height="13" rx="1.8"/><path d="M7 12h2"/>'),
+    back: S('<path d="M10 3.5 5.5 8 10 12.5"/>'),
+    eye: S('<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>'),
+    lock: S('<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
+    chat: S('<path d="M3 3.5h10v7H7.5L4.5 13v-2.5H3z"/>'),
     // Two people: the empty list.
     people: S(
       '<circle cx="9" cy="9" r="3.5"/><path d="M3 19.5c.8-3 3.2-4.8 6-4.8s5.2 1.8 6 4.8M16 5.5a3.5 3.5 0 0 1 0 7M18 14.9c1.6.7 2.6 2.2 3 4.6"/>',
@@ -437,43 +461,514 @@
       cur ? accountHero(cur) : s.using === 'login' ? loginHero(s) : noAccountHero(),
       // Not while a switch is under way: the row of the account it goes to shows it.
       out && !s.autoSwitch && !switchingTo() ? suggestion(others) : null,
-      autoSwitch(s, others),
-      s.telegram ? telegramRow(s.telegram) : null,
+      h('div', { class: 'toggles' }, autoSwitch(s, others), s.telegram ? telegramRow(s.telegram) : null),
+    );
+  }
+
+  // ------------------------------------------------------------------ Telegram
+
+  /** @param {string} action @param {Record<string, string>} [extra] */
+  function tg(action, extra) {
+    vscode.postMessage({ type: 'telegram', action, ...extra });
+  }
+
+  /**
+   * What the Telegram row says under its name, and the tone of its dot: busy shows a loader while Claude works on a
+   * message from Telegram.
+   * @param {Telegram} t @returns {{ text: string, tone: 'muted'|'ok'|'warn'|'err'|'busy' }}
+   */
+  function tgStatus(t) {
+    if (t.state === 'off') return { text: 'Prompts from your phone', tone: 'muted' };
+    if (t.warn === 'rejected') return { text: 'Token rejected', tone: 'err' };
+    if (t.warn === 'failed') return { text: 'Stopped with an error', tone: 'err' };
+    if (t.warn === 'nobodyAllowed') return { text: 'No one allowed yet', tone: 'warn' };
+    if (t.warn === 'otherSession') return { text: 'Runs in another window', tone: 'warn' };
+    if (t.state !== 'running') return { text: 'Paused', tone: 'muted' };
+    if (t.activity === 'working') return { text: 'Running a prompt…', tone: 'busy' };
+    if (t.activity === 'replied') return { text: 'Replied just now', tone: 'ok' };
+    return { text: `@${t.bot}`, tone: 'ok' };
+  }
+
+  /** The button the Telegram row shows in place of its switch, when something needs doing first. @param {Telegram} t */
+  function tgFix(t) {
+    if (t.state === 'off') return { label: 'Set up', title: 'Connect a Telegram bot', run: () => tg('setup') };
+    if (t.warn === 'rejected') return { label: 'New token', title: 'Telegram no longer accepts the bot token: paste a new one', run: () => tg('setup') };
+    if (t.warn === 'failed') return { label: 'Show', title: 'Show the terminal, with why the session stopped', run: () => tg('show') };
+    if (t.warn === 'nobodyAllowed') return { label: 'Allow', title: `Let someone message @${t.bot}`, run: () => tg('addPerson') };
+    return null;
+  }
+
+  /** @param {'muted'|'ok'|'warn'|'err'|'busy'} tone */
+  function tgDot(tone) {
+    return tone === 'busy'
+      ? h('span', { class: 'loader xs', 'aria-hidden': 'true' }, icon('loader'))
+      : h('span', { class: `tg-dot ${tone}`, 'aria-hidden': 'true' });
+  }
+
+  /** The switch that runs the Claude session the bot talks to. @param {boolean} on @param {string} key */
+  function tgSwitch(on, key) {
+    return h(
+      'button',
+      {
+        class: 'switch',
+        role: 'switch',
+        'aria-checked': String(on),
+        'aria-label': 'Telegram remote: run the Claude session the bot talks to',
+        'data-key': key,
+        onClick: (/** @type {MouseEvent} */ e) => {
+          /** @type {HTMLElement} */ (e.currentTarget).setAttribute('aria-checked', String(!on));
+          tg('toggle');
+        },
+      },
+      h('span', { class: 'knob' }),
     );
   }
 
   /**
-   * The Telegram bot and the Claude session it talks to: a green dot while the session runs. The text opens the
-   * Telegram actions; the button connects a bot, starts the session or shows its terminal.
+   * Telegram remote, under auto-switch: the bot and its Claude session, with a switch that runs it, or a button for
+   * what needs doing first. The text opens the Telegram settings page, or set-up.
    * @param {Telegram} t
    */
   function telegramRow(t) {
-    const off = t.state === 'off';
-    const running = t.state === 'running';
-    const desc = off ? 'Chat with Claude from your phone' : `@${t.bot} · ${running ? 'session running' : 'not running'}`;
+    const st = tgStatus(t);
+    const fix = tgFix(t);
     return h(
       'div',
       { class: 'auto tg' },
+      h('span', { class: 'tile', 'aria-hidden': 'true' }, icon('phone')),
       h(
         'div',
-        { class: 'auto-text', title: 'Telegram actions', onClick: () => send(off ? 'telegramConnect' : 'telegram') },
-        h('div', { class: 'auto-title', text: 'Telegram' }),
+        { class: 'auto-text', title: t.bot ? `Telegram settings · @${t.bot}` : 'Set up Telegram remote', onClick: () => (t.bot ? openTgPage() : tg('setup')) },
+        h('div', { class: 'auto-title', text: 'Telegram remote' }),
+        h('div', { class: `auto-sub tg-sub ${st.tone}`, role: 'status' }, tgDot(st.tone), h('span', { class: 'auto-desc', text: st.text })),
+      ),
+      fix
+        ? h('button', { class: 'btn secondary small', 'data-key': 'tg-fix', title: fix.title, onClick: fix.run }, fix.label)
+        : tgSwitch(t.state === 'running', 'tg-switch'),
+    );
+  }
+
+  function openTgPage() {
+    tgPage = true;
+    tgAskRemove = false;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  function closeTgPage() {
+    tgPage = false;
+    tgAskRemove = false;
+    render();
+  }
+
+  /** The head of a page in place of the list: back, its name, and how far along it is. */
+  function pageHead(/** @type {string} */ title, /** @type {() => void} */ back, /** @type {string} */ backLabel, /** @type {string} */ step = '') {
+    return h(
+      'header',
+      { class: 'page-head' },
+      h('button', { class: 'icon-btn', 'data-key': 'page-back', title: backLabel, 'aria-label': backLabel, onClick: back }, icon('back')),
+      h('span', { class: 'page-title', text: title }),
+      h('span', { class: 'page-gap' }),
+      step ? h('span', { class: 'page-step', text: step }) : null,
+    );
+  }
+
+  /**
+   * Initials, a name and a line under it.
+   * @param {string} name @param {string} sub @param {boolean} [large] @param {string} [mark] in place of the initials
+   */
+  function tgIdentity(name, sub, large, mark) {
+    return h(
+      'div',
+      { class: 'tg-id' },
+      h('span', { class: `avatar${large ? ' lg' : ''}`, 'aria-hidden': 'true' }, mark || initials(name.replace(/^@/, ''))),
+      h('div', { class: 'tg-id-text' }, h('span', { class: `tg-id-name${large ? ' lg' : ''}`, text: name }), h('span', { class: 'tg-id-sub', text: sub })),
+    );
+  }
+
+  /** A Copy link button that says Copied for a moment. @param {string} key @param {string} cls */
+  function copyLinkButton(key, cls) {
+    return h(
+      'button',
+      {
+        class: cls,
+        'data-key': key,
+        onClick: (/** @type {MouseEvent} */ e) => {
+          tg('copyLink');
+          const b = /** @type {HTMLElement} */ (e.currentTarget);
+          b.textContent = 'Copied';
+          setTimeout(() => b.isConnected && (b.textContent = 'Copy link'), 1500);
+        },
+      },
+      'Copy link',
+    );
+  }
+
+  /** "@an · added Dec 2", or for an id allowed outside VS Code (its name unknown), where it came from. @param {TgPerson} p */
+  function personMeta(p) {
+    if (!p.addedAt) return 'Allowed outside VS Code';
+    const added = new Date(p.addedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return `${p.username ? `@${p.username} · ` : ''}added ${added}`;
+  }
+
+  /** The bot's state as a chip on the settings page. @param {Telegram} t */
+  function tgChip(t) {
+    const st = tgStatus(t);
+    const [text, tone] =
+      t.warn === 'rejected' || t.warn === 'failed' || t.warn === 'otherSession'
+        ? [st.text, st.tone]
+        : t.warn === 'nobodyAllowed'
+          ? ['No one allowed', 'warn']
+          : t.state === 'running'
+            ? ['Listening', 'ok']
+            : ['Paused', 'muted'];
+    return h('span', { class: `chip${tone === 'warn' || tone === 'err' ? ` ${tone}` : ''}` }, h('span', { class: `chip-dot ${tone}`, 'aria-hidden': 'true' }), text);
+  }
+
+  /** The bot: its state, the switch, who may message it, its token. @param {Telegram} t */
+  function telegramPage(t) {
+    const people = t.people || [];
+    const n = people.length;
+    const bot = t.bot || '';
+    return h(
+      'section',
+      { class: 'page' },
+      pageHead('TELEGRAM REMOTE', closeTgPage, 'Back to accounts'),
+      h(
+        'div',
+        { class: 'tg-block' },
+        tgIdentity(t.botName || `@${bot}`, `@${bot}`, true),
+        h('div', { class: 'chips' }, tgChip(t), h('span', { class: 'chip', text: n === 1 ? '1 account allowed' : `${n} accounts allowed` })),
         h(
           'div',
-          { class: 'auto-sub' },
-          off ? null : h('span', { class: `tg-dot${running ? ' on' : ''}`, 'aria-hidden': 'true' }),
-          h('span', { class: 'auto-desc', text: desc }),
+          { class: 'tg-links' },
+          h('button', { class: 'btn small secondary', 'data-key': 'tg-open-bot', onClick: () => tg('openBot') }, icon('external'), 'Open in Telegram'),
+          t.terminal ? h('button', { class: 'btn small secondary', 'data-key': 'tg-show', onClick: () => tg('show') }, icon('prompt'), 'Show terminal') : null,
         ),
       ),
       h(
-        'button',
-        {
-          class: 'btn secondary small',
-          'data-key': 'telegram',
-          title: off ? 'Connect a Telegram bot' : running ? 'Show the session’s terminal' : `Start a Claude session that @${t.bot} talks to`,
-          onClick: () => send(off ? 'telegramConnect' : 'telegramOpen'),
-        },
-        off ? 'Connect' : running ? 'Show' : 'Start',
+        'div',
+        { class: 'tg-accept' },
+        h(
+          'div',
+          { class: 'tg-accept-text' },
+          h('span', { class: 'tg-accept-title', text: 'Accept prompts' }),
+          h('span', { class: 'tg-hint', text: 'Runs a Claude Code session in a terminal here, on the account in use. It follows auto-switch.' }),
+        ),
+        t.warn === 'rejected' ? null : tgSwitch(t.state === 'running', 'tg-accept'),
+      ),
+      h(
+        'div',
+        { class: 'tg-section' },
+        h('div', { class: 'tg-section-head' }, h('span', { class: 'tg-section-title', text: 'Allowed accounts' }), h('span', { class: 'tg-count', text: String(n) })),
+        n
+          ? h(
+              'ul',
+              { class: 'tg-people' },
+              people.map((p) =>
+                h(
+                  'li',
+                  { class: 'tg-person' },
+                  tgIdentity(p.name, personMeta(p), false, p.addedAt ? undefined : '#'),
+                  h(
+                    'button',
+                    { class: 'icon-btn', 'data-key': `tg-rm-${p.id}`, title: `Remove ${p.name}`, 'aria-label': `Remove ${p.name}`, onClick: () => tg('removePerson', { id: p.id }) },
+                    icon('close'),
+                  ),
+                ),
+              ),
+            )
+          : h('p', { class: 'tg-none', text: 'No one can send prompts to this bot yet.' }),
+        h('button', { class: 'add-card', 'data-key': 'tg-add', onClick: () => tg('addPerson') }, h('span', { class: 'add-icon' }, icon('plus')), 'Allow another account'),
+      ),
+      h(
+        'div',
+        { class: 'tg-section' },
+        h('span', { class: 'tg-section-title', text: 'Bot token' }),
+        h(
+          'div',
+          { class: 'tg-token-row' },
+          h('span', { class: 'tg-token mono', text: t.token || '' }),
+          h('button', { class: 'btn small secondary', 'data-key': 'tg-replace', onClick: () => tg('setup') }, 'Replace'),
+        ),
+        h('span', { class: 'tg-hint', text: 'Kept in VS Code’s secret storage, on this computer only.' }),
+        tgAskRemove
+          ? h(
+              'div',
+              { class: 'tg-confirm', role: 'alertdialog', 'aria-label': `Remove @${bot}?` },
+              h('span', { text: `Remove @${bot}? The Telegram session stops, and VS Code forgets the bot token.` }),
+              h(
+                'div',
+                { class: 'empty-actions pair tg-pair' },
+                h('button', { class: 'btn secondary', 'data-key': 'tg-rm-cancel', onClick: () => ((tgAskRemove = false), render()) }, 'Cancel'),
+                h(
+                  'button',
+                  {
+                    class: 'btn danger',
+                    'data-key': 'tg-rm-ok',
+                    onClick: () => {
+                      tgAskRemove = false;
+                      tgPage = false;
+                      tg('remove');
+                    },
+                  },
+                  'Remove',
+                ),
+              ),
+            )
+          : h('button', { class: 'btn ghost small danger-text', 'data-key': 'tg-remove', onClick: () => ((tgAskRemove = true), render()) }, 'Remove this bot'),
+      ),
+    );
+  }
+
+  /** Set-up, in place of the list: the token, a message to the bot, its pairing code, done. @param {TgSetup} su */
+  function telegramSetup(su) {
+    const steps = { token: '1 / 3', checking: '1 / 3', waiting: '2 / 3', confirm: '3 / 3', done: '' };
+    return h(
+      'section',
+      { class: 'page' },
+      pageHead('TELEGRAM REMOTE', () => tg('cancel'), su.stage === 'done' ? 'Close' : 'Cancel', su.more ? '' : steps[su.stage]),
+      su.stage === 'token'
+        ? setupToken(su)
+        : su.stage === 'checking'
+          ? setupChecking(su)
+          : su.stage === 'waiting'
+            ? setupWaiting(su)
+            : su.stage === 'confirm'
+              ? setupConfirm(su)
+              : setupDone(su),
+    );
+  }
+
+  /** @param {TgSetup} su */
+  function setupToken(su) {
+    const problem = tgBadToken ? BAD_TOKEN : su.error;
+    const connect = () => {
+      const v = tgToken.trim();
+      if (!BOT_TOKEN.test(v)) {
+        tgBadToken = true;
+        render();
+        return;
+      }
+      tg('token', { token: v });
+    };
+    return h(
+      'div',
+      { class: 'tg-body' },
+      h(
+        'div',
+        { class: 'tg-intro' },
+        h('div', { class: 'tg-logo', 'aria-hidden': 'true' }, icon('phone')),
+        h('h2', { class: 'tg-h', text: 'Control Claude Code from Telegram' }),
+        h('p', { class: 'tg-p', text: 'Message your own bot from your phone. Each message goes to a Claude Code session on this computer, on the account in use.' }),
+      ),
+      h(
+        'ol',
+        { class: 'tg-steps' },
+        h(
+          'li',
+          null,
+          h('span', { class: 'tg-num', text: '1' }),
+          h(
+            'span',
+            null,
+            'In Telegram, open ',
+            h('button', { class: 'inline-link', 'data-key': 'tg-botfather', onClick: () => tg('botFather') }, '@BotFather'),
+            ' and send ',
+            h('code', { text: '/newbot' }),
+            '.',
+          ),
+        ),
+        h('li', null, h('span', { class: 'tg-num', text: '2' }), h('span', { text: 'Copy the token it replies with and paste it here.' })),
+      ),
+      h(
+        'div',
+        { class: 'tg-fieldset' },
+        h('label', { class: 'tg-label', for: 'tg-token', text: 'Bot token' }),
+        h(
+          'div',
+          { class: `tg-field${problem ? ' bad' : ''}` },
+          h('input', {
+            id: 'tg-token',
+            class: 'mono',
+            type: tgShowToken ? 'text' : 'password',
+            value: tgToken,
+            placeholder: '123456789:AAH…',
+            autocomplete: 'off',
+            spellcheck: 'false',
+            'aria-invalid': String(!!problem),
+            'data-key': 'tg-token',
+            onInput: (/** @type {InputEvent} */ e) => {
+              tgToken = /** @type {HTMLInputElement} */ (e.currentTarget).value;
+              if (tgBadToken) {
+                tgBadToken = false;
+                render();
+                return;
+              }
+              const b = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-key="tg-connect"]'));
+              if (b) b.disabled = !tgToken.trim();
+            },
+            onKeydown: (/** @type {KeyboardEvent} */ e) => e.key === 'Enter' && connect(),
+          }),
+          h(
+            'button',
+            {
+              class: 'icon-btn',
+              'data-key': 'tg-eye',
+              title: tgShowToken ? 'Hide the token' : 'Show the token',
+              'aria-label': 'Show the token',
+              'aria-pressed': String(tgShowToken),
+              onClick: () => ((tgShowToken = !tgShowToken), render()),
+            },
+            icon('eye'),
+          ),
+          h('button', { class: 'btn ghost small', 'data-key': 'tg-paste', onClick: () => tg('paste') }, 'Paste'),
+        ),
+        problem ? h('span', { class: 'tg-error', role: 'alert', text: problem }) : null,
+      ),
+      h('button', { class: 'btn primary wide', 'data-key': 'tg-connect', disabled: !tgToken.trim(), onClick: connect }, 'Connect'),
+      su.saved ? h('button', { class: 'btn ghost wide', 'data-key': 'tg-saved', onClick: () => tg('useSaved') }, 'Use the token saved for the plugin') : null,
+      h(
+        'p',
+        { class: 'tg-note' },
+        icon('lock'),
+        h('span', { text: 'The token stays on this computer. Only Telegram accounts you allow can send prompts. Everyone else is ignored.' }),
+      ),
+    );
+  }
+
+  /** @param {TgSetup} su */
+  function setupChecking(su) {
+    const plugin = su.checking === 'plugin';
+    return h(
+      'div',
+      { class: 'empty', role: 'status' },
+      h('span', { class: 'loader lg', 'aria-hidden': 'true' }, icon('loader')),
+      h(
+        'div',
+        { class: 'empty-text' },
+        h('h2', { class: 'empty-title', text: plugin ? 'Installing the Telegram plugin' : 'Checking the token' }),
+        h('p', { class: 'empty-desc', text: plugin ? 'Adding Claude Code’s telegram plugin. This can take a minute.' : 'Asking Telegram which bot it belongs to.' }),
+      ),
+    );
+  }
+
+  /** @param {TgSetup} su */
+  function setupWaiting(su) {
+    const bot = su.bot || { username: '' };
+    const again = (/** @type {string} */ label) => h('button', { class: 'btn small secondary', 'data-key': 'tg-retry', onClick: () => tg('wait') }, label);
+    return h(
+      'div',
+      { class: 'tg-body' },
+      h(
+        'div',
+        { class: 'tg-card' },
+        tgIdentity(bot.name || `@${bot.username}`, `@${bot.username}`, true),
+        su.more ? null : h('span', { class: 'tg-ok' }, icon('check'), 'Token OK'),
+      ),
+      h(
+        'div',
+        { class: 'tg-intro' },
+        h('h2', { class: 'tg-h', text: su.more ? 'Ask them to message your bot' : 'Now message your bot' }),
+        h('p', {
+          class: 'tg-p',
+          text: su.more
+            ? `They open @${bot.username} in Telegram and send anything. The bot replies with a pairing code you check next.`
+            : `On your phone, open @${bot.username} and send anything, like “hi”. The bot replies with a pairing code you check next.`,
+        }),
+      ),
+      h(
+        'div',
+        { class: 'empty-actions pair tg-pair' },
+        h('button', { class: 'btn primary', 'data-key': 'tg-open', onClick: () => tg('openBot') }, 'Open in Telegram'),
+        copyLinkButton('tg-copy', 'btn secondary'),
+      ),
+      su.error
+        ? h('div', { class: 'tg-problem' }, h('span', { class: 'tg-error', role: 'alert', text: su.error }), again('Try again'))
+        : su.expired
+          ? h('div', { class: 'tg-problem', role: 'status' }, h('span', { class: 'tg-hint', text: 'No message came in 10 minutes.' }), again('Wait again'))
+          : h('div', { class: 'tg-wait', role: 'status' }, h('span', { class: 'loader', 'aria-hidden': 'true' }, icon('loader')), 'Waiting for a message…'),
+      h('p', { class: 'tg-hint', text: 'No one can use the bot until you allow them here.' }),
+      h('button', { class: 'btn ghost tg-back', 'data-key': 'tg-back', onClick: () => tg(su.more ? 'cancel' : 'back') }, su.more ? 'Cancel' : 'Use a different token'),
+    );
+  }
+
+  /** @param {TgSetup} su */
+  function setupConfirm(su) {
+    const p = su.person || { id: '', name: 'Someone', at: 0 };
+    const said = p.text ? `Sent “${p.text.length > 60 ? `${p.text.slice(0, 59)}…` : p.text}”` : 'Sent a message';
+    return h(
+      'div',
+      { class: 'tg-body' },
+      h(
+        'div',
+        { class: 'tg-intro' },
+        h('h2', { class: 'tg-h', text: 'Allow this account?' }),
+        h('p', { class: 'tg-p', text: `It just messaged @${su.bot?.username}. Once you allow it, it can send prompts to Claude Code on this computer.` }),
+      ),
+      h(
+        'div',
+        { class: 'tg-card col' },
+        tgIdentity(p.name, `${p.username ? `@${p.username} · ` : ''}ID ${p.id}`),
+        h('div', { class: 'tg-msg' }, icon('chat'), h('span', { text: said })),
+      ),
+      h(
+        'div',
+        { class: 'tg-fieldset' },
+        h('span', { class: 'tg-label', text: 'Pairing code' }),
+        h('div', { class: 'tg-code mono', text: su.code || '' }),
+        h('p', { class: 'tg-hint', text: 'Your bot sent the same code in Telegram. If it doesn’t match, someone else messaged your bot first: choose Not me.' }),
+      ),
+      h(
+        'div',
+        { class: 'empty-actions pair tg-pair' },
+        h('button', { class: 'btn secondary', 'data-key': 'tg-notme', onClick: () => tg('notMe') }, 'Not me'),
+        h('button', { class: 'btn primary', 'data-key': 'tg-allow', onClick: () => tg('allow') }, 'Allow'),
+      ),
+    );
+  }
+
+  /** @param {TgSetup} su */
+  function setupDone(su) {
+    const names = su.allowed || [];
+    const bot = su.bot?.username || '';
+    return h(
+      'div',
+      { class: 'empty', role: 'status' },
+      h('div', { class: 'empty-logo ok', 'aria-hidden': 'true' }, icon('check')),
+      h(
+        'div',
+        { class: 'empty-text' },
+        h('h2', { class: 'empty-title', text: su.more ? 'Account allowed' : 'Telegram is connected' }),
+        h('p', {
+          class: 'empty-desc',
+          text: su.more ? `They can send prompts to @${bot} now.` : `@${bot} answers while its Claude session runs. Done starts the session in a terminal.`,
+        }),
+      ),
+      names.length
+        ? h(
+            'div',
+            { class: 'tg-pill' },
+            h('span', { class: 'avatar xs', 'aria-hidden': 'true' }, initials(names[0])),
+            `${names.length > 1 ? `${names.length} accounts` : names[0]} can send prompts`,
+          )
+        : null,
+      h(
+        'div',
+        { class: 'empty-actions' },
+        h('button', { class: 'btn primary wide', 'data-key': 'tg-done', onClick: () => tg('done') }, 'Done'),
+        h(
+          'button',
+          {
+            class: 'btn ghost wide',
+            'data-key': 'tg-settings',
+            onClick: () => {
+              tgPage = true;
+              tg('cancel');
+            },
+          },
+          'Bot settings',
+        ),
       ),
     );
   }
@@ -693,6 +1188,7 @@
     return h(
       'div',
       { class: 'auto' },
+      h('span', { class: 'tile', 'aria-hidden': 'true' }, icon('swap')),
       h(
         'div',
         { class: 'auto-text', onClick: toggle },
@@ -1277,8 +1773,21 @@
       vscode.postMessage({ type: 'renameEnd', id: editing.id }); // removed meanwhile
       editing = null;
     }
+    const t = s.telegram;
+    const su = t?.setup;
+    // The token typed is dropped once set-up is past checking it.
+    if (!su || (su.stage !== 'token' && su.stage !== 'checking')) {
+      tgToken = '';
+      tgBadToken = false;
+      tgShowToken = false;
+    }
+    if (tgPage && !t?.bot) tgPage = false;
     const parts = [];
-    if (!s.accounts.length) {
+    if (su) {
+      parts.push(telegramSetup(su), footer(s));
+    } else if (tgPage && t) {
+      parts.push(telegramPage(t), footer(s));
+    } else if (!s.accounts.length) {
       parts.push(s.signIn ? signInView(s.signIn) : emptyState(), footer(s));
     } else {
       if (s.signIn) parts.push(signInBanner(s.signIn));
@@ -1304,6 +1813,10 @@
     if (m && m.type === 'state') {
       state = m.state;
       vscode.setState(state);
+      render();
+    } else if (m && m.type === 'telegramPaste' && typeof m.text === 'string') {
+      tgToken = m.text;
+      tgBadToken = false;
       render();
     } else if (m && m.type === 'startRename' && typeof m.id === 'string') {
       startRename(m.id, m.fresh === true, typeof m.suggested === 'string' ? m.suggested : undefined);

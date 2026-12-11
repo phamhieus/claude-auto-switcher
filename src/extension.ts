@@ -52,7 +52,7 @@ import { canReopenClaudeTabs, reopenClaudeTabs } from './claudeTabs';
 import { afterCheck, nextCheckAt, UsageVia } from './throttle';
 import { findVsCodeConsoleHost, LoginRun, setVsCodeConsoleHost, SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
-import { TelegramChannel } from './telegram';
+import { TELEGRAM_ACTIONS, TelegramAction, TelegramChannel } from './telegram';
 import { TerminalToken } from './terminalEnv';
 import { fetchLoginUsage, fetchUsage, loginStatus, logout, readStoredLogin, signInWithRefreshToken, UsageResult } from './usage';
 import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, Using, ViewMessage, ViewState } from './view';
@@ -207,6 +207,7 @@ class Controller implements vscode.Disposable {
     this.telegram = new TelegramChannel(ctx, {
       log: this.log,
       render: () => this.render(),
+      reveal: () => void vscode.commands.executeCommand(`${AccountsView.id}.focus`).then(undefined, () => undefined),
       projectsDir: () => this.projectsDir(),
       syncTerminal: () => this.syncTerminal(),
       accountLabel: () => this.store.get(this.currentId ?? '')?.label ?? (this.using() === 'login' ? (this.loginAccount()?.label ?? "Claude Code's login") : undefined),
@@ -684,6 +685,20 @@ class Controller implements vscode.Disposable {
       }
       await this.store.update(m.id, (x) => (x.label = label));
       await this.autoLinkLogin();
+      return;
+    }
+    if (m.type === 'telegram') {
+      if (m.action === 'paste') {
+        this.view.pasteToken((await vscode.env.clipboard.readText()).trim().slice(0, 200));
+        return;
+      }
+      if (!TELEGRAM_ACTIONS.has(m.action)) return;
+      try {
+        await this.telegram.act(m.action as TelegramAction, { token: m.token, id: m.id });
+      } catch (e) {
+        this.log.error(`Telegram: ${(e as Error).message}`);
+        void vscode.window.showErrorMessage(`Claude Accounts: ${(e as Error).message}`);
+      }
       return;
     }
     const si = this.signIn;

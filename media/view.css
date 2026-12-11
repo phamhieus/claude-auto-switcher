@@ -201,6 +201,11 @@ button {
   background: var(--soft);
 }
 
+/* Telegram's chips: a green dot while it listens, a grey one while it is paused. */
+.chip-dot.ok {
+  background: var(--ok);
+}
+
 /* "Remote off" switches to Claude Code's login. */
 .chip-btn {
   color: var(--muted);
@@ -591,7 +596,42 @@ button {
   transform: translateX(14px);
 }
 
-/* Telegram: grey while its session is not running, green while it runs. */
+/* Auto-switch and Telegram remote, in one box, each with its icon on a tile. */
+.toggles {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.toggles .auto {
+  padding: 12px;
+  border-top: none;
+}
+
+.toggles .auto + .auto {
+  border-top: 1px solid var(--line);
+}
+
+.tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--fill);
+  color: var(--fg2);
+}
+
+/* The Telegram row's text opens its settings. */
+.auto.tg .auto-text:hover .auto-title {
+  text-decoration: underline;
+  text-decoration-color: var(--soft);
+  text-underline-offset: 2px;
+}
+
+/* Telegram: grey off, green listening, amber or red when something needs doing; a loader while Claude works. */
 .tg-dot {
   flex: none;
   width: 6px;
@@ -600,8 +640,24 @@ button {
   background: var(--soft);
 }
 
-.tg-dot.on {
+.tg-dot.ok {
   background: var(--ok);
+}
+
+.tg-dot.warn {
+  background: var(--warn);
+}
+
+.tg-dot.err {
+  background: var(--err);
+}
+
+.tg-sub.busy .auto-desc {
+  color: var(--accent);
+}
+
+.tg-sub {
+  gap: 6px;
 }
 
 /* ------------------------------------------------------------ section head */
@@ -1347,6 +1403,523 @@ button {
   font-size: 12px;
   color: var(--muted);
   text-wrap: pretty;
+}
+
+/* ------------------------------------------------------------ pages in place of the list: Telegram set-up and settings */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 0 8px 20px;
+}
+
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  margin: 0 -6px -6px;
+}
+
+.page-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.page-gap {
+  flex: 1;
+}
+
+.page-step {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--vscode-editor-font-family, ui-monospace, 'Cascadia Mono', Consolas, monospace);
+}
+
+.tg-body {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.tg-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tg-logo {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--fg2);
+}
+
+.tg-logo .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.tg-h {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.tg-p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.tg-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tg-steps li {
+  display: flex;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--fg2);
+}
+
+.tg-steps code {
+  font-family: var(--vscode-editor-font-family, ui-monospace, Consolas, monospace);
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.tg-num {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--fill);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg2);
+}
+
+.inline-link {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: var(--soft);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.tg-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tg-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg2);
+}
+
+.tg-field {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 5px 0 12px;
+  border-radius: 8px;
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: box-shadow 0.15s ease;
+}
+
+.tg-field:focus-within {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+.tg-field.bad {
+  box-shadow: inset 0 0 0 1px var(--err);
+}
+
+.tg-field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.tg-field input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.tg-error {
+  font-size: 12px;
+  color: var(--err);
+  text-wrap: pretty;
+}
+
+.tg-note {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.tg-note .icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+}
+
+.tg-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.tg-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+
+.tg-card.col {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.tg-card .avatar {
+  background: var(--track);
+}
+
+.tg-id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tg-id-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tg-id-name,
+.tg-id-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tg-id-name {
+  font-weight: 500;
+}
+
+.tg-id-name.lg {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.tg-id-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tg-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ok);
+}
+
+.tg-ok .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.tg-pair {
+  max-width: none;
+}
+
+.tg-wait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--fg2);
+}
+
+.tg-wait .loader {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+.tg-problem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tg-back {
+  align-self: flex-start;
+  margin-left: -12px;
+}
+
+.tg-msg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--fg2);
+}
+
+.tg-msg span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tg-msg .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.tg-code {
+  display: grid;
+  place-items: center;
+  height: 56px;
+  padding-left: 0.2em;
+  border: 1px dashed var(--soft);
+  border-radius: 10px;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+}
+
+.empty-logo.ok {
+  color: var(--ok);
+}
+
+.tg-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 12px 6px 6px;
+  border-radius: 999px;
+  background: var(--fill);
+  font-size: 12px;
+  color: var(--fg2);
+}
+
+.avatar.xs {
+  width: 22px;
+  height: 22px;
+  font-size: 9.5px;
+  background: var(--track);
+}
+
+/* the settings page */
+
+.tg-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tg-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tg-accept {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.tg-accept-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tg-accept-title {
+  font-weight: 500;
+}
+
+.tg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.tg-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tg-section-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tg-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tg-people {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -8px;
+  padding: 0;
+  list-style: none;
+}
+
+.tg-person {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 0 6px 0 8px;
+  border-radius: 8px;
+}
+
+.tg-person:hover,
+.tg-person:focus-within {
+  background: var(--hover);
+}
+
+.tg-section .add-card {
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+}
+
+.tg-none {
+  margin: 0;
+  padding: 2px 0 4px;
+  font-size: 12px;
+  color: var(--warn);
+}
+
+.tg-token-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tg-token {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--fill);
+  font-size: 12px;
+  line-height: 30px;
+  color: var(--fg2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn.danger-text {
+  align-self: flex-start;
+  margin: 4px 0 0 -10px;
+  color: var(--err);
+}
+
+.btn.danger {
+  background: var(--err);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.btn.danger:hover {
+  opacity: 0.88;
+}
+
+.tg-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--fill);
+  font-size: 12.5px;
+  color: var(--fg2);
+}
+
+.tg-confirm .btn {
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.loader.xs {
+  width: 11px;
+  height: 11px;
+  margin: 0;
 }
 
 /* ------------------------------------------------------------ high contrast, reduced motion */

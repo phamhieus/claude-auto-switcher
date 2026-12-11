@@ -164,7 +164,9 @@ export type ViewMessage =
   | { type: 'rename'; id: string; label: string }
   /** Renaming in place ended, with or without a new name. */
   | { type: 'renameEnd'; id: string }
-  | { type: 'signIn'; action: 'open' | 'copy' | 'cancel' };
+  | { type: 'signIn'; action: 'open' | 'copy' | 'cancel' }
+  /** The Telegram row, set-up and settings: a TelegramAction, or 'paste' for the token box. */
+  | { type: 'telegram'; action: string; token?: string; id?: string };
 
 /** The commands the webview may run, by the short name it uses. */
 const COMMANDS: Record<string, string> = {
@@ -190,9 +192,6 @@ const COMMANDS: Record<string, string> = {
   usageSignIn: 'claudeAccounts.usageSignIn',
   usageSignOut: 'claudeAccounts.usageSignOut',
   loginForRemote: 'claudeAccounts.loginForRemote',
-  telegram: 'claudeAccounts.telegram',
-  telegramConnect: 'claudeAccounts.telegramConnect',
-  telegramOpen: 'claudeAccounts.telegramOpen',
 };
 
 /** Add account with the way to get the token chosen in the view's Add account popup. */
@@ -233,6 +232,11 @@ export class AccountsView implements vscode.WebviewViewProvider {
   /** The view is open and loaded, so a message to it arrives. */
   get visible(): boolean {
     return !!this.view?.visible;
+  }
+
+  /** Puts text from the clipboard into the Telegram set-up's token box. */
+  pasteToken(text: string): void {
+    void this.view?.webview.postMessage({ type: 'telegramPaste', text });
   }
 
   /** Turns the account's name in the view into a text box. False when the view is not open. */
@@ -329,6 +333,16 @@ export class AccountsView implements vscode.WebviewViewProvider {
         return;
       case 'signIn':
         if (m.action === 'open' || m.action === 'copy' || m.action === 'cancel') this.onMessage(m);
+        return;
+      case 'telegram':
+        if (typeof m.action === 'string') {
+          this.onMessage({
+            type: 'telegram',
+            action: m.action,
+            token: typeof m.token === 'string' ? m.token.slice(0, 200) : undefined,
+            id: typeof m.id === 'string' ? m.id : undefined,
+          });
+        }
         return;
     }
   }
