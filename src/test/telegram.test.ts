@@ -16,6 +16,8 @@ import {
   findSavedBotToken,
   forgetFailedStart,
   forgetSavedBotToken,
+  INSTALL_CANCELLED,
+  installerCommand,
   isPlausibleBotToken,
   livePoller,
   maskToken,
@@ -25,9 +27,10 @@ import {
   personName,
   pluginInstalled,
   readAccess,
+  runInstaller,
   SavedBots,
+  SESSION_NOTE,
   sessionArgs,
-  SHOW_REPLIES,
   TELEGRAM_CHANNEL,
   TELEGRAM_PLUGIN,
   telegramStateDir,
@@ -213,12 +216,15 @@ test('findClaude falls back to the copy of the Claude Code extension', () => {
 });
 
 test('the session starts with the channel and its own id, and resumes that id later', () => {
-  assert.deepEqual(sessionArgs('id-1', false), ['--channels', TELEGRAM_CHANNEL, '--session-id', 'id-1', '--append-system-prompt', SHOW_REPLIES]);
-  assert.deepEqual(sessionArgs('id-1', true), ['--channels', TELEGRAM_CHANNEL, '--resume', 'id-1', '--append-system-prompt', SHOW_REPLIES]);
+  const rest = ['--disallowedTools', 'AskUserQuestion', '--append-system-prompt', SESSION_NOTE];
+  assert.deepEqual(sessionArgs('id-1', false), ['--channels', TELEGRAM_CHANNEL, '--session-id', 'id-1', ...rest]);
+  assert.deepEqual(sessionArgs('id-1', true), ['--channels', TELEGRAM_CHANNEL, '--resume', 'id-1', ...rest]);
 });
 
-test('the note on showing replies passes through cmd.exe unchanged', () => {
-  assert.doesNotMatch(SHOW_REPLIES, /["<>&|^%!]/);
+test('the session notes: replies shown here too, choices asked as a numbered list; they pass through cmd.exe unchanged', () => {
+  assert.match(SESSION_NOTE, /also write the same answer as plain text in this chat/);
+  assert.match(SESSION_NOTE, /number the options 1, 2, 3/);
+  assert.doesNotMatch(SESSION_NOTE, /["<>&|^%!]/);
 });
 
 test('a session can be resumed once it wrote a transcript, in any project folder', () => {
@@ -369,4 +375,71 @@ test('the first bot keeps the plugin folder, and every other bot has its own bes
   assert.equal(botStateDir('1', '1', env), path.join('/s', 'telegram'));
   assert.equal(botStateDir('1', undefined, env), path.join('/s', 'telegram'));
   assert.equal(botStateDir('2', '1', env), `${path.join('/s', 'telegram')}-2`);
+});
+
+test('the official installers of Claude Code and Bun run through PowerShell on Windows, curl and bash elsewhere', () => {
+  const win = installerCommand('claude', 'win32', { SystemRoot: 'D:\\Win' });
+  assert.equal(win.file, path.join('D:\\Win', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+  assert.deepEqual(win.args.slice(-2), ['-Command', 'irm https://claude.ai/install.ps1 | iex']);
+  assert.ok(win.args.includes('-NonInteractive'), 'never waits for an answer');
+  assert.equal(installerCommand('bun', 'win32', {}).args.at(-1), 'irm https://bun.sh/install.ps1 | iex');
+  assert.ok(installerCommand('bun', 'win32', {}).file.startsWith(path.join('C:\\Windows', 'System32')), 'Windows folder by default');
+  assert.deepEqual(installerCommand('claude', 'linux', {}), { file: '/bin/bash', args: ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'] });
+  assert.deepEqual(installerCommand('bun', 'darwin', {}), { file: '/bin/bash', args: ['-c', 'curl -fsSL https://bun.sh/install | bash'] });
+});
+
+/** A node program for runInstaller to run, its output in lines. */
+const nodeRun = (code: string) => ({ file: process.execPath, args: ['-e', code] });
+const lines = () => {
+  const out: string[] = [];
+  return { out, log: { info: (l: string) => out.push(l.trim()) } };
+};
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('an installer that works: its output goes to the log', async () => {
+  const { out, log } = lines();
+  await runInstaller(nodeRun('console.log("Downloading"); console.log("\\x1b[32mDone\\x1b[0m")'), 'Bun', log);
+  assert.deepEqual(out, ['Downloading', 'Done'], 'without colours');
+});
+
+test('an installer that fails: the error ends with its last line', async () => {
+  const { log } = lines();
+  await assert.rejects(runInstaller(nodeRun('console.error("no network"); process.exit(3)'), 'Bun', log), /^Error: Could not install Bun: no network$/);
+  await assert.rejects(runInstaller(nodeRun('process.exit(4)'), 'Bun', log), /Could not install Bun \(exit code 4\)/);
+});
+
+test('Cancel stops an installer under way, and the program ends', async () => {
+  const { out, log } = lines();
+  const stop = new AbortController();
+  const run = runInstaller(nodeRun('console.log(process.pid); setTimeout(() => {}, 60000)'), 'Claude Code', log, stop.signal);
+  for (let i = 0; i < 100 && !out.length; i++) await new Promise((r) => setTimeout(r, 50));
+  const pid = Number(out[0]);
+  assert.ok(pid > 0 && alive(pid), 'it runs');
+  const t = Date.now();
+  stop.abort();
+  await assert.rejects(run, new RegExp(`^Error: ${INSTALL_CANCELLED.replace('.', '\\.')}$`));
+  assert.ok(Date.now() - t < 1000, 'at once');
+  for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(alive(pid), false, 'the installer ended');
+});
+
+test('Cancel before an installer starts: it does not run', async () => {
+  const { out, log } = lines();
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(runInstaller(nodeRun('console.log("ran")'), 'Bun', log, stop.signal), /Cancelled/);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(out, []);
+});
+
+test('an installer that takes too long is stopped', async () => {
+  const { log } = lines();
+  await assert.rejects(runInstaller(nodeRun('setTimeout(() => {}, 60000)'), 'Bun', log, undefined, 300), /Installing Bun took too long/);
 });

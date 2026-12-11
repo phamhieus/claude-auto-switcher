@@ -1,9 +1,11 @@
+import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { TURN_ENDS } from './busy';
 import { findOnPath, pathKey } from './claudePath';
+import { killTree } from './signin';
 
 // The files of Claude Code's telegram plugin (Channels), Bun, which runs it, and the bits of Telegram's Bot API the
 // extension needs. Nothing here uses VS Code, so the tests can run it.
@@ -332,23 +334,123 @@ export function bunInstallCommand(platform: NodeJS.Platform = process.platform):
   return platform === 'win32' ? 'winget install --id Oven-sh.Bun -e' : 'curl -fsSL https://bun.sh/install | bash';
 }
 
+// ------------------------------------------------------------------ what Telegram remote needs
+
+/** What Telegram remote needs on this computer: claude, Bun to run the plugin, and the plugin. */
+export type TelegramNeed = 'claude' | 'bun' | 'plugin';
+
+/** In the order they are installed: the plugin is installed through claude. */
+export const TELEGRAM_NEEDS: readonly TelegramNeed[] = ['claude', 'bun', 'plugin'];
+
+/**
+ * The program and arguments that install Claude Code or Bun with their own installers, with no terminal: PowerShell on
+ * Windows, curl and bash elsewhere. Claude Code goes to ~/.local/bin (installedClaudeDir), Bun to ~/.bun/bin (findBunDir).
+ */
+export function installerCommand(
+  what: 'claude' | 'bun',
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): { file: string; args: string[] } {
+  if (platform === 'win32') {
+    const url = what === 'claude' ? 'https://claude.ai/install.ps1' : 'https://bun.sh/install.ps1';
+    const ps = path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    return { file: ps, args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `irm ${url} | iex`] };
+  }
+  const url = what === 'claude' ? 'https://claude.ai/install.sh' : 'https://bun.sh/install';
+  return { file: '/bin/bash', args: ['-c', `curl -fsSL ${url} | bash`] };
+}
+
+/** What runInstaller says when it was stopped: set-up shows no error for it. */
+export const INSTALL_CANCELLED = 'Cancelled.';
+
+/**
+ * Runs an installer with no window, its output in the log. Throws with its last line when it fails or takes too long,
+ * and with INSTALL_CANCELLED when signal stops it: it ends then, with whatever it started (a download, say).
+ */
+export function runInstaller(
+  cmd: { file: string; args: string[] },
+  name: string,
+  log: { info(line: string): void },
+  signal?: AbortSignal,
+  timeoutMs = 5 * 60_000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error(INSTALL_CANCELLED));
+    let tail = '';
+    let done = false;
+    // Its own process group elsewhere than Windows, so that killTree ends curl and bash together.
+    const child = spawn(cmd.file, cmd.args, { windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    const end = (e?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      if (e) reject(e);
+      else resolve();
+    };
+    const stop = () => {
+      killTree(child);
+      end(new Error(INSTALL_CANCELLED));
+    };
+    const timer = setTimeout(() => {
+      killTree(child);
+      end(new Error(`Installing ${name} took too long.`));
+    }, timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
+    const take = (d: Buffer) => {
+      // Without the colours installers print.
+      const text = d.toString('utf8').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+      tail = (tail + text).slice(-2000);
+      for (const line of text.split(/\r?\n/)) if (line.trim()) log.info(`  ${line.trim()}`);
+    };
+    child.stdout.on('data', take);
+    child.stderr.on('data', take);
+    child.on('error', (e) => end(new Error(`Could not install ${name}: ${e.message}`)));
+    child.on('close', (code) => {
+      if (code === 0) return end();
+      const last = tail.trim().split(/\r?\n/).pop()?.trim();
+      end(new Error(`Could not install ${name}${last ? `: ${last}` : ` (exit code ${code})`}`));
+    });
+  });
+}
+
 // ------------------------------------------------------------------ the session
 
 /**
  * The arguments of claude for the Telegram session: the channel, and its own session id, so that after a switch it
- * starts again in the same chat (resume: the chat has a transcript to go on from).
+ * starts again in the same chat (resume: the chat has a transcript to go on from). Without AskUserQuestion: its
+ * choices show only in the terminal, where nobody on Telegram sees them, and the session would wait there.
  */
 export function sessionArgs(sessionId: string, resume: boolean): string[] {
-  return ['--channels', TELEGRAM_CHANNEL, resume ? '--resume' : '--session-id', sessionId, '--append-system-prompt', SHOW_REPLIES];
+  return [
+    '--channels',
+    TELEGRAM_CHANNEL,
+    resume ? '--resume' : '--session-id',
+    sessionId,
+    '--disallowedTools',
+    'AskUserQuestion',
+    '--append-system-prompt',
+    SESSION_NOTE,
+  ];
 }
 
 /**
  * Claude answers Telegram with the plugin's reply tool, which the terminal and the Claude Code panel show only as a
- * call that was "sent": it writes the answer in the chat too, to be read there. Plain words only: a claude.cmd install
- * runs through cmd.exe, which would take quotes, <, >, &, |, ^ and % as its own.
+ * call that was "sent": it writes the answer in the chat too, to be read there.
  */
 export const SHOW_REPLIES =
   'When you answer a Telegram message with the reply tool, also write the same answer as plain text in this chat, so it can be read here too.';
+
+/**
+ * The plugin passes on permission prompts (Allow and Deny buttons) but not questions with choices: Claude asks those in
+ * a reply, numbered, and takes a number back.
+ */
+export const ASK_IN_REPLIES =
+  'When you need the person on Telegram to choose, ask in a reply: number the options 1, 2, 3, say whether they may pick more than one, ' +
+  'and take a number such as 2, several such as 1,3, or an answer in their own words. Then go on with what they chose.';
+
+/** Plain words only: a claude.cmd install runs through cmd.exe, which would take quotes, <, >, &, |, ^, ! and % as its own. */
+export const SESSION_NOTE = `${SHOW_REPLIES} ${ASK_IN_REPLIES}`;
 
 /** Whether a session with this id wrote a transcript (<projects>/<folder>/<id>.jsonl): only then can it be resumed. */
 export function transcriptExists(projectsDir: string, sessionId: string): boolean {

@@ -713,7 +713,7 @@ pre,.scroll{overflow-x:auto}.scroll a{flex:none}
 <h3>What media/view.js draws</h3>
 <ul>
 <li><b>The top section</b>: the account in use (or the login, through the linked account when there is one), a status dot, a limit countdown bar or the rejection text, a note for 6 seconds when the <code>/login</code> account runs on its token (Remote Control does not work on it), the 5-hour and weekly figures, and the "Use Claude Code login for Remote Control" link unless the login is in use.</li>
-<li><b>Auto-switch</b>: a switch, with "N of M ready to take over" or "Asks you before switching".</li>
+<li><b>Auto-switch</b>: a switch, with how many of the other accounts are ready to take over ("Your other account is ready to take over" when there is one other, "N of M other accounts ready to take over" when there are more) or "Asks you before switching".</li>
 <li><b>Rows</b>: avatar initials, name, a <code>/login</code> tag when linked, and one line of usage (<code>5h 62% · 7d 24%</code>) or the problem. On hover or focus: a per-account refresh button and <b>Use</b>, both hidden while the row is being renamed. A thin sweeping bar shows a check in progress.</li>
 <li><b>Add account</b> opens a popup right under itself (above it without room). It stays open across a redraw, so a finishing usage check does not close it. In the empty state the popup has no Paste option; Paste and Import are links there.</li>
 <li><b>Footer</b>: Settings, Log, and the version.</li>

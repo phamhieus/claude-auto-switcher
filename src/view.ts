@@ -165,8 +165,8 @@ export type ViewMessage =
   /** Renaming in place ended, with or without a new name. */
   | { type: 'renameEnd'; id: string }
   | { type: 'signIn'; action: 'open' | 'copy' | 'cancel' }
-  /** The Telegram row, set-up and settings: a TelegramAction, or 'paste' for the token box. */
-  | { type: 'telegram'; action: string; token?: string; id?: string; bot?: string };
+  /** The Telegram row, its bot menu and set-up popups: a TelegramAction, or 'paste' for the token box. */
+  | { type: 'telegram'; action: string; token?: string; id?: string };
 
 /** The commands the webview may run, by the short name it uses. */
 const COMMANDS: Record<string, string> = {
@@ -341,7 +341,6 @@ export class AccountsView implements vscode.WebviewViewProvider {
             action: m.action,
             token: typeof m.token === 'string' ? m.token.slice(0, 200) : undefined,
             id: typeof m.id === 'string' ? m.id : undefined,
-            bot: typeof m.bot === 'string' ? m.bot : undefined,
           });
         }
         return;

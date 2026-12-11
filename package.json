@@ -283,6 +283,11 @@
           "group": "2_switch@3"
         },
         {
+          "command": "claudeAccounts.telegram",
+          "when": "view == claudeAccounts.list",
+          "group": "3_more@0"
+        },
+        {
           "command": "claudeAccounts.runSetupToken",
           "when": "view == claudeAccounts.list",
           "group": "3_more@1"

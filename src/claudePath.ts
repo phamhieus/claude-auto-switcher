@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 /**
@@ -19,6 +20,15 @@ export function claudeFallbackDir(): string | undefined {
 export function bundledClaudeDir(extensionPath: string | undefined, platform: NodeJS.Platform = process.platform): string | undefined {
   if (!extensionPath) return undefined;
   const dir = path.join(extensionPath, 'resources', 'native-binary');
+  return fs.existsSync(path.join(dir, platform === 'win32' ? 'claude.exe' : 'claude')) ? dir : undefined;
+}
+
+/**
+ * The folder Claude Code's own installer puts claude in (~/.local/bin), if claude is there. A claude installed after
+ * VS Code started is not on VS Code's PATH, so it is found here.
+ */
+export function installedClaudeDir(home: string = os.homedir(), platform: NodeJS.Platform = process.platform): string | undefined {
+  const dir = path.join(home, '.local', 'bin');
   return fs.existsSync(path.join(dir, platform === 'win32' ? 'claude.exe' : 'claude')) ? dir : undefined;
 }
 

@@ -15,6 +15,9 @@
   --track: color-mix(in srgb, var(--fg) 10%, transparent);
   --soft: color-mix(in srgb, var(--fg) 24%, transparent);
   --focus: var(--vscode-focusBorder);
+  /* Things coming in start quick and settle. */
+  --ease-in: cubic-bezier(0.16, 1, 0.3, 1);
+  interpolate-size: allow-keywords;
 }
 
 * {
@@ -26,6 +29,16 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
+}
+
+/* No scrollbar beside the view, nor in the popup: the wheel, the touchpad and the keyboard still scroll them. */
+html,
+.overlay {
+  scrollbar-width: none;
+}
+
+::-webkit-scrollbar {
+  display: none;
 }
 
 body {
@@ -585,7 +598,7 @@ button {
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  transition: transform 0.18s ease;
+  transition: translate 0.18s ease;
 }
 
 .switch[aria-checked='true'] {
@@ -593,71 +606,520 @@ button {
 }
 
 .switch[aria-checked='true'] .knob {
-  transform: translateX(14px);
+  translate: 14px 0;
 }
 
-/* Auto-switch and Telegram remote, in one box, each with its icon on a tile. */
+/* Auto-switch and Telegram remote, under a line: each a title, a line of status, and a switch or button. */
 .toggles {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-
-.toggles .auto {
-  padding: 12px;
-  border-top: none;
-}
-
-.toggles .auto + .auto {
+  gap: 16px;
+  padding-top: 16px;
   border-top: 1px solid var(--line);
 }
 
-.tile {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--fill);
-  color: var(--fg2);
+.toggles .auto {
+  padding-top: 0;
+  border-top: none;
 }
 
-/* The Telegram row's text opens its settings. */
-.auto.tg .auto-text:hover .auto-title {
-  text-decoration: underline;
-  text-decoration-color: var(--soft);
-  text-underline-offset: 2px;
+.toggles .auto-text {
+  gap: 2px;
 }
 
-/* Telegram: grey off, green listening, amber or red when something needs doing; a loader while Claude works. */
-.tg-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--soft);
+.toggles .auto-sub {
+  gap: 6px;
 }
 
-.tg-dot.ok {
-  background: var(--ok);
+/* Drawn again while it slides, a switch goes on from where it was (--t, a negative delay: see moving() in view.js). */
+.switch.moving {
+  animation: track-off 0.18s ease var(--t, 0ms) both;
 }
 
-.tg-dot.warn {
-  background: var(--warn);
+.switch.moving[aria-checked='true'] {
+  animation-name: track-on;
 }
 
-.tg-dot.err {
-  background: var(--err);
+.switch.moving .knob {
+  animation: knob-off 0.18s ease var(--t, 0ms) both;
 }
 
-.tg-sub.busy .auto-desc {
+.switch.moving[aria-checked='true'] .knob {
+  animation-name: knob-on;
+}
+
+@keyframes track-on {
+  from {
+    background: var(--soft);
+  }
+  to {
+    background: var(--accent);
+  }
+}
+
+@keyframes track-off {
+  from {
+    background: var(--accent);
+  }
+  to {
+    background: var(--soft);
+  }
+}
+
+@keyframes knob-on {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 14px 0;
+  }
+}
+
+@keyframes knob-off {
+  from {
+    translate: 14px 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+/* Text that changes, a button that takes another's place, a line that appears: they fade in. */
+:is(.auto-desc, .tg-status, .tg-error, .tg-wait, .tg-ask, .btn).in,
+.tg-need.in :is(.tg-need-mark, .tg-need-state),
+.dialog.step > * {
+  animation: fade-up 0.24s var(--ease-in) var(--t, 0ms) both;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    translate: 0 3px;
+  }
+}
+
+/* Telegram: its status in the accent while Claude works, amber or red when something needs doing. */
+.auto.tg {
+  position: relative;
+}
+
+.auto.tg .auto-text {
+  cursor: default;
+}
+
+.tg-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tg-sub.accent .auto-desc {
   color: var(--accent);
 }
 
-.tg-sub {
+.tg-sub.warn .auto-desc {
+  color: var(--warn);
+}
+
+.tg-sub.err .auto-desc {
+  color: var(--err);
+}
+
+/* With saved bots, the status opens the bot menu. */
+.tg-pick {
+  align-self: flex-start;
+  max-width: 100%;
+  margin: -1px -4px;
+  padding: 1px 4px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+  gap: 4px;
+}
+
+.tg-pick > .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+  transition: color 0.15s ease;
+}
+
+.tg-pick .auto-desc {
+  transition: color 0.15s ease;
+}
+
+.tg-pick[aria-expanded='true'] > .icon {
+  rotate: 180deg;
+}
+
+.tg-pick.turn > .icon {
+  animation: chevron-close 0.18s ease var(--t, 0ms) both;
+}
+
+.tg-pick.turn[aria-expanded='true'] > .icon {
+  animation-name: chevron-open;
+}
+
+@keyframes chevron-open {
+  from {
+    rotate: 0deg;
+  }
+  to {
+    rotate: 180deg;
+  }
+}
+
+@keyframes chevron-close {
+  from {
+    rotate: 180deg;
+  }
+  to {
+    rotate: 0deg;
+  }
+}
+
+.tg-pick:hover:not(.accent, .warn, .err) .auto-desc,
+.tg-pick:hover > .icon {
+  color: var(--fg);
+}
+
+.tg-pick:focus-visible {
+  outline: 1px solid var(--focus);
+}
+
+/* The bot menu: a bot per row, a check on the one in use, a trash button on hover; Add a bot at the end. */
+.tg-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -8px;
+  right: -8px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, var(--line)));
+  border-radius: 10px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--bg)));
+  color: var(--vscode-menu-foreground, var(--fg));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  transform-origin: 24px top;
+}
+
+.tg-menu.in {
+  animation: pop 0.2s var(--ease-in) var(--t, 0ms) both;
+}
+
+.tg-menu.out {
+  animation: menu-out 0.14s ease-in forwards;
+  pointer-events: none;
+}
+
+@keyframes menu-out {
+  to {
+    opacity: 0;
+    translate: 0 -3px;
+    scale: 0.97;
+  }
+}
+
+@keyframes menu-out-above {
+  to {
+    opacity: 0;
+    translate: 0 3px;
+    scale: 0.97;
+  }
+}
+
+.tg-mrow {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.tg-mi {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.tg-mi:hover:not([disabled]),
+.tg-mi:focus-visible {
+  background: var(--fill);
+  outline: none;
+}
+
+.tg-mi[disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.tg-mi-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tg-mi.on .tg-mi-name {
+  font-weight: 600;
+}
+
+.tg-mi-note {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.tg-mi-note.warn {
+  color: var(--warn);
+}
+
+.tg-mi-note.err {
+  color: var(--err);
+}
+
+.tg-mi-check {
+  margin-left: auto;
+  color: var(--accent);
+  visibility: hidden;
+}
+
+.tg-mi.on .tg-mi-check {
+  visibility: visible;
+}
+
+/* Over the check, so a bot can be removed from its row. */
+.tg-rm {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--bg)));
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.tg-rm .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.tg-mrow:hover .tg-rm,
+.tg-rm:focus-visible {
+  opacity: 1;
+}
+
+.tg-rm:hover {
+  color: var(--err);
+}
+
+.tg-rm:focus-visible {
+  outline: 1px solid var(--focus);
+}
+
+.tg-ask {
   gap: 6px;
+  height: 34px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px;
+  background: var(--fill);
+}
+
+.tg-ask-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tg-menu .menu-sep {
+  margin: 6px 2px;
+}
+
+.tg-add .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+/* What this computer lacks for Telegram remote, under its row. */
+.tg-prep {
+  container: tg-prep / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: -4px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--hover);
+}
+
+.tg-prep.in {
+  overflow: hidden;
+  animation: open-out 0.3s var(--ease-in) var(--t, 0ms) both;
+}
+
+.tg-prep.out {
+  overflow: hidden;
+  animation: close-up 0.26s ease-in-out forwards;
+}
+
+/* From and to nothing: no height, no padding, and the gap above it taken back. */
+@keyframes open-out {
+  from {
+    height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    margin-top: -16px;
+    opacity: 0;
+  }
+}
+
+@keyframes close-up {
+  to {
+    height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    margin-top: -16px;
+    opacity: 0;
+  }
+}
+
+.tg-prep-lead {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg2);
+}
+
+.tg-needs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* As in the design: the mark, the name, and its state on the right. See the narrow box below. */
+.tg-need {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 10px;
+  font-size: 12.5px;
+}
+
+.tg-need-mark {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.tg-need-mark .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.tg-need-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tg-need-state {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.tg-need.ok .tg-need-mark {
+  color: var(--ok);
+}
+
+.tg-need.busy :is(.tg-need-mark, .tg-need-state) {
+  color: var(--accent);
+}
+
+.tg-need.warn :is(.tg-need-mark, .tg-need-state) {
+  color: var(--warn);
+}
+
+.tg-ring {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.tg-prep .tg-error {
+  margin: 0;
+}
+
+/* Cancel as wide as its word, then Install with the rest: a narrow side bar never cuts Install short. */
+.tg-prep-actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+}
+
+.tg-prep-actions .btn {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.tg-prep-actions .btn.primary {
+  font-weight: 600;
+}
+
+/* A narrow side bar (under 182px inside the box), where the design's rows would run into each other: each state goes
+   under its name, the mark by the name's first line, and the buttons go one above the other, Install first. */
+@container tg-prep (width < 182px) {
+  .tg-need {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+
+  .tg-need-mark {
+    align-self: start;
+    height: 1lh;
+  }
+
+  .tg-need-state {
+    grid-column: 2;
+  }
+
+  .tg-prep-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tg-prep-actions .btn {
+    padding: 0 6px;
+  }
+
+  .tg-prep-actions .btn.primary {
+    order: -1;
+  }
 }
 
 /* ------------------------------------------------------------ section head */
@@ -685,10 +1147,14 @@ button {
   flex: 1;
 }
 
+/* Cut short with an ellipsis in a narrow side bar; the grip says it too, in its title. */
 .section-hint {
+  min-width: 0;
+  overflow: hidden;
   font-size: 11.5px;
   color: var(--muted);
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* ------------------------------------------------------------ account rows */
@@ -967,7 +1433,11 @@ button {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.15s ease, opacity 0.15s ease;
+  transition: background 0.15s ease, opacity 0.15s ease, scale 0.1s ease;
+}
+
+.btn:active:not(:disabled) {
+  scale: 0.97;
 }
 
 .btn.primary {
@@ -1101,10 +1571,12 @@ button {
 }
 
 /* As in the design: Settings and Log on the left, the version on the right, 18px above the bottom edge. */
+/* In a narrow side bar the version goes under the links rather than past the edge. */
 .foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 4px 16px;
   margin-top: auto; /* pushed to the bottom of the view; follows the list when the list is longer than the view */
   padding: 16px 8px 2px; /* with the body's 12px sides and 16px bottom: 16px 20px 18px */
   font-size: 12px;
@@ -1242,7 +1714,25 @@ button {
   background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
   color: var(--vscode-menu-foreground, var(--fg));
   box-shadow: 0 8px 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
-  animation: pop 0.12s ease-out;
+  animation: pop 0.18s var(--ease-in);
+}
+
+/* Opened above its button, a menu comes up from it rather than down (growFrom in view.js). */
+.menu.above {
+  animation-name: pop-above;
+}
+
+.menu.still {
+  animation: none;
+}
+
+.menu.out {
+  animation: menu-out 0.12s ease-in forwards;
+  pointer-events: none;
+}
+
+.menu.above.out {
+  animation-name: menu-out-above;
 }
 
 .menu-item {
@@ -1322,10 +1812,20 @@ button {
   background: var(--vscode-menu-separatorBackground, var(--line));
 }
 
+/* A menu grows out of what opened it (its transform-origin), a little: enough to see where it comes from. */
 @keyframes pop {
   from {
     opacity: 0;
-    transform: translateY(-3px) scale(0.98);
+    translate: 0 -4px;
+    scale: 0.95;
+  }
+}
+
+@keyframes pop-above {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+    scale: 0.95;
   }
 }
 
@@ -1405,91 +1905,128 @@ button {
   text-wrap: pretty;
 }
 
-/* ------------------------------------------------------------ pages in place of the list: Telegram set-up and settings */
+/* ------------------------------------------------------------ Telegram set-up, in a popup over the view */
 
-.page {
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  padding: 16px;
+  overflow: auto;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.overlay.in {
+  animation: fade-in 0.2s ease-out var(--t, 0ms) both;
+}
+
+.overlay.in .dialog {
+  animation: dialog-in 0.3s var(--ease-in) var(--t, 0ms) both;
+}
+
+.overlay.out {
+  animation: fade-out 0.18s ease-in forwards;
+  pointer-events: none;
+}
+
+.overlay.out .dialog {
+  animation: dialog-out 0.18s ease-in forwards;
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+    scale: 0.96;
+  }
+}
+
+@keyframes dialog-out {
+  to {
+    opacity: 0;
+    translate: 0 6px;
+    scale: 0.98;
+  }
+}
+
+.dialog {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 0 8px 20px;
+  gap: 14px;
+  width: 100%;
+  max-width: 400px;
+  margin: auto;
+  padding: 16px;
+  border: 1px solid var(--vscode-widget-border, var(--line));
+  border-radius: 12px;
+  background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg)));
+  color: var(--vscode-quickInput-foreground, var(--fg));
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
 }
 
-.page-head {
+.dialog-head {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 4px;
-  height: 36px;
-  margin: 0 -6px -6px;
 }
 
-.page-title {
-  font-size: 11px;
+.dialog-title {
+  margin: 0;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--muted);
+  letter-spacing: -0.01em;
+  text-wrap: balance;
 }
 
-.page-gap {
-  flex: 1;
+.dialog-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  text-wrap: pretty;
 }
 
-.page-step {
-  font-size: 11.5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+.dialog-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dialog-actions .btn {
+  width: 100%;
+  height: 34px;
+}
+
+.btn.danger {
+  background: var(--err);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.btn.danger:hover {
+  opacity: 0.88;
+}
+
+.loader.xs {
+  width: 11px;
+  height: 11px;
+  margin: 0;
 }
 
 .mono {
   font-family: var(--vscode-editor-font-family, ui-monospace, 'Cascadia Mono', Consolas, monospace);
 }
 
-.tg-body {
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-}
-
-.tg-intro {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.tg-logo {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  margin-bottom: 8px;
-  border-radius: 50%;
-  background: var(--fill);
-  color: var(--fg2);
-}
-
-.tg-logo .icon {
-  width: 22px;
-  height: 22px;
-}
-
-.tg-h {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  text-wrap: balance;
-}
-
-.tg-p {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--muted);
-  text-wrap: pretty;
-}
-
 .tg-steps {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1533,10 +2070,20 @@ button {
   cursor: pointer;
 }
 
+.inline-link.strong {
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.inline-link.strong:hover {
+  text-decoration: underline;
+}
+
+/* The bot token: a large field with Paste inside it. */
 .tg-fieldset {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .tg-label {
@@ -1548,21 +2095,44 @@ button {
 .tg-field {
   display: flex;
   align-items: center;
-  gap: 2px;
-  height: 40px;
-  padding: 0 5px 0 12px;
+  gap: 6px;
+  height: 44px;
+  padding: 0 6px 0 12px;
   border-radius: 8px;
   background: var(--fill);
-  box-shadow: inset 0 0 0 1px transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
   transition: box-shadow 0.15s ease;
 }
 
 .tg-field:focus-within {
-  box-shadow: inset 0 0 0 1px var(--focus);
+  box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .tg-field.bad {
-  box-shadow: inset 0 0 0 1px var(--err);
+  box-shadow: inset 0 0 0 1.5px var(--err);
+}
+
+.tg-field.shake {
+  animation: shake 0.36s ease var(--t, 0ms) both;
+}
+
+@keyframes shake {
+  20% {
+    translate: -4px 0;
+  }
+  40% {
+    translate: 4px 0;
+  }
+  60% {
+    translate: -3px 0;
+  }
+  80% {
+    translate: 2px 0;
+  }
+}
+
+.tg-field.bad:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--err), 0 0 0 3px color-mix(in srgb, var(--err) 22%, transparent);
 }
 
 .tg-field input {
@@ -1580,6 +2150,16 @@ button {
 .tg-field input::placeholder {
   color: var(--muted);
   opacity: 1;
+}
+
+.tg-field .btn {
+  height: 32px;
+}
+
+.tg-saved {
+  align-self: flex-start;
+  font-size: 12px;
+  color: var(--fg2);
 }
 
 .tg-error {
@@ -1603,93 +2183,27 @@ button {
   margin-top: 2px;
 }
 
-.tg-hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-  text-wrap: pretty;
-}
-
-.tg-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--fill);
-}
-
-.tg-card.col {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.tg-card .avatar {
-  background: var(--track);
-}
-
-.tg-id {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
-}
-
-.tg-id-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
-}
-
-.tg-id-name,
-.tg-id-sub {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tg-id-name {
-  font-weight: 500;
-}
-
-.tg-id-name.lg {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.tg-id-sub {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.tg-ok {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--ok);
-}
-
-.tg-ok .icon {
-  width: 12px;
-  height: 12px;
-}
-
-.tg-pair {
-  max-width: none;
-}
-
+/* Waiting for a message to the bot, or why it stopped waiting. */
 .tg-wait {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 44px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 8px;
+  background: var(--fill);
   font-size: 12.5px;
   color: var(--fg2);
+}
+
+.tg-wait.err {
+  color: var(--err);
+}
+
+.tg-wait-text {
+  flex: 1;
+  min-width: 0;
+  text-wrap: pretty;
 }
 
 .tg-wait .loader {
@@ -1698,285 +2212,88 @@ button {
   margin: 0;
 }
 
-.tg-problem {
+/* Who messaged the bot, and the pairing code it sent them. */
+.tg-card {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--fill);
 }
 
-.tg-back {
-  align-self: flex-start;
-  margin-left: -12px;
+.tg-card .avatar {
+  background: var(--track);
 }
 
-.tg-msg {
+.tg-who {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   min-width: 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-  color: var(--fg2);
 }
 
-.tg-msg span:last-child {
+.tg-who-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.tg-who-name,
+.tg-who-sub {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.tg-msg .icon {
-  width: 14px;
-  height: 14px;
+.tg-who-name {
+  font-weight: 600;
+}
+
+.tg-who-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tg-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.tg-code-label {
+  font-size: 12px;
   color: var(--muted);
 }
 
 .tg-code {
-  display: grid;
-  place-items: center;
-  height: 56px;
-  padding-left: 0.2em;
-  border: 1px dashed var(--soft);
-  border-radius: 10px;
-  font-size: 24px;
+  font-size: 16px;
   font-weight: 600;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.08em;
 }
 
-.empty-logo.ok {
-  color: var(--ok);
-}
+/* ------------------------------------------------------------ a narrow side bar */
 
-.tg-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  padding: 6px 12px 6px 6px;
-  border-radius: 999px;
-  background: var(--fill);
-  font-size: 12px;
-  color: var(--fg2);
-}
+/* Under 260px, Use gives its room in a row to the name: on hover or focus it shows over the end of the row, its fill
+   made solid (the same colours, laid on the row's and the view's) so the text does not show through. */
+@media (max-width: 260px) {
+  .card {
+    gap: 8px;
+  }
 
-.avatar.xs {
-  width: 22px;
-  height: 22px;
-  font-size: 9.5px;
-  background: var(--track);
-}
+  .card-end .use {
+    position: absolute;
+    right: calc(100% + 4px);
+    background: linear-gradient(var(--fill) 0 0), linear-gradient(var(--hover) 0 0), var(--bg);
+  }
 
-/* the settings page */
-
-.tg-block {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.tg-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.tg-accept {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
-.tg-accept-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-  min-width: 0;
-}
-
-.tg-accept-title {
-  font-weight: 500;
-}
-
-.tg-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
-}
-
-.tg-section-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.tg-section-title {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.tg-count {
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.tg-people {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0 -8px;
-  padding: 0;
-  list-style: none;
-}
-
-.tg-person {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 52px;
-  padding: 0 6px 0 8px;
-  border-radius: 8px;
-}
-
-.tg-person:hover,
-.tg-person:focus-within {
-  background: var(--hover);
-}
-
-/* the saved bots: a row opens the bot's settings; Use puts it in use */
-.tg-bot {
-  cursor: pointer;
-}
-
-.tg-bot-main {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.tg-bot-main:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder, var(--accent));
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-
-.tg-bot.active .avatar {
-  box-shadow: 0 0 0 1.5px var(--ok);
-}
-
-.tg-id-sub.warn {
-  color: var(--warn);
-}
-
-.tg-id-sub.err {
-  color: var(--err);
-}
-
-.tg-chev {
-  display: inline-flex;
-  color: var(--soft);
-}
-
-.tg-chev .icon {
-  width: 14px;
-  height: 14px;
-}
-
-.tg-switching {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.tg-section .add-card {
-  width: calc(100% + 16px);
-  margin: 0 -8px;
-}
-
-.tg-none {
-  margin: 0;
-  padding: 2px 0 4px;
-  font-size: 12px;
-  color: var(--warn);
-}
-
-.tg-token-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.tg-token {
-  flex: 1;
-  min-width: 0;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
-  background: var(--fill);
-  font-size: 12px;
-  line-height: 30px;
-  color: var(--fg2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.btn.danger-text {
-  align-self: flex-start;
-  margin: 4px 0 0 -10px;
-  color: var(--err);
-}
-
-.btn.danger {
-  background: var(--err);
-  color: var(--bg);
-  font-weight: 600;
-}
-
-.btn.danger:hover {
-  opacity: 0.88;
-}
-
-.tg-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 4px;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--fill);
-  font-size: 12.5px;
-  color: var(--fg2);
-}
-
-.tg-confirm .btn {
-  height: 32px;
-  font-size: 12.5px;
-}
-
-.loader.xs {
-  width: 11px;
-  height: 11px;
-  margin: 0;
+  .card-end .use:hover {
+    background: linear-gradient(var(--track) 0 0), linear-gradient(var(--hover) 0 0), var(--bg);
+  }
 }
 
 /* ------------------------------------------------------------ high contrast, reduced motion */

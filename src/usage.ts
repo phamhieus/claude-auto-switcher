@@ -71,8 +71,15 @@ export interface ClaudeRun {
  * Runs claude with these arguments and environment, in workDir (the extension's storage folder: no project settings),
  * and collects what it prints. cmd /c also finds claude.cmd installs.
  */
-export function runClaude(args: string[], env: NodeJS.ProcessEnv, workDir: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<ClaudeRun> {
+export function runClaude(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  workDir: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<ClaudeRun> {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ stdout: '', stderr: '', code: null, failure: 'Cancelled' });
     try {
       fs.mkdirSync(workDir, { recursive: true });
     } catch {
@@ -90,12 +97,18 @@ export function runClaude(args: string[], env: NodeJS.ProcessEnv, workDir: strin
       if (done) return;
       done = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
       resolve({ stdout, stderr, code, failure });
     };
     const timer = setTimeout(() => {
       killTree(child);
       finish(null, 'Claude Code took too long to answer');
     }, timeoutMs);
+    const stop = () => {
+      killTree(child);
+      finish(null, 'Cancelled');
+    };
+    signal?.addEventListener('abort', stop, { once: true });
     child.stdout!.on('data', (d: Buffer) => {
       if (stdout.length < PROBE_MAX_OUTPUT) stdout += d.toString('utf8');
     });

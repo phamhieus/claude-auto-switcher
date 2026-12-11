@@ -19,15 +19,16 @@
    *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
    *   loginSignedOut?: boolean, version?: string, switching?: string | null, loginPlan?: string | null,
    *   telegram?: Telegram | null }} State
-   * @typedef {{ id: string, name: string, username?: string, addedAt?: number }} TgPerson
-   * @typedef {{ stage: 'token'|'checking'|'waiting'|'confirm'|'done', more?: boolean, checking?: 'plugin'|'token', saved?: boolean,
-   *   error?: string, bot?: { username: string, name?: string }, expired?: boolean, code?: string, allowed?: string[], others?: number,
+   * @typedef {{ stage: 'token'|'checking'|'waiting'|'confirm', more?: boolean, checking?: 'plugin'|'token', saved?: boolean,
+   *   error?: string, bot?: { username: string, name?: string }, expired?: boolean, code?: string,
    *   person?: { id: string, name: string, username?: string, text?: string, at: number } }} TgSetup
-   * @typedef {{ id: string, username: string, name?: string, active: boolean, rejected: boolean, people: TgPerson[], token: string,
-   *   usedAt?: number }} TgBot
-   * @typedef {{ bot?: string, botName?: string, state: 'off'|'ready'|'running',
-   *   warn?: 'rejected'|'failed'|'otherSession'|'nobodyAllowed', activity?: 'working'|'replied', terminal?: boolean,
-   *   bots?: TgBot[], setup?: TgSetup }} Telegram
+   * @typedef {{ id: string, username: string, name?: string, active: boolean, rejected: boolean, allowed: number }} TgBot
+   * @typedef {'claude'|'bun'|'plugin'} TgNeed
+   * @typedef {{ stage: 'checking'|'needs'|'installing'|'ready', needs: { what: TgNeed, ok: boolean }[], installing?: TgNeed,
+   *   error?: string }} TgPrep
+   * @typedef {{ bot?: string, state: 'off'|'ready'|'running',
+   *   warn?: 'rejected'|'failed'|'otherSession'|'nobodyAllowed', activity?: 'working'|'replied',
+   *   bots?: TgBot[], prep?: TgPrep, setup?: TgSetup }} Telegram
    * @typedef {{ id: string, value: string, fresh?: boolean, suggested?: string }} Editing
    */
 
@@ -52,19 +53,20 @@
   /** The note that the /login account's token is in use: shown for a few seconds each time that account comes into use. @type {{ id: string, until: number } | null} */
   let tokenNote = null;
   const TOKEN_NOTE_MS = 6000;
-  /** A Telegram page is open in place of the list: the saved bots, or one bot's settings. @type {{ bot?: string } | null} */
-  let tgPage = null;
+  /** The bot menu under the Telegram row is open. */
+  let tgMenu = false;
+  /** The bot whose trash button was clicked: its row of the menu asks whether to remove it. @type {string | null} */
+  let tgAskRemove = null;
   /** What is typed in set-up's token box: kept here, never in the saved state, and dropped once set-up moves on. */
   let tgToken = '';
-  let tgShowToken = false;
   /** The token typed does not look like one. */
   let tgBadToken = false;
-  /** The bot whose Remove this bot was clicked: its page asks in place. @type {string | null} */
-  let tgAskRemove = null;
-  /** The bot Use was clicked for, until it is in use. @type {string | null} */
+  /** The bot picked in the menu, until it is in use. @type {string | null} */
   let tgSwitching = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let tgSwitchTimer;
+  /** What had focus when the set-up popup opened: focus goes back there when it closes. @type {string | null} */
+  let tgReturn = null;
   /** A bot token from @BotFather: the bot's number, a colon, then the secret (isPlausibleBotToken). */
   const BOT_TOKEN = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
   const BAD_TOKEN = 'That isn’t a bot token. It looks like 123456789:AAH… with no spaces.';
@@ -105,13 +107,9 @@
     remoteOff: S('<path d="M2.5 2.5 6.5 6.5 2.5 10.5M13.5 5.5 9.5 9.5 13.5 13.5M2 14 14 2"/>'),
     // A terminal prompt: how new sessions get the account in use.
     prompt: S('<path d="M3 4.5 6.5 8 3 11.5M8.5 12H13"/>'),
-    // A phone: Telegram remote.
-    phone: S('<rect x="4.5" y="1.5" width="7" height="13" rx="1.8"/><path d="M7 12h2"/>'),
-    back: S('<path d="M10 3.5 5.5 8 10 12.5"/>'),
-    chevron: S('<path d="M6 3.5 10.5 8 6 12.5"/>'),
-    eye: S('<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>'),
+    // Opens the bot menu under the Telegram row.
+    chevronDown: S('<path d="M4.5 6.5 8 10l3.5-3.5"/>'),
     lock: S('<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
-    chat: S('<path d="M3 3.5h10v7H7.5L4.5 13v-2.5H3z"/>'),
     // Two people: the empty list.
     people: S(
       '<circle cx="9" cy="9" r="3.5"/><path d="M3 19.5c.8-3 3.2-4.8 6-4.8s5.2 1.8 6 4.8M16 5.5a3.5 3.5 0 0 1 0 7M18 14.9c1.6.7 2.6 2.2 3 4.6"/>',
@@ -151,6 +149,93 @@
       el.append(c instanceof Node ? c : document.createTextNode(String(c)));
     }
     return el;
+  }
+
+  // ------------------------------------------------------------------ motion
+
+  /** No motion when the system asks for less (view.css turns CSS animations off then too). */
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  /**
+   * render() builds the view anew each time, which would start every animation over, or cut it short. So a thing that
+   * moves is keyed: it moves when its value changes, and an element drawn again while it moves goes on from where the
+   * one before was, by a negative animation-delay (--t in view.css). Nothing moves as the view first loads.
+   * @type {Map<string, { value: unknown, at: number }>}
+   */
+  const moves = new Map();
+
+  /**
+   * The style that carries on the keyed thing's motion, or null when it is not moving: its value changed ms ago or more.
+   * @param {string} key @param {unknown} value @param {number} ms @returns {Record<string, string> | null}
+   */
+  function moving(key, value, ms) {
+    const now = performance.now();
+    const m = moves.get(key);
+    if (!m) {
+      moves.set(key, { value, at: -Infinity });
+      return null;
+    }
+    if (m.value !== value) {
+      m.value = value;
+      m.at = now;
+    }
+    const t = now - m.at;
+    return t < ms && !still.matches ? { '--t': `${-Math.round(t)}ms` } : null;
+  }
+
+  /** A change made here, before the extension confirms it: the redraw that confirms it goes on with the same motion. */
+  function moved(/** @type {string} */ key, /** @type {unknown} */ value) {
+    moves.set(key, { value, at: performance.now() });
+  }
+
+  /**
+   * Lets an element a redraw took away fade out: put back by place, out of reach (inert, no ids or keys), and removed
+   * once its "out" animations in view.css are done (not after a set time: a slow frame would cut them short).
+   * @param {HTMLElement | null} el @param {(el: HTMLElement) => void} place
+   */
+  function fadeOut(el, place) {
+    if (!el || still.matches) return;
+    for (const n of [el, ...el.querySelectorAll('[id], [data-key]')]) {
+      n.removeAttribute('id');
+      n.removeAttribute('data-key');
+    }
+    // Put back, it would play its way in again: only the way out plays.
+    for (const n of el.querySelectorAll('.in, .step, .shake, .moving, .turn')) n.classList.remove('in', 'step', 'shake', 'moving', 'turn');
+    el.classList.remove('in');
+    el.classList.add('out');
+    el.style.removeProperty('--t');
+    el.setAttribute('inert', '');
+    el.setAttribute('aria-hidden', 'true');
+    place(el);
+    // Its own animations and its children's, but not a loader's, which never ends.
+    const going = el.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+    if (!going.length) {
+      el.remove();
+      return;
+    }
+    Promise.all(going.map((a) => a.finished))
+      .catch(() => {})
+      .then(() => el.remove());
+  }
+
+  /**
+   * Where an element of the view is on screen now, measured before a redraw takes it away: fadeOut puts it back there,
+   * over the view.
+   * @param {HTMLElement | null} el @returns {{ el: HTMLElement, place: (x: HTMLElement) => void } | null}
+   */
+  function pin(el) {
+    if (!el || !el.isConnected) return null;
+    const r = el.getBoundingClientRect();
+    const place = (/** @type {HTMLElement} */ x) => {
+      x.style.setProperty('position', 'fixed');
+      x.style.setProperty('top', `${r.top}px`);
+      x.style.setProperty('left', `${r.left}px`);
+      x.style.setProperty('width', `${r.width}px`);
+      x.style.setProperty('right', 'auto');
+      x.style.setProperty('margin', '0');
+      document.body.append(x);
+    };
+    return { el, place };
   }
 
   /** @param {string} command @param {string} [id] */
@@ -479,53 +564,57 @@
     vscode.postMessage({ type: 'telegram', action, ...extra });
   }
 
+  /** @param {string} key */
+  function focusKey(key) {
+    /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(key)}"]`))?.focus();
+  }
+
+  /** What each thing Telegram remote needs is called. */
+  const NEED_NAMES = { claude: 'Claude Code', bun: 'Bun', plugin: 'Telegram plugin' };
+
   /**
-   * What the Telegram row says under its name, and the tone of its dot: busy shows a loader while Claude works on a
-   * message from Telegram.
-   * @param {Telegram} t @returns {{ text: string, tone: 'muted'|'ok'|'warn'|'err'|'busy' }}
+   * What the Telegram row says under its name, in which colour, and whether a loader goes before it (Claude works on a
+   * message from Telegram, or another bot is being put in use).
+   * @param {Telegram} t @returns {{ text: string, tone: ''|'accent'|'warn'|'err', spin?: boolean }}
    */
   function tgStatus(t) {
-    if (t.state === 'off') return { text: t.bots?.length ? 'No bot in use' : 'Prompts from your phone', tone: 'muted' };
+    if (tgSwitching) return { text: 'Switching…', tone: 'accent', spin: true };
+    if (t.state === 'off') {
+      if (t.bots?.length) return { text: 'No bot in use', tone: '' };
+      const p = t.prep;
+      if (p?.stage === 'checking') return { text: 'Checking this computer…', tone: 'accent' };
+      if (p?.stage === 'ready') return { text: 'Almost ready', tone: '' };
+      if (p?.stage === 'installing' && p.installing) return { text: `Installing ${NEED_NAMES[p.installing]}…`, tone: 'accent', spin: true };
+      const lack = p?.needs.find((n) => !n.ok);
+      if (lack) return { text: lack.what === 'plugin' ? 'Needs the Telegram plugin' : `Needs ${NEED_NAMES[lack.what]}`, tone: 'warn' };
+      return { text: 'Prompts from your phone', tone: '' };
+    }
     if (t.warn === 'rejected') return { text: 'Token rejected', tone: 'err' };
     if (t.warn === 'failed') return { text: 'Stopped with an error', tone: 'err' };
     if (t.warn === 'nobodyAllowed') return { text: 'No one allowed yet', tone: 'warn' };
     if (t.warn === 'otherSession') return { text: 'Runs in another window', tone: 'warn' };
-    if (t.state !== 'running') return { text: 'Paused', tone: 'muted' };
-    if (t.activity === 'working') return { text: 'Running a prompt…', tone: 'busy' };
-    if (t.activity === 'replied') return { text: 'Replied just now', tone: 'ok' };
-    return { text: `@${t.bot}`, tone: 'ok' };
+    if (t.state !== 'running') return { text: 'Paused', tone: '' };
+    if (t.activity === 'working') return { text: 'Running a prompt…', tone: 'accent', spin: true };
+    if (t.activity === 'replied') return { text: `@${t.bot} · replied just now`, tone: '' };
+    return { text: `@${t.bot}`, tone: '' };
   }
 
-  /** The button the Telegram row shows in place of its switch, when something needs doing first. @param {Telegram} t */
-  function tgFix(t) {
-    if (t.state === 'off' && t.bots?.length) return { label: 'Choose', title: 'Choose a saved bot to use', run: () => openTgPage({}) };
-    if (t.state === 'off') return { label: 'Set up', title: 'Connect a Telegram bot', run: () => tg('setup') };
-    if (t.warn === 'rejected') return { label: 'New token', title: 'Telegram no longer accepts the bot token: paste a new one', run: () => tg('setup') };
-    if (t.warn === 'failed') return { label: 'Show', title: 'Show the terminal, with why the session stopped', run: () => tg('show') };
-    if (t.warn === 'nobodyAllowed') return { label: 'Allow', title: `Let someone message @${t.bot}`, run: () => tg('addPerson') };
-    return null;
-  }
-
-  /** @param {'muted'|'ok'|'warn'|'err'|'busy'} tone */
-  function tgDot(tone) {
-    return tone === 'busy'
-      ? h('span', { class: 'loader xs', 'aria-hidden': 'true' }, icon('loader'))
-      : h('span', { class: `tg-dot ${tone}`, 'aria-hidden': 'true' });
-  }
-
-  /** The switch that runs the Claude session the bot talks to. @param {boolean} on @param {string} key */
-  function tgSwitch(on, key) {
+  /** A switch on the Telegram row. @param {boolean} on @param {string} label @param {() => void} run */
+  function tgSwitch(on, label, run) {
+    const knob = moving('tg-switch', on, 180);
     return h(
       'button',
       {
-        class: 'switch',
+        class: `switch${knob ? ' moving' : ''}`,
+        style: knob,
         role: 'switch',
         'aria-checked': String(on),
-        'aria-label': 'Telegram remote: run the Claude session the bot talks to',
-        'data-key': key,
+        'aria-label': label,
+        'data-key': 'tg-switch',
         onClick: (/** @type {MouseEvent} */ e) => {
           /** @type {HTMLElement} */ (e.currentTarget).setAttribute('aria-checked', String(!on));
-          tg('toggle');
+          moved('tg-switch', !on);
+          run();
         },
       },
       h('span', { class: 'knob' }),
@@ -533,140 +622,255 @@
   }
 
   /**
-   * Telegram remote, under auto-switch: the bot and its Claude session, with a switch that runs it, or a button for
-   * what needs doing first. The text opens the Telegram settings page, or set-up.
+   * A button on the Telegram row, for what needs doing first. It fades in when it takes the place of another.
+   * @param {string} label @param {string} title @param {() => void} run
+   */
+  function tgButton(label, title, run) {
+    const mv = moving('tg-fix', label, 200);
+    return h('button', { class: `btn secondary small${mv ? ' in' : ''}`, style: mv, 'data-key': 'tg-fix', title, onClick: run }, label);
+  }
+
+  /**
+   * What the Telegram row has on its right: the switch that runs the session, or a button for what needs doing first.
+   * With no bot yet, as in the design, a switch: turned on, it looks for what this computer lacks and lists it, or asks
+   * for the bot token when nothing is missing.
+   * @param {Telegram} t
+   */
+  function tgControls(t) {
+    if (t.state !== 'off') {
+      if (t.warn === 'rejected') return tgButton('New token', 'Telegram no longer accepts the bot token: paste a new one', () => tg('setup'));
+      if (t.warn === 'failed') return tgButton('Show', 'Show the terminal, with why the session stopped', () => tg('show'));
+      if (t.warn === 'nobodyAllowed') return tgButton('Allow', `Let someone message @${t.bot}`, () => tg('addPerson'));
+      return tgSwitch(t.state === 'running', 'Telegram remote: run the Claude session the bot talks to', () => tg('toggle'));
+    }
+    if (t.bots?.length) return tgButton('Choose', 'Choose a saved bot to use', () => (tgMenu ? closeTgMenu() : openTgMenu()));
+    const p = t.prep;
+    if (p) {
+      return [
+        // Turned off, it is Cancel: an install under way stops.
+        tgSwitch(true, 'Telegram remote', () => tg('unprepare')),
+        p.stage === 'ready' ? tgButton('Add token', 'Paste the token of your bot from @BotFather', () => tg('setup')) : null,
+      ];
+    }
+    return tgSwitch(false, 'Telegram remote: set it up on this computer, then connect a bot', () => tg('prepare'));
+  }
+
+  /**
+   * Telegram remote, under auto-switch: what it is doing, which opens the bot menu, and the switch that runs its session
+   * or a button for what needs doing first. With no bot yet, the box under it lists what this computer lacks.
    * @param {Telegram} t
    */
   function telegramRow(t) {
     const st = tgStatus(t);
-    const fix = tgFix(t);
-    return h(
-      'div',
-      { class: 'auto tg' },
-      h('span', { class: 'tile', 'aria-hidden': 'true' }, icon('phone')),
+    const bots = t.bots || [];
+    const open = tgMenu && bots.length > 0;
+    // The status fades in when it changes; the chevron turns, and the menu pops, as the menu opens or closes.
+    const textMove = moving('tg-status', st.text, 220);
+    const menuMove = moving('tg-menu', open, 180);
+    const text = h(
+      'span',
+      { class: `tg-status${textMove ? ' in' : ''}`, style: textMove, role: 'status' },
+      st.spin ? h('span', { class: 'loader xs', 'aria-hidden': 'true' }, icon('loader')) : null,
+      h('span', { class: 'auto-desc', text: st.text }),
+    );
+    return [
       h(
         'div',
-        {
-          class: 'auto-text',
-          title: t.bot ? `Telegram settings · @${t.bot}` : t.bots?.length ? 'Telegram bots' : 'Set up Telegram remote',
-          onClick: () => (t.bots?.length ? openTgPage({}) : tg('setup')),
-        },
-        h('div', { class: 'auto-title', text: 'Telegram remote' }),
-        h('div', { class: `auto-sub tg-sub ${st.tone}`, role: 'status' }, tgDot(st.tone), h('span', { class: 'auto-desc', text: st.text })),
+        { class: 'auto tg' },
+        h(
+          'div',
+          { class: 'auto-text' },
+          h('div', { class: 'auto-title', text: 'Telegram' }),
+          bots.length
+            ? h(
+                'button',
+                {
+                  class: `auto-sub tg-sub tg-pick ${st.tone}${menuMove ? ' turn' : ''}`,
+                  style: menuMove,
+                  'data-key': 'tg-pick',
+                  title: 'Choose, add or remove bots',
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': String(tgMenu),
+                  'aria-label': `Telegram bots. ${st.text}`,
+                  onClick: () => (tgMenu ? closeTgMenu() : openTgMenu()),
+                },
+                text,
+                icon('chevronDown'),
+              )
+            : h('div', { class: `auto-sub tg-sub ${st.tone}` }, text),
+        ),
+        tgControls(t),
+        open ? botMenu(bots, menuMove) : null,
       ),
-      fix
-        ? h('button', { class: 'btn secondary small', 'data-key': 'tg-fix', title: fix.title, onClick: fix.run }, fix.label)
-        : tgSwitch(t.state === 'running', 'tg-switch'),
-    );
+      prepBox(t.prep),
+    ];
   }
 
-  /** @param {{ bot?: string }} page */
-  function openTgPage(page) {
-    tgPage = page;
+  function openTgMenu() {
+    tgMenu = true;
     tgAskRemove = null;
     render();
-    window.scrollTo(0, 0);
+    /** @type {HTMLElement | null} */ (document.querySelector('.tg-menu .tg-mi.on:not([disabled])') || document.querySelector('.tg-menu .tg-mi:not([disabled])'))?.focus();
   }
 
-  function closeTgPage() {
-    tgPage = null;
+  /** @param {boolean} [refocus] focus goes back to what opens the menu */
+  function closeTgMenu(refocus = true) {
+    if (!tgMenu) return;
+    tgMenu = false;
     tgAskRemove = null;
     render();
+    if (refocus) focusKey('tg-pick');
   }
 
-  /** The head of a page in place of the list: back, its name, and how far along it is. */
-  function pageHead(/** @type {string} */ title, /** @type {() => void} */ back, /** @type {string} */ backLabel, /** @type {string} */ step = '') {
-    return h(
-      'header',
-      { class: 'page-head' },
-      h('button', { class: 'icon-btn', 'data-key': 'page-back', title: backLabel, 'aria-label': backLabel, onClick: back }, icon('back')),
-      h('span', { class: 'page-title', text: title }),
-      h('span', { class: 'page-gap' }),
-      step ? h('span', { class: 'page-step', text: step }) : null,
-    );
+  /** Closes the bot menu on a press outside it, without a redraw that would swallow the click: the menu fades out. */
+  function dropTgMenu() {
+    if (!tgMenu) return;
+    tgMenu = false;
+    tgAskRemove = null;
+    const was = pin(app.querySelector('.tg-menu'));
+    if (was) {
+      was.el.remove();
+      fadeOut(was.el, was.place);
+    }
+    const pick = app.querySelector('[data-key="tg-pick"]');
+    pick?.setAttribute('aria-expanded', 'false');
+    // The chevron turns back now; the next redraw goes on with it.
+    moved('tg-menu', false);
+    pick?.classList.add('turn');
+    /** @type {HTMLElement | null} */ (pick)?.style.setProperty('--t', '0ms');
+  }
+
+  /** Arrow keys move through the bots and Add a bot; Escape, and Tab outside a Remove? row, close the menu. @param {KeyboardEvent} e */
+  function tgMenuKey(e) {
+    const asking = e.target instanceof Element && !!e.target.closest('.tg-ask');
+    if (e.key === 'Escape' || (e.key === 'Tab' && !asking)) {
+      e.preventDefault();
+      closeTgMenu();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const items = /** @type {HTMLElement[]} */ (Array.from(/** @type {HTMLElement} */ (e.currentTarget).querySelectorAll('.tg-mi:not([disabled])')));
+    const i = items.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+    const n = items.length;
+    items[e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : e.key === 'ArrowDown' ? (i + 1) % n : (i - 1 + n) % n]?.focus();
   }
 
   /**
-   * Initials, a name and a line under it.
-   * @param {string} name @param {string} sub @param {boolean} [large] @param {string} [mark] in place of the initials
+   * The saved bots, under the Telegram row: pick the one in use, remove one (asked in its row), or add one.
+   * @param {TgBot[]} bots @param {Record<string, string> | null} mv the menu pops while it opens
    */
-  function tgIdentity(name, sub, large, mark) {
+  function botMenu(bots, mv) {
+    const ask = moving('tg-ask', tgAskRemove, 200);
     return h(
       'div',
-      { class: 'tg-id' },
-      h('span', { class: `avatar${large ? ' lg' : ''}`, 'aria-hidden': 'true' }, mark || initials(name.replace(/^@/, ''))),
-      h('div', { class: 'tg-id-text' }, h('span', { class: `tg-id-name${large ? ' lg' : ''}`, text: name }), h('span', { class: 'tg-id-sub', text: sub })),
-    );
-  }
-
-  /** A Copy link button that says Copied for a moment. @param {string} key @param {string} cls */
-  function copyLinkButton(key, cls) {
-    return h(
-      'button',
-      {
-        class: cls,
-        'data-key': key,
-        onClick: (/** @type {MouseEvent} */ e) => {
-          tg('copyLink');
-          const b = /** @type {HTMLElement} */ (e.currentTarget);
-          b.textContent = 'Copied';
-          setTimeout(() => b.isConnected && (b.textContent = 'Copy link'), 1500);
+      { class: `tg-menu${mv ? ' in' : ''}`, style: mv, role: 'menu', 'aria-label': 'Telegram bots', onKeydown: tgMenuKey },
+      bots.map((b) => (tgAskRemove === b.id ? removeRow(b, ask) : botItem(b))),
+      h('div', { class: 'menu-sep', role: 'separator' }),
+      h(
+        'button',
+        {
+          class: 'tg-mi tg-add',
+          role: 'menuitem',
+          'data-key': 'tg-add-bot',
+          onClick: () => {
+            closeTgMenu(false);
+            tg('setup');
+          },
         },
-      },
-      'Copy link',
+        icon('plus'),
+        'Add a bot',
+      ),
     );
   }
 
-  /** "@an · added Dec 2", or for an id allowed outside VS Code (its name unknown), where it came from. @param {TgPerson} p */
-  function personMeta(p) {
-    if (!p.addedAt) return 'Allowed outside VS Code';
-    const added = new Date(p.addedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    return `${p.username ? `@${p.username} · ` : ''}added ${added}`;
+  /** A saved bot in the menu: a check on the one in use; a rejected token cannot be used. @param {TgBot} b */
+  function botItem(b) {
+    const at = `@${b.username}`;
+    const note = b.rejected ? { text: 'Token rejected', tone: 'err' } : b.allowed ? null : { text: 'No one allowed', tone: 'warn' };
+    return h(
+      'div',
+      { class: 'tg-mrow' },
+      h(
+        'button',
+        {
+          class: `tg-mi${b.active ? ' on' : ''}`,
+          role: 'menuitemradio',
+          'aria-checked': String(b.active),
+          'data-key': `tg-bot:${b.id}`,
+          title: b.rejected ? `Telegram no longer accepts the token of ${at}` : b.active ? `${at} is in use` : `Use ${at}${b.name ? ` (${b.name})` : ''}`,
+          disabled: b.rejected || (!!tgSwitching && !b.active),
+          onClick: () => {
+            closeTgMenu();
+            if (!b.active) useBot(b.id);
+          },
+        },
+        h('span', { class: 'tg-mi-name', text: at }),
+        note ? h('span', { class: `tg-mi-note ${note.tone}`, text: note.text }) : null,
+        h('span', { class: 'tg-mi-check', 'aria-hidden': 'true' }, icon('check')),
+      ),
+      h(
+        'button',
+        {
+          class: 'tg-rm',
+          'data-key': `tg-rm:${b.id}`,
+          title: `Remove ${at}`,
+          'aria-label': `Remove ${at}`,
+          onClick: () => {
+            tgAskRemove = b.id;
+            render();
+            focusKey('tg-rm-cancel');
+          },
+        },
+        icon('trash'),
+      ),
+    );
   }
 
-  /** The bot's state as a chip on the settings page. @param {Telegram} t */
-  function tgChip(t) {
-    const st = tgStatus(t);
-    const [text, tone] =
-      t.warn === 'rejected' || t.warn === 'failed' || t.warn === 'otherSession'
-        ? [st.text, st.tone]
-        : t.warn === 'nobodyAllowed'
-          ? ['No one allowed', 'warn']
-          : t.state === 'running'
-            ? ['Listening', 'ok']
-            : ['Paused', 'muted'];
-    return chip(text, tone);
+  /** Remove a bot? asked in its row of the menu, which fades in. @param {TgBot} b @param {Record<string, string> | null} mv */
+  function removeRow(b, mv) {
+    const at = `@${b.username}`;
+    return h(
+      'div',
+      {
+        class: `tg-mrow tg-ask${mv ? ' in' : ''}`,
+        style: mv,
+        role: 'group',
+        'aria-label': `Remove ${at}?`,
+        title: b.active ? 'Telegram remote turns off until you pick another bot.' : 'Its token is deleted from this computer.',
+      },
+      h('span', { class: 'tg-ask-text', text: `Remove ${at}?` }),
+      h(
+        'button',
+        {
+          class: 'btn small secondary',
+          'data-key': 'tg-rm-cancel',
+          onClick: () => {
+            tgAskRemove = null;
+            render();
+            focusKey(`tg-rm:${b.id}`);
+          },
+        },
+        'Cancel',
+      ),
+      h(
+        'button',
+        {
+          class: 'btn small danger',
+          'data-key': 'tg-rm-ok',
+          onClick: () => {
+            tgAskRemove = null;
+            tg('removeBot', { id: b.id });
+            render();
+            focusKey('tg-add-bot');
+          },
+        },
+        'Remove',
+      ),
+    );
   }
 
-  /** @param {string} text @param {string} tone */
-  function chip(text, tone) {
-    return h('span', { class: `chip${tone === 'warn' || tone === 'err' || tone === 'ok' ? ` ${tone}` : ''}` }, h('span', { class: `chip-dot ${tone}`, 'aria-hidden': 'true' }), text);
-  }
-
-  /** @param {number} n */
-  function allowedCount(n) {
-    return n === 1 ? '1 account allowed' : `${n} accounts allowed`;
-  }
-
-  /** "3d ago". @param {number} at */
-  function since(at) {
-    const m = Math.max(0, Math.round((Date.now() - at) / 60000));
-    if (m < 1) return 'just now';
-    if (m < 60) return `${m}m ago`;
-    const hrs = Math.round(m / 60);
-    return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
-  }
-
-  /** What a saved bot's row says under its name. @param {TgBot} b @returns {{ text: string, tone: string }} */
-  function botMeta(b) {
-    const n = b.people.length;
-    if (b.rejected) return { text: 'Token rejected', tone: 'err' };
-    if (b.active) return { text: `In use · ${n} allowed`, tone: '' };
-    if (!n) return { text: 'No one allowed yet', tone: 'warn' };
-    return { text: `${n} allowed${b.usedAt ? ` · used ${since(b.usedAt)}` : ''}`, tone: '' };
-  }
-
-  /** Puts a saved bot in use: it says Switching… until it is. @param {string} id */
+  /** Puts a saved bot in use: the row says Switching… until it is. @param {string} id */
   function useBot(id) {
     tgSwitching = id;
     clearTimeout(tgSwitchTimer);
@@ -678,234 +882,132 @@
     render();
   }
 
-  function switchingNote() {
-    return h('span', { class: 'tg-switching', role: 'status' }, tgDot('busy'), 'Switching…');
-  }
-
-  /** A saved bot in the list: it opens its settings; Use puts it in use. @param {TgBot} b */
-  function botRow(b) {
-    const meta = botMeta(b);
-    const name = b.name || `@${b.username}`;
+  /**
+   * What this computer lacks for Telegram remote, under the row while its switch is on: each thing and whether it is
+   * there, and a button that installs what is missing.
+   * @param {TgPrep | undefined} p
+   */
+  function prepBox(p) {
+    const shown = !!p && (p.stage === 'needs' || p.stage === 'installing');
+    // It opens out under the row; each thing's mark and state fade in as they change; so does an error.
+    const mv = moving('tg-prep', shown, 280);
+    if (!p || !shown) return null;
+    const busy = p.stage === 'installing';
+    const left = p.needs.filter((n) => !n.ok).length;
+    const err = moving('tg-prep-error', p.error || '', 220);
     return h(
-      'li',
-      { class: `tg-person tg-bot${b.active ? ' active' : ''}`, onClick: () => openTgPage({ bot: b.id }) },
+      'div',
+      { class: `tg-prep${mv ? ' in' : ''}`, style: mv },
+      h('p', { class: 'tg-prep-lead', text: 'Telegram needs these installed:' }),
       h(
-        'button',
-        { class: 'tg-bot-main', 'data-key': `tg-bot-${b.id}`, title: `Settings of @${b.username}` },
-        h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(name.replace(/^@/, ''))),
-        h('span', { class: 'tg-id-text' }, h('span', { class: 'tg-id-name', text: name }), h('span', { class: `tg-id-sub ${meta.tone}`, text: meta.text })),
-      ),
-      b.active || b.rejected
-        ? null
-        : tgSwitching === b.id
-          ? switchingNote()
-          : h(
-              'button',
-              {
-                class: 'btn small secondary',
-                'data-key': `tg-use-${b.id}`,
-                title: `Use @${b.username} for Telegram remote`,
-                disabled: !!tgSwitching,
-                onClick: (/** @type {MouseEvent} */ e) => {
-                  e.stopPropagation();
-                  useBot(b.id);
-                },
-              },
-              'Use',
-            ),
-      h('span', { class: 'tg-chev', 'aria-hidden': 'true' }, icon('chevron')),
-    );
-  }
-
-  /** Telegram remote: the bot in use, with the switch, then every saved bot. @param {Telegram} t */
-  function telegramPage(t) {
-    const bots = t.bots || [];
-    const active = bots.find((b) => b.active);
-    return h(
-      'section',
-      { class: 'page' },
-      pageHead('TELEGRAM BOTS', closeTgPage, 'Back to accounts'),
-      active
-        ? h(
-            'div',
-            { class: 'tg-block' },
-            tgIdentity(active.name || `@${active.username}`, `@${active.username}`, true),
-            h('div', { class: 'chips' }, chip('In use', 'ok'), tgChip(t), h('span', { class: 'chip', text: allowedCount(active.people.length) })),
+        'ul',
+        { class: 'tg-needs' },
+        p.needs.map((n) => {
+          const now = busy && p.installing === n.what;
+          const [state, tone] = n.ok ? ['Installed', 'ok'] : now ? ['Installing…', 'busy'] : ['Missing', 'warn'];
+          const change = moving(`tg-need:${n.what}`, state, 220);
+          return h(
+            'li',
+            { class: `tg-need ${tone}${change ? ' in' : ''}`, style: change },
             h(
-              'div',
-              { class: 'tg-links' },
-              h('button', { class: 'btn small secondary', 'data-key': 'tg-open-bot', onClick: () => tg('openBot') }, icon('external'), 'Open in Telegram'),
-              t.terminal ? h('button', { class: 'btn small secondary', 'data-key': 'tg-show', onClick: () => tg('show') }, icon('prompt'), 'Show terminal') : null,
+              'span',
+              { class: 'tg-need-mark', 'aria-hidden': 'true' },
+              n.ok ? icon('check') : now ? h('span', { class: 'loader xs' }, icon('loader')) : h('span', { class: 'tg-ring' }),
             ),
-          )
-        : h(
-            'div',
-            { class: 'tg-block' },
-            tgIdentity('No bot in use', 'Telegram remote is off', true, '–'),
-            h('p', { class: 'tg-hint', text: 'Use one of the saved bots below, or add one.' }),
-          ),
-      active
-        ? h(
-            'div',
-            { class: 'tg-accept' },
-            h(
-              'div',
-              { class: 'tg-accept-text' },
-              h('span', { class: 'tg-accept-title', text: 'Accept prompts' }),
-              h('span', { class: 'tg-hint', text: 'Runs a Claude Code session in a terminal here, on the account in use. It follows auto-switch.' }),
-            ),
-            t.warn === 'rejected' ? null : tgSwitch(t.state === 'running', 'tg-accept'),
-          )
-        : null,
+            h('span', { class: 'tg-need-name', text: NEED_NAMES[n.what] }),
+            h('span', { class: 'tg-need-state', text: state }),
+          );
+        }),
+      ),
+      p.error ? h('p', { class: `tg-error${err ? ' in' : ''}`, style: err, role: 'alert', text: p.error }) : null,
       h(
         'div',
-        { class: 'tg-section' },
+        { class: 'tg-prep-actions' },
+        // Cancel closes the box and turns the switch off; an install under way stops.
         h(
-          'div',
-          { class: 'tg-section-head' },
-          h('span', { class: 'tg-section-title', text: 'Saved bots' }),
-          h('span', { class: 'tg-count', text: String(bots.length) }),
-          h('span', { class: 'page-gap' }),
-          h('span', { class: 'tg-count', text: 'One in use at a time' }),
+          'button',
+          {
+            class: 'btn secondary',
+            'data-key': 'tg-prep-cancel',
+            title: busy ? 'Stop installing, and turn Telegram remote off' : 'Turn Telegram remote off',
+            onClick: () => {
+              moved('tg-switch', false);
+              tg('unprepare');
+            },
+          },
+          'Cancel',
         ),
-        h('ul', { class: 'tg-people' }, bots.map(botRow)),
-        h('button', { class: 'add-card', 'data-key': 'tg-add-bot', onClick: () => tg('setup') }, h('span', { class: 'add-icon' }, icon('plus')), 'Add a bot'),
+        h(
+          'button',
+          { class: 'btn primary', 'data-key': 'tg-install', disabled: busy, 'aria-busy': busy ? 'true' : null, onClick: () => tg('install') },
+          busy ? [h('span', { class: 'loader xs', 'aria-hidden': 'true' }, icon('loader')), 'Installing…'] : p.error ? 'Try again' : `Install (${left})`,
+        ),
       ),
     );
   }
 
-  /** One saved bot: use it, who may message it, its token, remove it. @param {TgBot} b @param {number} count bots saved */
-  function botPage(b, count) {
-    const people = b.people;
-    const n = people.length;
-    const at = `@${b.username}`;
+  /** Which step of set-up the popup shows: its content fades in when the step changes. @param {TgSetup | undefined} su */
+  function tgStep(su) {
+    if (!su) return null;
+    const step = su.stage === 'token' || su.stage === 'checking' ? 'token' : su.stage === 'confirm' ? 'confirm' : 'wait';
+    return su.more ? `${step}+` : step;
+  }
+
+  /**
+   * Set-up, in a popup over the view: the bot token, then a message to the bot and its pairing code.
+   * @param {TgSetup} su @param {Record<string, string> | null} open it pops while it opens
+   * @param {Record<string, string> | null} step its content fades in while it moves to another step
+   */
+  function tgDialog(su, open, step) {
     return h(
-      'section',
-      { class: 'page' },
-      pageHead('BOT SETTINGS', () => openTgPage({}), 'Back to Telegram bots'),
+      'div',
+      { class: `overlay${open ? ' in' : ''}`, style: open },
       h(
         'div',
-        { class: 'tg-block' },
-        tgIdentity(b.name || at, at, true),
-        h(
-          'div',
-          { class: 'chips' },
-          b.rejected ? chip('Token rejected', 'err') : b.active ? chip('In use', 'ok') : chip('Saved', 'muted'),
-          h('span', { class: 'chip', text: allowedCount(n) }),
-        ),
-        b.rejected ? h('p', { class: 'tg-error', role: 'alert', text: 'Telegram no longer accepts this bot’s token. Copy it again from @BotFather, then Replace it below.' }) : null,
-        h(
-          'div',
-          { class: 'tg-links' },
-          b.active || b.rejected
-            ? null
-            : tgSwitching === b.id
-              ? switchingNote()
-              : h('button', { class: 'btn small primary', 'data-key': 'tg-use', disabled: !!tgSwitching, onClick: () => useBot(b.id) }, 'Use this bot'),
-          h('button', { class: 'btn small secondary', 'data-key': 'tg-open-bot', onClick: () => tg('openBot', { id: b.id }) }, icon('external'), 'Open in Telegram'),
-        ),
-      ),
-      h(
-        'div',
-        { class: 'tg-section' },
-        h('div', { class: 'tg-section-head' }, h('span', { class: 'tg-section-title', text: 'Allowed accounts' }), h('span', { class: 'tg-count', text: String(n) })),
-        n
-          ? h(
-              'ul',
-              { class: 'tg-people' },
-              people.map((p) =>
-                h(
-                  'li',
-                  { class: 'tg-person' },
-                  tgIdentity(p.name, personMeta(p), false, p.addedAt ? undefined : '#'),
-                  h(
-                    'button',
-                    {
-                      class: 'icon-btn',
-                      'data-key': `tg-rm-${p.id}`,
-                      title: `Remove ${p.name}`,
-                      'aria-label': `Remove ${p.name}`,
-                      onClick: () => tg('removePerson', { id: p.id, bot: b.id }),
-                    },
-                    icon('close'),
-                  ),
-                ),
-              ),
-            )
-          : h('p', { class: 'tg-none', text: 'No one can send prompts to this bot yet.' }),
-        b.active
-          ? h('button', { class: 'add-card', 'data-key': 'tg-add', onClick: () => tg('addPerson') }, h('span', { class: 'add-icon' }, icon('plus')), 'Allow another account')
-          : b.rejected
-            ? null
-            : h('span', { class: 'tg-hint', text: 'Use this bot to allow more accounts. It can only reply while it’s the bot in use.' }),
-      ),
-      h(
-        'div',
-        { class: 'tg-section' },
-        h('span', { class: 'tg-section-title', text: 'Bot token' }),
-        h(
-          'div',
-          { class: 'tg-token-row' },
-          h('span', { class: 'tg-token mono', text: b.token }),
-          h('button', { class: 'btn small secondary', 'data-key': 'tg-replace', onClick: () => tg('setup') }, 'Replace'),
-        ),
-        h('span', { class: 'tg-hint', text: 'Kept in VS Code’s secret storage, on this computer only.' }),
-        tgAskRemove === b.id
-          ? h(
-              'div',
-              { class: 'tg-confirm', role: 'alertdialog', 'aria-label': `Remove ${at}?` },
-              h('span', {
-                text: b.active ? `Remove ${at}? Telegram remote turns off until you pick another bot.` : `Remove ${at}? Its token is deleted from this computer.`,
-              }),
-              h(
-                'div',
-                { class: 'empty-actions pair tg-pair' },
-                h('button', { class: 'btn secondary', 'data-key': 'tg-rm-cancel', onClick: () => ((tgAskRemove = null), render()) }, 'Cancel'),
-                h(
-                  'button',
-                  {
-                    class: 'btn danger',
-                    'data-key': 'tg-rm-ok',
-                    onClick: () => {
-                      tgAskRemove = null;
-                      tgPage = count > 1 ? {} : null;
-                      tg('removeBot', { id: b.id });
-                      render();
-                    },
-                  },
-                  'Remove',
-                ),
-              ),
-            )
-          : h('button', { class: 'btn ghost small danger-text', 'data-key': 'tg-remove', onClick: () => ((tgAskRemove = b.id), render()) }, 'Remove this bot'),
+        {
+          class: `dialog${step && !open ? ' step' : ''}`,
+          style: open ? null : step,
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'tg-dlg-title',
+          onKeydown: dialogKey,
+        },
+        su.stage === 'token' || su.stage === 'checking' ? tokenDialog(su) : allowDialog(su),
       ),
     );
   }
 
-  /** Set-up, in place of the list: the token, a message to the bot, its pairing code, done. @param {TgSetup} su */
-  function telegramSetup(su) {
-    const steps = { token: '1 / 3', checking: '1 / 3', waiting: '2 / 3', confirm: '3 / 3', done: '' };
-    return h(
-      'section',
-      { class: 'page' },
-      pageHead('TELEGRAM REMOTE', () => tg('cancel'), su.stage === 'done' ? 'Close' : 'Cancel', su.more ? '' : steps[su.stage]),
-      su.stage === 'token'
-        ? setupToken(su)
-        : su.stage === 'checking'
-          ? setupChecking(su)
-          : su.stage === 'waiting'
-            ? setupWaiting(su)
-            : su.stage === 'confirm'
-              ? setupConfirm(su)
-              : setupDone(su),
-    );
+  /** Escape cancels set-up; Tab stays in the popup. @param {KeyboardEvent} e */
+  function dialogKey(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      tg('cancel');
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const all = /** @type {HTMLElement[]} */ (Array.from(/** @type {HTMLElement} */ (e.currentTarget).querySelectorAll('button:not([disabled]), input:not([disabled])')));
+    if (!all.length) return;
+    const edge = e.shiftKey ? all[0] : all[all.length - 1];
+    if (document.activeElement === edge) {
+      e.preventDefault();
+      (e.shiftKey ? all[all.length - 1] : all[0]).focus();
+    }
   }
 
-  /** @param {TgSetup} su */
-  function setupToken(su) {
+  /** @param {string} title @param {...any} desc */
+  function dialogHead(title, ...desc) {
+    return h('div', { class: 'dialog-head' }, h('h2', { class: 'dialog-title', id: 'tg-dlg-title', text: title }), h('p', { class: 'dialog-desc' }, ...desc));
+  }
+
+  /** The bot token, from @BotFather. Next checks it with Telegram. @param {TgSetup} su */
+  function tokenDialog(su) {
+    const checking = su.stage === 'checking';
     const problem = tgBadToken ? BAD_TOKEN : su.error;
-    const connect = () => {
+    // A new problem shakes the field once, and its line fades in.
+    const err = moving('tg-token-error', problem || '', 360);
+    const next = () => {
       const v = tgToken.trim();
+      if (!v) return focusKey('tg-token');
       if (!BOT_TOKEN.test(v)) {
         tgBadToken = true;
         render();
@@ -913,15 +1015,10 @@
       }
       tg('token', { token: v });
     };
-    return h(
-      'div',
-      { class: 'tg-body' },
-      h(
-        'div',
-        { class: 'tg-intro' },
-        h('div', { class: 'tg-logo', 'aria-hidden': 'true' }, icon('phone')),
-        h('h2', { class: 'tg-h', text: 'Control Claude Code from Telegram' }),
-        h('p', { class: 'tg-p', text: 'Message your own bot from your phone. Each message goes to a Claude Code session on this computer, on the account in use.' }),
+    return [
+      dialogHead(
+        'Control Claude Code from Telegram',
+        'Message your own bot from your phone. Each message runs as a prompt in Claude Code on this computer, on the account in use.',
       ),
       h(
         'ol',
@@ -948,190 +1045,126 @@
         h('label', { class: 'tg-label', for: 'tg-token', text: 'Bot token' }),
         h(
           'div',
-          { class: `tg-field${problem ? ' bad' : ''}` },
+          { class: `tg-field${problem ? ' bad' : ''}${problem && err ? ' shake' : ''}`, style: problem ? err : null },
           h('input', {
             id: 'tg-token',
             class: 'mono',
-            type: tgShowToken ? 'text' : 'password',
+            type: 'password',
             value: tgToken,
             placeholder: '123456789:AAH…',
             autocomplete: 'off',
             spellcheck: 'false',
+            disabled: checking,
             'aria-invalid': String(!!problem),
+            'aria-describedby': problem ? 'tg-token-error' : null,
             'data-key': 'tg-token',
+            'data-autofocus': true,
             onInput: (/** @type {InputEvent} */ e) => {
               tgToken = /** @type {HTMLInputElement} */ (e.currentTarget).value;
               if (tgBadToken) {
                 tgBadToken = false;
                 render();
-                return;
               }
-              const b = /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-key="tg-connect"]'));
-              if (b) b.disabled = !tgToken.trim();
             },
-            onKeydown: (/** @type {KeyboardEvent} */ e) => e.key === 'Enter' && connect(),
+            onKeydown: (/** @type {KeyboardEvent} */ e) => e.key === 'Enter' && next(),
           }),
-          h(
-            'button',
-            {
-              class: 'icon-btn',
-              'data-key': 'tg-eye',
-              title: tgShowToken ? 'Hide the token' : 'Show the token',
-              'aria-label': 'Show the token',
-              'aria-pressed': String(tgShowToken),
-              onClick: () => ((tgShowToken = !tgShowToken), render()),
-            },
-            icon('eye'),
-          ),
-          h('button', { class: 'btn ghost small', 'data-key': 'tg-paste', onClick: () => tg('paste') }, 'Paste'),
+          h('button', { class: 'btn small secondary', 'data-key': 'tg-paste', disabled: checking, onClick: () => tg('paste') }, 'Paste'),
         ),
-        problem ? h('span', { class: 'tg-error', role: 'alert', text: problem }) : null,
-      ),
-      h('button', { class: 'btn primary wide', 'data-key': 'tg-connect', disabled: !tgToken.trim(), onClick: connect }, 'Connect'),
-      su.saved ? h('button', { class: 'btn ghost wide', 'data-key': 'tg-saved', onClick: () => tg('useSaved') }, 'Use the token saved for the plugin') : null,
-      h(
-        'p',
-        { class: 'tg-note' },
-        icon('lock'),
-        h('span', { text: 'The token stays on this computer. Only Telegram accounts you allow can send prompts. Everyone else is ignored.' }),
-      ),
-    );
-  }
-
-  /** @param {TgSetup} su */
-  function setupChecking(su) {
-    const plugin = su.checking === 'plugin';
-    return h(
-      'div',
-      { class: 'empty', role: 'status' },
-      h('span', { class: 'loader lg', 'aria-hidden': 'true' }, icon('loader')),
-      h(
-        'div',
-        { class: 'empty-text' },
-        h('h2', { class: 'empty-title', text: plugin ? 'Installing the Telegram plugin' : 'Checking the token' }),
-        h('p', { class: 'empty-desc', text: plugin ? 'Adding Claude Code’s telegram plugin. This can take a minute.' : 'Asking Telegram which bot it belongs to.' }),
-      ),
-    );
-  }
-
-  /** @param {TgSetup} su */
-  function setupWaiting(su) {
-    const bot = su.bot || { username: '' };
-    const again = (/** @type {string} */ label) => h('button', { class: 'btn small secondary', 'data-key': 'tg-retry', onClick: () => tg('wait') }, label);
-    return h(
-      'div',
-      { class: 'tg-body' },
-      h(
-        'div',
-        { class: 'tg-card' },
-        tgIdentity(bot.name || `@${bot.username}`, `@${bot.username}`, true),
-        su.more ? null : h('span', { class: 'tg-ok' }, icon('check'), 'Token OK'),
+        problem ? h('span', { class: `tg-error${err ? ' in' : ''}`, style: err, id: 'tg-token-error', role: 'alert', text: problem }) : null,
+        su.saved && !checking
+          ? h('button', { class: 'inline-link tg-saved', 'data-key': 'tg-saved', onClick: () => tg('useSaved') }, 'Use the token saved for the plugin')
+          : null,
+        h('p', { class: 'tg-note' }, icon('lock'), h('span', { text: 'The token stays on this computer. Only Telegram accounts you allow can send prompts.' })),
       ),
       h(
         'div',
-        { class: 'tg-intro' },
-        h('h2', { class: 'tg-h', text: su.more ? 'Ask them to message your bot' : 'Now message your bot' }),
-        h('p', {
-          class: 'tg-p',
-          text: su.more
-            ? `They open @${bot.username} in Telegram and send anything. The bot replies with a pairing code you check next.`
-            : `On your phone, open @${bot.username} and send anything, like “hi”. The bot replies with a pairing code you check next.`,
-        }),
-      ),
-      h(
-        'div',
-        { class: 'empty-actions pair tg-pair' },
-        h('button', { class: 'btn primary', 'data-key': 'tg-open', onClick: () => tg('openBot') }, 'Open in Telegram'),
-        copyLinkButton('tg-copy', 'btn secondary'),
-      ),
-      su.error
-        ? h('div', { class: 'tg-problem' }, h('span', { class: 'tg-error', role: 'alert', text: su.error }), again('Try again'))
-        : su.expired
-          ? h('div', { class: 'tg-problem', role: 'status' }, h('span', { class: 'tg-hint', text: 'No message came in 10 minutes.' }), again('Wait again'))
-          : h('div', { class: 'tg-wait', role: 'status' }, h('span', { class: 'loader', 'aria-hidden': 'true' }, icon('loader')), 'Waiting for a message…'),
-      h('p', { class: 'tg-hint', text: 'No one can use the bot until you allow them here.' }),
-      h('button', { class: 'btn ghost tg-back', 'data-key': 'tg-back', onClick: () => tg(su.more ? 'cancel' : 'back') }, su.more ? 'Cancel' : 'Use a different token'),
-    );
-  }
-
-  /** @param {TgSetup} su */
-  function setupConfirm(su) {
-    const p = su.person || { id: '', name: 'Someone', at: 0 };
-    const said = p.text ? `Sent “${p.text.length > 60 ? `${p.text.slice(0, 59)}…` : p.text}”` : 'Sent a message';
-    return h(
-      'div',
-      { class: 'tg-body' },
-      h(
-        'div',
-        { class: 'tg-intro' },
-        h('h2', { class: 'tg-h', text: 'Allow this account?' }),
-        h('p', { class: 'tg-p', text: `It just messaged @${su.bot?.username}. Once you allow it, it can send prompts to Claude Code on this computer.` }),
-      ),
-      h(
-        'div',
-        { class: 'tg-card col' },
-        tgIdentity(p.name, `${p.username ? `@${p.username} · ` : ''}ID ${p.id}`),
-        h('div', { class: 'tg-msg' }, icon('chat'), h('span', { text: said })),
-      ),
-      h(
-        'div',
-        { class: 'tg-fieldset' },
-        h('span', { class: 'tg-label', text: 'Pairing code' }),
-        h('div', { class: 'tg-code mono', text: su.code || '' }),
-        h('p', { class: 'tg-hint', text: 'Your bot sent the same code in Telegram. If it doesn’t match, someone else messaged your bot first: choose Not me.' }),
-      ),
-      h(
-        'div',
-        { class: 'empty-actions pair tg-pair' },
-        h('button', { class: 'btn secondary', 'data-key': 'tg-notme', onClick: () => tg('notMe') }, 'Not me'),
-        h('button', { class: 'btn primary', 'data-key': 'tg-allow', onClick: () => tg('allow') }, 'Allow'),
-      ),
-    );
-  }
-
-  /** @param {TgSetup} su */
-  function setupDone(su) {
-    const names = su.allowed || [];
-    const bot = su.bot?.username || '';
-    return h(
-      'div',
-      { class: 'empty', role: 'status' },
-      h('div', { class: 'empty-logo ok', 'aria-hidden': 'true' }, icon('check')),
-      h(
-        'div',
-        { class: 'empty-text' },
-        h('h2', { class: 'empty-title', text: su.more ? 'Account allowed' : 'Telegram is connected' }),
-        h('p', {
-          class: 'empty-desc',
-          text: su.more ? `They can send prompts to @${bot} now.` : `@${bot} answers while its Claude session runs. Done starts the session in a terminal.`,
-        }),
-      ),
-      names.length
-        ? h(
-            'div',
-            { class: 'tg-pill' },
-            h('span', { class: 'avatar xs', 'aria-hidden': 'true' }, initials(names[0])),
-            `${names.length > 1 ? `${names.length} accounts` : names[0]} can send prompts`,
-          )
-        : null,
-      h(
-        'div',
-        { class: 'empty-actions' },
-        h('button', { class: 'btn primary wide', 'data-key': 'tg-done', onClick: () => tg('done') }, 'Done'),
+        { class: 'dialog-actions' },
+        h('button', { class: 'btn secondary', 'data-key': 'tg-cancel', onClick: () => tg('cancel') }, 'Cancel'),
         h(
           'button',
-          {
-            class: 'btn ghost wide',
-            'data-key': 'tg-settings',
-            onClick: () => {
-              tgPage = {};
-              tg('cancel');
-            },
-          },
-          su.others ? 'Manage saved bots' : 'Bot settings',
+          { class: 'btn primary', 'data-key': 'tg-next', disabled: checking, 'aria-busy': checking ? 'true' : null, onClick: next },
+          checking ? [h('span', { class: 'loader xs', 'aria-hidden': 'true' }, icon('loader')), su.checking === 'plugin' ? 'Installing plugin…' : 'Checking…'] : 'Next',
         ),
       ),
-    );
+    ];
+  }
+
+  /** A message to the bot from the account to allow, then its pairing code, to allow it or not. @param {TgSetup} su */
+  function allowDialog(su) {
+    const at = `@${su.bot?.username || ''}`;
+    const more = !!su.more;
+    const p = su.stage === 'confirm' ? su.person : undefined;
+    return [
+      dialogHead(
+        more ? 'Allow another Telegram account' : 'Allow your Telegram account',
+        more ? 'Ask them to open ' : 'Open ',
+        h('button', { class: 'inline-link strong', 'data-key': 'tg-open-bot', title: `Open ${at} in Telegram`, onClick: () => tg('openBot') }, at),
+        ' in Telegram and send it any message. Only allowed accounts can send prompts.',
+      ),
+      p ? pairing(su, p) : waiting(su, more),
+    ];
+  }
+
+  /** @param {TgSetup} su @param {boolean} more */
+  function waiting(su, more) {
+    const again = (/** @type {string} */ label) => h('button', { class: 'btn small secondary', 'data-key': 'tg-retry', onClick: () => tg('wait') }, label);
+    // Waiting, given up, or failed: the box fades in when that changes.
+    const mv = moving('tg-wait', su.error ? `error:${su.error}` : su.expired ? 'expired' : 'waiting', 220);
+    const cls = (/** @type {string} */ c) => `${c}${mv ? ' in' : ''}`;
+    return [
+      su.error
+        ? h('div', { class: cls('tg-wait err'), style: mv }, h('span', { class: 'tg-wait-text', role: 'alert', text: su.error }), again('Try again'))
+        : su.expired
+          ? h('div', { class: cls('tg-wait'), style: mv, role: 'status' }, h('span', { class: 'tg-wait-text', text: 'No message came in 10 minutes.' }), again('Wait again'))
+          : h(
+              'div',
+              { class: cls('tg-wait'), style: mv, role: 'status' },
+              h('span', { class: 'loader', 'aria-hidden': 'true' }, icon('loader')),
+              h('span', { class: 'tg-wait-text', text: more ? 'Waiting for their message…' : 'Waiting for your message…' }),
+            ),
+      h('button', { class: 'btn secondary wide', 'data-key': 'tg-cancel', onClick: () => tg('cancel') }, 'Cancel'),
+    ];
+  }
+
+  /**
+   * Who messaged the bot, and the pairing code the bot sent them. Deny waits for another message.
+   * @param {TgSetup} su @param {NonNullable<TgSetup['person']>} p
+   */
+  function pairing(su, p) {
+    return [
+      h(
+        'div',
+        { class: 'tg-card', title: p.text ? `Sent “${p.text.length > 80 ? `${p.text.slice(0, 79)}…` : p.text}”` : null },
+        h(
+          'div',
+          { class: 'tg-who' },
+          h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)),
+          h(
+            'div',
+            { class: 'tg-who-text' },
+            h('span', { class: 'tg-who-name', text: p.name }),
+            h('span', { class: 'tg-who-sub', text: `${p.username ? `@${p.username}` : `ID ${p.id}`} · ${since(p.at)}` }),
+          ),
+        ),
+        h('div', { class: 'tg-code-row' }, h('span', { class: 'tg-code-label', text: 'Pairing code' }), h('span', { class: 'tg-code mono', text: su.code || '' })),
+      ),
+      h('p', { class: 'dialog-desc', text: 'Check that this code matches the one the bot sent you.' }),
+      h(
+        'div',
+        { class: 'dialog-actions' },
+        h('button', { class: 'btn secondary', 'data-key': 'tg-notme', title: 'Not you: wait for another message', onClick: () => tg('notMe') }, 'Deny'),
+        h('button', { class: 'btn primary', 'data-key': 'tg-allow', 'data-autofocus': true, onClick: () => tg('allow') }, 'Allow'),
+      ),
+    ];
+  }
+
+  /** "3d ago". @param {number} at */
+  function since(at) {
+    const m = Math.max(0, Math.round((Date.now() - at) / 60000));
+    if (m < 1) return 'just now';
+    if (m < 60) return `${m}m ago`;
+    const hrs = Math.round(m / 60);
+    return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
   }
 
   /**
@@ -1341,15 +1374,31 @@
     ];
   }
 
+  /**
+   * How many of the other accounts could take over. Says "other": the account in use is not counted, and "1 of 1" with
+   * two accounts in the list read as if one were missing.
+   * @param {number} ready @param {number} n
+   */
+  function takeOver(ready, n) {
+    if (!n) return 'No other account to switch to';
+    if (n === 1) return ready ? 'Your other account is ready to take over' : 'Your other account cannot take over now';
+    return `${ready} of ${n} other accounts ready to take over`;
+  }
+
   /** The switch, and a dot for each account that could take over, coloured by its status. @param {State} s @param {Card[]} others */
   function autoSwitch(s, others) {
     const on = s.autoSwitch;
     const ready = others.filter((a) => a.health === 'ready').length;
-    const toggle = () => send(on ? 'autoSwitchOff' : 'autoSwitchOn');
+    const toggle = () => {
+      moved('auto', !on);
+      send(on ? 'autoSwitchOff' : 'autoSwitchOn');
+    };
+    const desc = on ? takeOver(ready, others.length) : 'Asks you before switching';
+    const descMove = moving('auto-desc', desc, 220);
+    const knob = moving('auto', on, 180);
     return h(
       'div',
       { class: 'auto' },
-      h('span', { class: 'tile', 'aria-hidden': 'true' }, icon('swap')),
       h(
         'div',
         { class: 'auto-text', onClick: toggle },
@@ -1358,13 +1407,14 @@
           'div',
           { class: 'auto-sub' },
           others.length ? h('span', { class: 'backups', 'aria-hidden': 'true' }, others.map((a) => h('span', { class: `backup ${a.health}` }))) : null,
-          h('span', { class: 'auto-desc', text: on ? `${ready} of ${others.length} ready to take over` : 'Asks you before switching' }),
+          h('span', { class: `auto-desc${descMove ? ' in' : ''}`, style: descMove, text: desc }),
         ),
       ),
       h(
         'button',
         {
-          class: 'switch',
+          class: `switch${knob ? ' moving' : ''}`,
+          style: knob,
           role: 'switch',
           'aria-checked': String(on),
           'aria-label': 'Auto-switch when the account in use hits its usage limit',
@@ -1774,15 +1824,31 @@
     );
     menu.addEventListener('keydown', menuKey);
     document.body.append(menu);
-    const r = menu.getBoundingClientRect();
+    const r = menuSize(menu);
     const left = Math.max(4, Math.min(anchor ? x - r.width : x, window.innerWidth - r.width - 4));
     const below = y + r.height <= window.innerHeight - 4;
     const top = below ? y : Math.max(4, (anchor ? anchor.getBoundingClientRect().top - 4 : y) - r.height);
     menu.style.setProperty('left', `${left}px`);
     menu.style.setProperty('top', `${top}px`);
+    growFrom(menu, below, anchor ? 'right' : 'left');
     menuReturn = anchor || /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="card:${CSS.escape(a.id)}"]`));
     anchor?.setAttribute('aria-expanded', 'true');
     /** @type {HTMLElement | null} */ (menu.querySelector('.menu-item:not([disabled])'))?.focus();
+  }
+
+  /** A menu's size as laid out: not its box on screen, which its pop-in scales down at first. @param {HTMLElement} m */
+  function menuSize(m) {
+    return { width: m.offsetWidth, height: m.offsetHeight };
+  }
+
+  /**
+   * A menu grows from the button that opened it: from its top under the button, from its bottom above it, on the side
+   * it lines up with.
+   * @param {HTMLElement} m @param {boolean} below @param {'left' | 'right'} side
+   */
+  function growFrom(m, below, side) {
+    m.style.setProperty('transform-origin', `${below ? 'top' : 'bottom'} ${side}`);
+    m.classList.toggle('above', !below);
   }
 
   /** The ways to add an account, under the button that asked. @type {Array<[string, string, keyof typeof ICONS, string]>} */
@@ -1801,13 +1867,14 @@
   /**
    * Opens the ways to add an account right under the button (above it when there is no room below).
    * @param {HTMLElement} anchor @param {boolean} withPaste @param {number} [focusAt] the item to focus
+   * @param {boolean} [again] put back after a redraw: it does not pop in again
    */
-  function openAddMenu(anchor, withPaste, focusAt = 0) {
+  function openAddMenu(anchor, withPaste, focusAt = 0, again = false) {
     closeMenu();
     const ways = withPaste ? ADD_WAYS : ADD_WAYS.filter((w) => w[1] !== 'addPaste');
     menu = h(
       'div',
-      { class: 'menu add-menu', role: 'menu', 'aria-label': 'Add an account', 'data-paste': withPaste ? 'yes' : 'no' },
+      { class: `menu add-menu${again ? ' still' : ''}`, role: 'menu', 'aria-label': 'Add an account', 'data-paste': withPaste ? 'yes' : 'no' },
       ways.map(([label, command, ic, sub]) =>
         h(
           'button',
@@ -1829,11 +1896,13 @@
     const a = anchor.getBoundingClientRect();
     const width = Math.min(Math.max(a.width, 220), window.innerWidth - 8);
     menu.style.setProperty('width', `${width}px`);
-    const r = menu.getBoundingClientRect();
+    const r = menuSize(menu);
     const left = Math.max(4, Math.min(a.left, window.innerWidth - width - 4));
-    const top = a.bottom + 4 + r.height <= window.innerHeight - 4 ? a.bottom + 4 : Math.max(4, a.top - 4 - r.height);
+    const below = a.bottom + 4 + r.height <= window.innerHeight - 4;
+    const top = below ? a.bottom + 4 : Math.max(4, a.top - 4 - r.height);
     menu.style.setProperty('left', `${left}px`);
     menu.style.setProperty('top', `${top}px`);
+    growFrom(menu, below, 'left');
     menuReturn = anchor;
     menuToggle = anchor;
     anchor.setAttribute('aria-expanded', 'true');
@@ -1841,10 +1910,14 @@
     (items[focusAt] || items[0])?.focus();
   }
 
-  /** @param {HTMLElement | null} [focus] where focus goes back to; defaults to what opened the menu */
-  function closeMenu(focus) {
+  /**
+   * @param {HTMLElement | null} [focus] where focus goes back to; defaults to what opened the menu
+   * @param {boolean} [now] gone at once, for a menu put back right after: otherwise it fades out
+   */
+  function closeMenu(focus, now = false) {
     if (!menu) return;
-    menu.remove();
+    if (now || still.matches) menu.remove();
+    else fadeOut(menu, () => {});
     menu = null;
     menuToggle = null;
     menuReturn?.removeAttribute('aria-expanded');
@@ -1877,8 +1950,13 @@
     const target = /** @type {Node} */ (e.target);
     // A press on the button that opened the popup is left to its click, which closes it.
     if (menu && !menu.contains(target) && !menuToggle?.contains(target)) closeMenu(null);
+    // The bot menu too; the Telegram row's own buttons open and close it with their click.
+    if (tgMenu && !(target instanceof Element && target.closest('.tg-menu, [data-key="tg-pick"], [data-key="tg-fix"]'))) dropTgMenu();
   });
-  window.addEventListener('blur', () => closeMenu(null));
+  window.addEventListener('blur', () => {
+    closeMenu(null);
+    dropTgMenu();
+  });
   window.addEventListener('resize', () => closeMenu(null));
 
   // ------------------------------------------------------------------ keyboard on cards
@@ -1920,7 +1998,15 @@
           at: Array.from(menu.querySelectorAll('.menu-item')).indexOf(/** @type {Element} */ (document.activeElement)),
         }
       : null;
-    closeMenu(null);
+    // The Add account popup is put back as it was, without fading out and popping in again.
+    closeMenu(null, !!addOpen);
+    // What may leave with this redraw, measured while it is still there, to fade out after.
+    const left = {
+      overlay: /** @type {HTMLElement | null} */ (app.querySelector('.overlay')),
+      menu: pin(app.querySelector('.tg-menu')),
+      prep: /** @type {HTMLElement | null} */ (app.querySelector('.tg-prep')),
+      dialogHeight: app.querySelector('.dialog')?.getBoundingClientRect().height,
+    };
     const active = document.activeElement;
     const focused = /** @type {HTMLElement | null} */ (active)?.getAttribute?.('data-key');
     // A text box being typed in keeps its caret across the redraw.
@@ -1940,26 +2026,32 @@
     if (!su || (su.stage !== 'token' && su.stage !== 'checking')) {
       tgToken = '';
       tgBadToken = false;
-      tgShowToken = false;
     }
     const bots = t?.bots || [];
     if (tgSwitching && !bots.some((b) => b.id === tgSwitching && !b.active)) {
       tgSwitching = null;
       clearTimeout(tgSwitchTimer);
     }
-    if (tgPage && !bots.length) tgPage = null;
-    const page = tgPage?.bot ? bots.find((b) => b.id === tgPage?.bot) : undefined;
-    if (tgPage?.bot && !page) tgPage = {};
+    if (!bots.length || su) tgMenu = false;
+    if (!tgMenu || !bots.some((b) => b.id === tgAskRemove)) tgAskRemove = null;
+    // Set-up opens in a popup over the view: what had focus gets it back when the popup closes.
+    if (su && tgReturn === null) tgReturn = focused || '';
     const parts = [];
-    if (su) {
-      parts.push(telegramSetup(su), footer(s));
-    } else if (tgPage && t) {
-      parts.push(page ? botPage(page, bots.length) : telegramPage(t), footer(s));
-    } else if (!s.accounts.length) {
+    if (!s.accounts.length) {
       parts.push(s.signIn ? signInView(s.signIn) : emptyState(), footer(s));
     } else {
       if (s.signIn) parts.push(signInBanner(s.signIn));
       parts.push(hero(s), sectionHead(s), accountList(s), addCard(), footer(s));
+    }
+    // The popup pops as it opens; its content fades in, and its height follows, when set-up moves to another step.
+    const open = moving('dialog', !!su, 260);
+    const stepWas = moves.get('dialog-step')?.value;
+    const step = moving('dialog-step', tgStep(su), 260);
+    const newStep = !!su && stepWas != null && stepWas !== tgStep(su);
+    if (su) {
+      // Under the popup, the view can be neither clicked nor reached with Tab.
+      for (const p of parts) p.setAttribute('inert', '');
+      parts.push(tgDialog(su, open, step));
     }
     rendering = true;
     try {
@@ -1969,11 +2061,66 @@
     }
     fitChips();
     updateClocks();
-    const again = focused ? /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(focused)}"]`)) : null;
+    const byKey = (/** @type {string} */ k) => /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(k)}"]`));
+    // The box of what this computer lacks closed under focus (Cancel): its switch has it.
+    const again = focused ? byKey(focused) || (focused.startsWith('tg-prep') || focused === 'tg-install' ? byKey('tg-switch') : null) : null;
     again?.focus();
     if (caret && again instanceof HTMLInputElement) again.setSelectionRange(caret[0], caret[1]);
+    if (su) {
+      // Focus goes into the popup when it opens, or when what had it there is gone; never into a view that does not have it.
+      const dlg = app.querySelector('.dialog');
+      if (dlg && document.hasFocus() && !dlg.contains(document.activeElement)) {
+        const first =
+          dlg.querySelector('[data-autofocus]:not([disabled])') ||
+          dlg.querySelector('[data-key="tg-retry"], [data-key="tg-cancel"]') ||
+          dlg.querySelector('button:not([disabled]), input:not([disabled])');
+        /** @type {HTMLElement | null} */ (first)?.focus();
+      }
+    } else if (tgReturn !== null) {
+      const back = tgReturn ? document.querySelector(`[data-key="${CSS.escape(tgReturn)}"]`) : null;
+      tgReturn = null;
+      if (document.hasFocus() && !app.contains(document.activeElement)) {
+        /** @type {HTMLElement | null} */ (back || document.querySelector('[data-key="tg-pick"], [data-key="tg-switch"], [data-key="tg-fix"]'))?.focus();
+      }
+    }
     const anchor = addOpen?.key ? /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(addOpen.key)}"]`)) : null;
-    if (addOpen && anchor) openAddMenu(anchor, addOpen.paste, Math.max(0, addOpen.at));
+    if (addOpen && anchor) openAddMenu(anchor, addOpen.paste, Math.max(0, addOpen.at), true);
+    // What this redraw took away fades out: the popup over the view, the bot menu where it was, the box of what this
+    // computer lacks under the Telegram row (closing up).
+    if (left.overlay && !su) fadeOut(left.overlay, (x) => document.body.append(x));
+    if (left.menu && !app.querySelector('.tg-menu')) fadeOut(left.menu.el, left.menu.place);
+    const row = app.querySelector('.auto.tg');
+    if (left.prep && row && !app.querySelector('.tg-prep')) fadeOut(left.prep, (x) => row.after(x));
+    const dlg = /** @type {HTMLElement | null} */ (app.querySelector('.dialog'));
+    if (dlg) resizeDialog(dlg, newStep ? left.dialogHeight : undefined);
+  }
+
+  /** The height the popup grows or shrinks from, to its new step's, and since when. @type {{ from: number, at: number } | null} */
+  let dlgResize = null;
+
+  /**
+   * The popup grows or shrinks to the height of its new step rather than jump to it; drawn again meanwhile, it goes on.
+   * @param {HTMLElement} dlg @param {number | undefined} from its height before this redraw, when the step changed in it
+   */
+  function resizeDialog(dlg, from) {
+    if (still.matches) return;
+    const now = performance.now();
+    if (from) dlgResize = { from, at: now };
+    if (!dlgResize) return;
+    const t = now - dlgResize.at;
+    if (t >= 260) {
+      dlgResize = null;
+      return;
+    }
+    const to = dlg.getBoundingClientRect().height;
+    if (Math.abs(to - dlgResize.from) < 2) return;
+    dlg.style.setProperty('overflow', 'hidden');
+    const a = dlg.animate([{ height: `${dlgResize.from}px` }, { height: `${to}px` }], {
+      duration: 260,
+      delay: -t,
+      easing: 'cubic-bezier(0.16, 1, 0.3, 1)', // --ease-in in view.css
+    });
+    a.onfinish = () => dlg.style.removeProperty('overflow');
   }
 
   window.addEventListener('message', (e) => {

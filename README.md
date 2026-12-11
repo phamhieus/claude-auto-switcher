@@ -72,16 +72,17 @@ Remote Control does not work with `setup-token` tokens: it needs a login. Under 
 
 Claude Code's `telegram` plugin (Channels, a research preview) connects a Telegram bot to a running `claude` session: what you send the bot goes to the session, Claude answers in Telegram, and permission prompts come with **Allow** and **Deny** buttons. The extension runs that session for you, in a VS Code terminal.
 
-1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token it gives you.
-2. Click **Set up** on the **Telegram remote** row of the view, under **Auto-switch**, and paste the token. The plugin is installed into Claude Code if it is not there yet.
-3. Send any message to your bot. It answers with a pairing code: check that the view shows the same code, then click **Allow**. Everyone else is ignored.
-4. Click **Done**. The session starts in a VS Code terminal, in the workspace folder; the first time, answer Claude Code's questions there.
+1. Find the **Telegram** row of the view, under **Auto-switch**, and turn its switch on. If this computer lacks something Telegram remote needs (Claude Code, Bun or the plugin), the box under it lists what is missing. **Install** installs it with the official installers; their output goes to **Log**. **Cancel**, or turning the switch off, closes the box and stops an install under way. With nothing missing, the next step opens at once.
+2. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token it gives you. Paste it in the popup that opens, and click **Next**.
+3. Send any message to your bot. It answers with a pairing code: check that the popup shows the same code, then click **Allow** (**Deny** waits for another message). Everyone else is ignored.
+4. The popup closes and the session starts in a VS Code terminal, in the workspace folder; the first time, answer Claude Code's questions there.
 
 - The row's switch starts and stops the session. The bot answers only while the session runs; closing its terminal stops it too.
 - The row says what the session is doing (**Running a prompt…**, **Replied just now**), or what needs doing first, with a button for it: **Token rejected** (paste a new one), **Stopped with an error** (its terminal says why), **No one allowed yet**. **Runs in another window**: the switch offers to stop the other one.
-- Click the row's text for **Telegram bots**: the bot in use, with its switch, and every bot you saved. Click a bot for its settings: who may message it (remove someone, or allow another account), its token, and **Remove this bot**.
-- You can save several bots (say, one for home and one for work); one is in use at a time. **Use** puts another in use: a session running starts again on it, in the same chat. Each bot keeps its own list of who may message it.
-- The plugin runs on [Bun](https://bun.sh). If it is missing, starting the session offers to install it (winget on Windows).
+- Click the line under **Telegram** for the bot menu: every bot you saved, with a check on the one in use. Click a bot to put it in use, the trash button beside it to remove it, or **Add a bot**.
+- You can save several bots (say, one for home and one for work); one is in use at a time. Picking another in the menu puts it in use: a session running starts again on it, in the same chat. Each bot keeps its own list of who may message it.
+- **Telegram…** in the view's **⋯** menu (or the Command Palette) has the rest: show or stop the session, open the bot in Telegram, **Allow Someone Else…** and **Remove Someone…**.
+- The plugin runs on [Bun](https://bun.sh). If Bun goes missing later, starting the session offers to install it (winget on Windows).
 - Claude writes each answer in the session too, so you can read the chat in its terminal or in Claude Code's panel.
 - While Claude works on your message, the bot shows "typing…" until it answers, however long that takes.
 - After a switch of accounts the session starts again on the new account, in the same chat, once it is not mid-answer, and the bot tells you. If the old account ran out of usage, send "continue" to finish what was cut short.
@@ -130,7 +131,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 - **Browser sign-in fails:** run `claude setup-token` in a terminal and choose **Paste a token**.
 - **Why did it switch?** Open **Log** at the bottom of the view.
 - **Other Claude chats say the telegram plugin failed to start:** expected. The plugin is on for every session, but only the Telegram session gets the bot token.
-- **The bot does not answer:** check the **Telegram remote** row: its switch on and its dot green. Amber or red says what is wrong. Two sessions running the same bot (in two windows, say) take each other's messages: the row says **Runs in another window**, and its switch offers to stop the other one.
+- **The bot does not answer:** check the **Telegram** row: its switch on, and the line under it naming the bot. Amber or red text says what is wrong. Two sessions running the same bot (in two windows, say) take each other's messages: the row says **Runs in another window**, and its switch offers to stop the other one.
 
 ## Known limits
 

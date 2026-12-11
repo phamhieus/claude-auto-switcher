@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import { after, test } from 'node:test';
 import * as os from 'os';
 import * as path from 'path';
-import { bundledClaudeDir, claudeOnPath, pathKey, withClaudePath } from '../claudePath';
+import { bundledClaudeDir, claudeOnPath, installedClaudeDir, pathKey, withClaudePath } from '../claudePath';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-acct-path-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -56,4 +56,16 @@ test('bundledClaudeDir: the native-binary folder of the Claude Code extension, w
   fs.writeFileSync(path.join(dir, 'claude.exe'), '');
   assert.equal(bundledClaudeDir(ext, 'win32'), dir);
   assert.equal(bundledClaudeDir(ext, 'linux'), undefined, 'claude, not claude.exe, elsewhere');
+});
+
+test('installedClaudeDir: where the native installer puts claude, when it is there', () => {
+  const home = path.join(root, 'home');
+  assert.equal(installedClaudeDir(home, 'win32'), undefined);
+  const dir = path.join(home, '.local', 'bin');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'claude'), '');
+  assert.equal(installedClaudeDir(home, 'linux'), dir);
+  assert.equal(installedClaudeDir(home, 'win32'), undefined, 'claude.exe on Windows');
+  fs.writeFileSync(path.join(dir, 'claude.exe'), '');
+  assert.equal(installedClaudeDir(home, 'win32'), dir);
 });

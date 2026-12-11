@@ -46,7 +46,7 @@ import {
 } from './core';
 import { SwitchBroadcast } from './broadcast';
 import { BusySessions } from './busy';
-import { bundledClaudeDir, claudeFallbackDir, claudeOnPath, pathKey, setClaudeFallbackDir } from './claudePath';
+import { bundledClaudeDir, claudeFallbackDir, claudeOnPath, installedClaudeDir, pathKey, setClaudeFallbackDir } from './claudePath';
 import { ChatProcess, claudeChatsOf } from './claudeChats';
 import { canReopenClaudeTabs, reopenClaudeTabs } from './claudeTabs';
 import { afterCheck, nextCheckAt, UsageVia } from './throttle';
@@ -287,13 +287,17 @@ class Controller implements vscode.Disposable {
 
   /**
    * Finds the claude program that comes with the Claude Code extension, for when claude is not on the PATH (Claude Code
-   * installed only as a VS Code extension). Again when extensions change: an update moves it to a new folder.
+   * installed only as a VS Code extension), else the one Claude Code's installer put in ~/.local/bin after VS Code
+   * started. Again when extensions change: an update moves it to a new folder.
    */
   private findBundledClaude(): void {
-    const dir = bundledClaudeDir(vscode.extensions.getExtension(CLAUDE_EXTENSION_ID)?.extensionPath);
+    const bundled = bundledClaudeDir(vscode.extensions.getExtension(CLAUDE_EXTENSION_ID)?.extensionPath);
+    const dir = bundled ?? installedClaudeDir();
     if (dir === claudeFallbackDir()) return;
     setClaudeFallbackDir(dir);
-    if (dir && !claudeOnPath(process.env)) this.log.info(`claude is not on the PATH: using the one that comes with the Claude Code extension (${dir}).`);
+    if (dir && !claudeOnPath(process.env)) {
+      this.log.info(`claude is not on the PATH: using ${bundled ? 'the one that comes with the Claude Code extension' : 'the one its installer put'} (${dir}).`);
+    }
   }
 
   dispose(): void {
@@ -694,7 +698,7 @@ class Controller implements vscode.Disposable {
       }
       if (!TELEGRAM_ACTIONS.has(m.action)) return;
       try {
-        await this.telegram.act(m.action as TelegramAction, { token: m.token, id: m.id, bot: m.bot });
+        await this.telegram.act(m.action as TelegramAction, { token: m.token, id: m.id });
       } catch (e) {
         this.log.error(`Telegram: ${(e as Error).message}`);
         void vscode.window.showErrorMessage(`Claude Accounts: ${(e as Error).message}`);

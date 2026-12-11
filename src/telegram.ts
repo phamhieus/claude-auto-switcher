@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { IDLE_AFTER_MS, readTail } from './busy';
-import { findClaude } from './claudePath';
+import { findClaude, installedClaudeDir, setClaudeFallbackDir } from './claudePath';
 import {
   allowedIds,
   allowedSenders,
@@ -23,23 +23,27 @@ import {
   forgetSavedBotToken,
   getMe,
   getUpdates,
+  INSTALL_CANCELLED,
+  installerCommand,
   isPlausibleBotToken,
   livePoller,
-  maskToken,
   pairingCode,
   parseBots,
   pathWith,
   personName,
   pluginInstalled,
   readAccess,
+  runInstaller,
   SavedBot,
   SavedBots,
   sendMessage,
   sendTyping,
   sessionArgs,
   TELEGRAM_MARKETPLACE,
+  TELEGRAM_NEEDS,
   TELEGRAM_PLUGIN,
   TelegramError,
+  TelegramNeed,
   telegramStateDir,
   TelegramWarn,
   telegramWarn,
@@ -71,6 +75,10 @@ const REOPEN_WITHIN_MS = 2 * 60_000;
 /** How long a closed terminal may take to go. */
 const CLOSE_WAIT_MS = 5_000;
 const PLUGIN_INSTALL_TIMEOUT_MS = 3 * 60_000;
+/** How long the installer of Claude Code or Bun may take. */
+const INSTALL_TIMEOUT_MS = 5 * 60_000;
+/** What the log and errors call each thing Telegram remote needs. */
+const NEED_NAMES: Record<TelegramNeed, string> = { claude: 'Claude Code', bun: 'Bun', plugin: 'the Telegram plugin' };
 /** Telegram shows "typing…" for 5 seconds: it is sent again within that while Claude works on a message. */
 const TYPING_EVERY_MS = 4_000;
 /** How long the view says "Replied just now" after Claude finished a message from Telegram. */
@@ -97,9 +105,7 @@ interface Person {
   addedAt: number;
 }
 
-type PersonView = { id: string; name: string; username?: string; addedAt?: number };
-
-/** A saved bot, as the Accounts view shows it. */
+/** A saved bot, as the bot menu of the Accounts view shows it. */
 export interface TelegramBotView {
   id: string;
   username: string;
@@ -108,33 +114,41 @@ export interface TelegramBotView {
   active: boolean;
   /** Telegram turned its token down. */
   rejected: boolean;
-  /** Who may message it. */
-  people: PersonView[];
-  /** Its token, all but a few characters hidden. */
-  token: string;
-  usedAt?: number;
+  /** How many people may message it. */
+  allowed: number;
 }
 
 /** What the Accounts view shows about Telegram. The bot fields are the bot in use's. */
 export interface TelegramView {
   bot?: string;
-  botName?: string;
   /** off: no bot in use. */
   state: 'off' | 'ready' | 'running';
   warn?: TelegramWarn;
   /** While the session runs: Claude works on a message from Telegram, or finished one a moment ago. */
   activity?: 'working' | 'replied';
-  /** The session's terminal is open: running, or stopped and showing why. */
-  terminal?: boolean;
   /** Every saved bot, the one in use first. */
   bots: TelegramBotView[];
-  /** Set-up under way: it takes the place of the view. */
+  /** Getting this computer ready, from the row's switch: a box under the row. */
+  prep?: TelegramPrepView;
+  /** Set-up under way: a popup over the view. */
   setup?: TelegramSetupView;
 }
 
-/** A step of set-up, as the Accounts view draws it. */
+/** Getting this computer ready for Telegram remote, before a bot is added. */
+export interface TelegramPrepView {
+  /** checking: looking for what is needed; needs: something is missing; installing; ready: all there, the bot token is next. */
+  stage: 'checking' | 'needs' | 'installing' | 'ready';
+  /** Each thing needed, in install order, and whether it is there. */
+  needs: { what: TelegramNeed; ok: boolean }[];
+  /** installing: what is being installed now. */
+  installing?: TelegramNeed;
+  /** needs: why the last install failed. */
+  error?: string;
+}
+
+/** A step of set-up, as the popups of the Accounts view draw it. */
 export interface TelegramSetupView {
-  stage: 'token' | 'checking' | 'waiting' | 'confirm' | 'done';
+  stage: 'token' | 'checking' | 'waiting' | 'confirm';
   /** Allowing one more person to message the bot in use: there is no token step. */
   more?: boolean;
   /** checking: installing the plugin, or asking Telegram which bot the token belongs to. */
@@ -148,9 +162,6 @@ export interface TelegramSetupView {
   /** confirm: who messaged the bot, what they sent, and the code the bot sent back to them. */
   person?: { id: string; name: string; username?: string; text?: string; at: number };
   code?: string;
-  /** done: who was allowed, by name, and how many other bots are saved. */
-  allowed?: string[];
-  others?: number;
 }
 
 /** What the Telegram parts of the Accounts view ask for. */
@@ -159,40 +170,38 @@ export type TelegramAction =
   | 'token'
   | 'useSaved'
   | 'cancel'
-  | 'back'
   | 'wait'
   | 'allow'
   | 'notMe'
-  | 'done'
   | 'addPerson'
-  | 'removePerson'
   | 'toggle'
   | 'show'
   | 'openBot'
-  | 'copyLink'
   | 'botFather'
   | 'useBot'
-  | 'removeBot';
+  | 'removeBot'
+  | 'prepare'
+  | 'unprepare'
+  | 'install';
 
 export const TELEGRAM_ACTIONS: ReadonlySet<string> = new Set<TelegramAction>([
   'setup',
   'token',
   'useSaved',
   'cancel',
-  'back',
   'wait',
   'allow',
   'notMe',
-  'done',
   'addPerson',
-  'removePerson',
   'toggle',
   'show',
   'openBot',
-  'copyLink',
   'botFather',
   'useBot',
   'removeBot',
+  'prepare',
+  'unprepare',
+  'install',
 ]);
 
 /** What the Telegram session needs from the rest of the extension. */
@@ -254,6 +263,10 @@ export class TelegramChannel implements vscode.Disposable {
   /** Shows "typing…" in Telegram while the session works on a message from there. */
   private typing?: Typing;
   private setup?: Setup;
+  /** Getting this computer ready, from the Telegram row's switch, before a bot is added. */
+  private prep?: TelegramPrepView;
+  /** Stops the install under way: Cancel under the list of what is missing, or the switch turned off. */
+  private installing?: AbortController;
   /** Counts what set-up started, so an answer that comes after the user moved on is dropped. */
   private setupRun = 0;
   /** The renders START_CHECKS_MS after a start. */
@@ -316,28 +329,25 @@ export class TelegramChannel implements vscode.Disposable {
 
   view(): TelegramView {
     const setup = this.setup?.view;
-    const known = this.people();
-    const people = (id: string): PersonView[] =>
-      allowedIds(readAccess(this.dir(id))).map((p) => ({ id: p, name: known[p]?.name ?? `ID ${p}`, username: known[p]?.username, addedAt: known[p]?.addedAt }));
     const bot = this.active();
     const bots = [...this.bots.bots]
       .sort((a, b) => Number(b.id === bot?.id) - Number(a.id === bot?.id))
-      .map((b) => ({
-        id: b.id,
-        username: b.username,
-        name: b.name,
-        active: b.id === bot?.id,
-        rejected: this.rejected.has(b.id),
-        people: people(b.id),
-        token: maskToken(b.token),
-        usedAt: b.usedAt,
-      }));
-    if (!bot) return { state: 'off', bots, setup };
+      .map((b) => {
+        const access = readAccess(this.dir(b.id));
+        return {
+          id: b.id,
+          username: b.username,
+          name: b.name,
+          active: b.id === bot?.id,
+          rejected: this.rejected.has(b.id),
+          allowed: anyoneAllowed(access) ? allowedIds(access).length : 0,
+        };
+      });
+    if (!bot) return { state: 'off', bots, setup, prep: this.prep };
     const running = !!this.alive();
     const dir = this.dir(bot.id);
     return {
       bot: bot.username,
-      botName: bot.name,
       state: running ? 'running' : 'ready',
       warn: telegramWarn({
         rejected: this.rejected.has(bot.id),
@@ -347,7 +357,6 @@ export class TelegramChannel implements vscode.Disposable {
         otherPid: running ? undefined : livePoller(dir),
       }),
       activity: running ? this.typing?.activity() : undefined,
-      terminal: !!this.terminal,
       bots,
       setup,
     };
@@ -377,14 +386,10 @@ export class TelegramChannel implements vscode.Disposable {
 
   // ---------------------------------------------------------------- the Accounts view
 
-  /**
-   * Runs what the Telegram parts of the Accounts view ask for. token: for 'token'. id: the bot for useBot, removeBot,
-   * openBot and copyLink, the person for removePerson. bot: the bot removePerson is about.
-   */
-  async act(action: TelegramAction, arg: { token?: string; id?: string; bot?: string } = {}): Promise<void> {
+  /** Runs what the Telegram parts of the Accounts view ask for. token: for 'token'. id: the bot for useBot, removeBot and openBot. */
+  async act(action: TelegramAction, arg: { token?: string; id?: string } = {}): Promise<void> {
     switch (action) {
       case 'setup':
-      case 'back':
         return this.connect();
       case 'token':
         return this.checkToken(arg.token ?? '');
@@ -401,12 +406,8 @@ export class TelegramChannel implements vscode.Disposable {
         return this.waitForPerson();
       case 'cancel':
         return this.endSetup(false);
-      case 'done':
-        return this.endSetup(true);
       case 'addPerson':
         return this.allowSomeone();
-      case 'removePerson':
-        return arg.id ? this.removePerson(arg.id, arg.bot ?? this.bots.active) : undefined;
       case 'toggle':
         return this.alive() ? this.stop() : this.start();
       case 'show':
@@ -416,11 +417,6 @@ export class TelegramChannel implements vscode.Disposable {
         if (bot) await vscode.env.openExternal(vscode.Uri.parse(`https://t.me/${bot}`));
         return;
       }
-      case 'copyLink': {
-        const bot = this.username(arg.id);
-        if (bot) await vscode.env.clipboard.writeText(`https://t.me/${bot}`);
-        return;
-      }
       case 'botFather':
         await vscode.env.openExternal(vscode.Uri.parse('https://t.me/BotFather'));
         return;
@@ -428,6 +424,19 @@ export class TelegramChannel implements vscode.Disposable {
         return arg.id ? this.useBot(arg.id) : undefined;
       case 'removeBot':
         return arg.id ? this.removeBot(arg.id) : undefined;
+      case 'prepare':
+        return this.prepare();
+      case 'unprepare':
+        // Cancel, or the switch turned off: an install under way stops, and the box closes.
+        if (this.installing) {
+          this.host.log.info('Telegram set-up: install cancelled.');
+          this.installing.abort();
+          this.installing = undefined;
+        }
+        this.prep = undefined;
+        return this.host.render();
+      case 'install':
+        return this.install();
     }
   }
 
@@ -458,8 +467,9 @@ export class TelegramChannel implements vscode.Disposable {
         });
       }
       items.push({ label: '$(link-external) Open the Bot in Telegram', description: `t.me/${bot.username}`, run: () => this.act('openBot') });
-      const someone = anyoneAllowed(readAccess(this.dir(bot.id))) ? 'Allow Someone Else…' : 'Allow Someone…';
-      items.push({ label: `$(person-add) ${someone}`, run: () => this.allowSomeone() });
+      const people = allowedIds(readAccess(this.dir(bot.id)));
+      items.push({ label: `$(person-add) ${people.length ? 'Allow Someone Else…' : 'Allow Someone…'}`, run: () => this.allowSomeone() });
+      if (people.length) items.push({ label: '$(close) Remove Someone…', description: `${people.length} allowed`, run: () => this.removeSomeone(bot) });
     }
     for (const b of this.bots.bots.filter((x) => x.id !== bot?.id)) {
       items.push({ label: `$(arrow-swap) Use @${b.username}`, description: b.name, run: () => this.useBot(b.id) });
@@ -496,6 +506,18 @@ export class TelegramChannel implements vscode.Disposable {
     this.host.reveal();
     this.host.render();
     await this.waitForPerson();
+  }
+
+  /** Lets one of the people allowed to message the bot be taken off its list, in a quick pick. */
+  private async removeSomeone(bot: SavedBot): Promise<void> {
+    const known = this.people();
+    const items = allowedIds(readAccess(this.dir(bot.id))).map((id) => ({
+      label: known[id]?.name ?? `ID ${id}`,
+      description: known[id]?.username ? `@${known[id].username}` : known[id] ? undefined : 'Allowed outside VS Code',
+      id,
+    }));
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: `Who may no longer message @${bot.username}` });
+    if (pick) await this.removePerson(pick.id, bot.id);
   }
 
   /** Removes the bot in use, after asking in a dialog (the Accounts view asks in place). */
@@ -554,6 +576,91 @@ export class TelegramChannel implements vscode.Disposable {
     this.host.log.info(`Removed the Telegram bot @${bot.username}.`);
   }
 
+  // ---------------------------------------------------------------- getting this computer ready
+
+  /**
+   * The Telegram row's switch, with no bot yet: looks for what Telegram remote needs. Something missing: the view lists
+   * it, with a button that installs it. All there: the bot token is next.
+   */
+  private async prepare(): Promise<void> {
+    if (this.prep) return;
+    this.prep = { stage: 'checking', needs: [] };
+    this.host.render();
+    const lacking = this.lacking();
+    this.prep = { stage: lacking.length ? 'needs' : 'ready', needs: needList(lacking) };
+    this.host.render();
+    if (!lacking.length) await this.connect();
+  }
+
+  /**
+   * Installs what prepare found missing, one at a time, then asks for the bot token. Cancel stops it (unprepare): the
+   * installer under way ends, and nothing after it starts.
+   */
+  private async install(): Promise<void> {
+    if (this.prep?.stage !== 'needs' || this.installing) return;
+    const stop = new AbortController();
+    this.installing = stop;
+    try {
+      for (const what of this.lacking()) {
+        if (stop.signal.aborted) return;
+        this.prep = { stage: 'installing', needs: needList(this.lacking()), installing: what };
+        this.host.render();
+        try {
+          await this.installNeed(what, stop.signal);
+        } catch (e) {
+          // Cancelled: the box closed already.
+          if (stop.signal.aborted) return;
+          const why = (e as Error).message;
+          this.host.log.error(`Telegram set-up: ${why}`);
+          this.prep = { stage: 'needs', needs: needList(this.lacking()), error: why };
+          this.host.render();
+          return;
+        }
+      }
+      if (stop.signal.aborted) return;
+    } finally {
+      if (this.installing === stop) this.installing = undefined;
+    }
+    this.prep = { stage: 'ready', needs: needList([]) };
+    this.host.render();
+    await this.connect();
+  }
+
+  /** Installs one thing Telegram remote needs; throws when it is still missing after, or when signal stops it. */
+  private async installNeed(what: TelegramNeed, signal?: AbortSignal): Promise<void> {
+    if (what === 'plugin') {
+      await this.installPlugin(signal);
+      return;
+    }
+    const name = NEED_NAMES[what];
+    const cmd = installerCommand(what);
+    this.host.log.info(`Installing ${name} for Telegram remote: ${cmd.file} ${cmd.args.join(' ')}`);
+    await runInstaller(cmd, name, this.host.log, signal, INSTALL_TIMEOUT_MS);
+    if (!this.has(what)) throw new Error(`${name} was installed, but VS Code cannot find it yet. Restart VS Code, then try again.`);
+    this.host.log.info(`Installed ${name}.`);
+  }
+
+  /** What this computer lacks for Telegram remote, looked for now. */
+  private lacking(): TelegramNeed[] {
+    return TELEGRAM_NEEDS.filter((n) => !this.has(n));
+  }
+
+  private has(what: TelegramNeed): boolean {
+    switch (what) {
+      case 'claude': {
+        if (findClaude(process.env)) return true;
+        // Put in ~/.local/bin by its installer after VS Code started: claude runs from there from now on.
+        const dir = installedClaudeDir();
+        if (dir) setClaudeFallbackDir(dir);
+        return !!dir;
+      }
+      case 'bun':
+        return !!findBunDir();
+      case 'plugin':
+        return pluginInstalled(claudeHome());
+    }
+  }
+
   // ---------------------------------------------------------------- set-up
 
   /**
@@ -568,6 +675,7 @@ export class TelegramChannel implements vscode.Disposable {
     const run = ++this.setupRun;
     const current = () => run === this.setupRun && this.setup === st;
     const saved = st.view.saved;
+    let allowedAlready = false;
     try {
       if (!pluginInstalled(claudeHome())) {
         this.show(st, { stage: 'checking', checking: 'plugin' });
@@ -585,25 +693,27 @@ export class TelegramChannel implements vscode.Disposable {
       await this.saveBots(withBot(this.bots, bot));
       this.rejected.delete(bot.id);
       this.checked.set(bot.id, token);
+      this.prep = undefined;
       const moved = forgetSavedBotToken(telegramStateDir());
       if (moved.length) {
         this.host.log.info(`Took the bot token out of ${moved.join(', ')}: only the Telegram session started from VS Code runs the bot now.`);
       }
       this.host.log.info(`Connected the Telegram bot @${me.username}; it is the bot in use.`);
       st.bot = bot;
-      const view = { username: bot.username, name: bot.name };
-      const access = readAccess(this.dir(bot.id));
-      if (anyoneAllowed(access)) {
-        const known = this.people();
-        return this.show(st, { stage: 'done', bot: view, allowed: allowedIds(access).map((id) => known[id]?.name ?? `ID ${id}`), others: this.bots.bots.length - 1 });
+      // Someone may message this bot already (it was saved before): set-up is done.
+      allowedAlready = anyoneAllowed(readAccess(this.dir(bot.id)));
+      if (!allowedAlready) {
+        this.show(st, { stage: 'waiting', bot: { username: bot.username, name: bot.name } });
+        await this.waitForPerson();
       }
-      this.show(st, { stage: 'waiting', bot: view });
-      await this.waitForPerson();
     } catch (e) {
       if (!current()) return;
       const why = e instanceof TelegramError && e.code === 401 ? 'Telegram did not accept this token. Copy it again from @BotFather.' : (e as Error).message;
       this.show(st, { stage: 'token', saved, error: why });
+      return;
     }
+    // Outside the try: a session that fails to start says so, and the bot stays saved.
+    if (allowedAlready && current()) await this.endSetup(true);
   }
 
   /**
@@ -648,19 +758,22 @@ export class TelegramChannel implements vscode.Disposable {
     }
   }
 
-  /** Allows whoever confirm shows: they are added to the bot's allowlist, and everyone else is turned away. */
+  /**
+   * Allows whoever confirm shows: they are added to the bot's allowlist, and everyone else is turned away. That ends
+   * set-up: the popup closes, and a first connection starts the session.
+   */
   private async allowPerson(): Promise<void> {
     const st = this.setup;
     const s = st?.sender;
     const bot = st?.bot;
     if (!st || !s || !bot || st.view.stage !== 'confirm') return;
+    st.sender = undefined;
     const dir = this.dir(bot.id);
     writeAccess(dir, allowSender(readAccess(dir), String(s.user.id)));
     await this.ctx.globalState.update(PEOPLE_KEY, { ...this.people(), [String(s.user.id)]: { name: fullName(s.user), username: s.user.username, addedAt: Date.now() } });
     this.host.log.info(`Telegram: ${personName(s.user)} (${s.user.id}) may message @${bot.username}.`);
-    st.sender = undefined;
-    this.show(st, { stage: 'done', more: st.view.more, bot: st.view.bot, allowed: [fullName(s.user)], others: this.bots.bots.length - 1 });
-    await sendMessage(bot.token, s.chatId, 'Connected. While Claude Code’s Telegram session runs in VS Code, what you send here goes to it.').catch(() => undefined);
+    void sendMessage(bot.token, s.chatId, 'Connected. While Claude Code’s Telegram session runs in VS Code, what you send here goes to it.').catch(() => undefined);
+    await this.endSetup(true);
   }
 
   /** Ends set-up. done: it finished; a first connection then starts the session. A session it stopped starts again. */
@@ -853,23 +966,34 @@ export class TelegramChannel implements vscode.Disposable {
 
   // ---------------------------------------------------------------- the plugin
 
-  /** Installs the telegram plugin into Claude Code (user scope) when it is not there. */
+  /** Installs the telegram plugin into Claude Code (user scope) when it is not there, with a notification meanwhile. */
   private async ensurePlugin(): Promise<void> {
     if (pluginInstalled(claudeHome())) return;
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Installing Claude Code’s Telegram plugin…' }, async () => {
-      const install = () => runClaude(['plugin', 'install', TELEGRAM_PLUGIN, '--scope', 'user'], process.env, this.host.storageDir, PLUGIN_INSTALL_TIMEOUT_MS);
-      let run = await install();
-      if (run.code !== 0 && /marketplace/i.test(run.stdout + run.stderr) && /not found/i.test(run.stdout + run.stderr)) {
-        this.host.log.info(`Adding the plugin marketplace ${TELEGRAM_MARKETPLACE}.`);
-        await runClaude(['plugin', 'marketplace', 'add', TELEGRAM_MARKETPLACE], process.env, this.host.storageDir, PLUGIN_INSTALL_TIMEOUT_MS);
-        run = await install();
-      }
-      if (run.code !== 0 || !pluginInstalled(claudeHome())) {
-        const why = run.failure ?? (run.stderr || run.stdout).trim().split('\n').pop()?.trim() ?? `exit code ${run.code}`;
-        throw new Error(`Could not install the Telegram plugin: ${why}`);
-      }
-      this.host.log.info(`Installed the Claude Code plugin ${TELEGRAM_PLUGIN}.`);
-    });
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Installing Claude Code’s Telegram plugin…' }, () =>
+      this.installPlugin(),
+    );
+  }
+
+  /**
+   * Installs the telegram plugin into Claude Code (user scope), adding its marketplace first if Claude Code lacks it.
+   * signal stops it (Cancel): it throws INSTALL_CANCELLED then.
+   */
+  private async installPlugin(signal?: AbortSignal): Promise<void> {
+    const claude = (args: string[]) => runClaude(args, process.env, this.host.storageDir, PLUGIN_INSTALL_TIMEOUT_MS, signal);
+    const install = () => claude(['plugin', 'install', TELEGRAM_PLUGIN, '--scope', 'user']);
+    let run = await install();
+    if (signal?.aborted) throw new Error(INSTALL_CANCELLED);
+    if (run.code !== 0 && /marketplace/i.test(run.stdout + run.stderr) && /not found/i.test(run.stdout + run.stderr)) {
+      this.host.log.info(`Adding the plugin marketplace ${TELEGRAM_MARKETPLACE}.`);
+      await claude(['plugin', 'marketplace', 'add', TELEGRAM_MARKETPLACE]);
+      run = await install();
+      if (signal?.aborted) throw new Error(INSTALL_CANCELLED);
+    }
+    if (run.code !== 0 || !pluginInstalled(claudeHome())) {
+      const why = run.failure ?? (run.stderr || run.stdout).trim().split('\n').pop()?.trim() ?? `exit code ${run.code}`;
+      throw new Error(`Could not install the Telegram plugin: ${why}`);
+    }
+    this.host.log.info(`Installed the Claude Code plugin ${TELEGRAM_PLUGIN}.`);
   }
 
   // ---------------------------------------------------------------- storage
@@ -1074,6 +1198,11 @@ async function pickFolder(): Promise<string | undefined> {
   if (folders.length <= 1) return folders[0]?.uri.fsPath ?? os.homedir();
   const pick = await vscode.window.showWorkspaceFolderPick({ placeHolder: 'The folder Claude works in for Telegram' });
   return pick?.uri.fsPath;
+}
+
+/** Each thing Telegram remote needs, in install order, and whether it is there. */
+function needList(lacking: readonly TelegramNeed[]): TelegramPrepView['needs'] {
+  return TELEGRAM_NEEDS.map((what) => ({ what, ok: !lacking.includes(what) }));
 }
 
 function installBun(): void {
