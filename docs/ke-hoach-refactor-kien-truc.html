@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kế hoạch: refactor theo kiến trúc phân lớp, Adapter và Observer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600;7..72,700&display=swap" rel="stylesheet">
+<style>
+/* VOICE a work plan, calm and exact, Vietnamese with code identifiers kept in English
+   IDEA the four layers drawn once, then every port, event and step points back at a file that exists today
+   COLOUR white ground, ink #10131a, carmine #c1121f (new / risk), prussian #0b4f8a (exists); same family as ke-hoach-hang-telegram.html
+   TYPE Literata, system mono
+   LAYOUT one column; tables scroll sideways on a phone */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e8ebf1);--mut:light-dark(#4b5263,#a7afbd);--rule:light-dark(#d8dce3,#2b313b);--soft:light-dark(#f4f6f9,#171b22);--car:light-dark(#c1121f,#ff6b72);--pr:light-dark(#0b4f8a,#79b4f2);--carS:light-dark(#fbe9ea,#2a1619);--prS:light-dark(#e7f0f8,#13212f);--gr:light-dark(#1d6b3a,#7cc694);--grS:light-dark(#e6f3ea,#14241a)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Literata,Georgia,"Times New Roman",serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,48px) max(5vw,16px)}
+.wrap{max-width:1040px;margin:0 auto}
+h1{font-size:clamp(30px,5vw,44px);line-height:1.08;letter-spacing:-.02em;font-weight:600;margin:0 0 14px;text-wrap:balance}
+h2{font-size:clamp(22px,3vw,28px);line-height:1.15;letter-spacing:-.01em;font-weight:600;margin:0 0 12px;text-wrap:balance}
+h3{font-size:17px;font-weight:700;margin:0 0 4px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:19px;max-width:64ch}
+code,pre{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace}
+code{font-size:.84em;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{font-size:13.5px;line-height:1.5;background:var(--soft);border:1px solid var(--rule);border-radius:6px;padding:14px 16px;overflow-x:auto;margin:12px 0 16px}
+pre code{background:none;padding:0;font-size:inherit}
+pre .c{color:var(--mut)}
+.doc{border-top:1px solid var(--rule)}
+.note{font-size:15px;color:var(--mut)}
+.meta{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;color:var(--mut);margin-top:6px}
+ul.tight{margin:6px 0 14px;padding-left:22px;max-width:72ch}
+ul.tight li{margin:3px 0}
+
+/* layers */
+.layers{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px;margin:18px 0 8px}
+@media (max-width:760px){.layers{grid-template-columns:1fr}}
+.stack{display:grid;gap:8px}
+.ly{border:1.5px solid var(--rule);border-radius:8px;padding:10px 14px 12px}
+.ly h3{display:flex;align-items:baseline;gap:8px;margin:0 0 2px}
+.ly h3 small{font-weight:400;color:var(--mut);font-size:14px}
+.ly p{margin:0;font-size:15px;line-height:1.45}
+.ly .who{margin-top:6px;font-size:14px;color:var(--mut)}
+.ly.pres{border-color:var(--pr)}
+.ly.app{border-color:var(--car);background:var(--carS)}
+.ly.dom{border-color:var(--gr);background:var(--grS)}
+.ly.infra{border-style:dashed;display:flex;flex-direction:column;justify-content:center}
+.down{text-align:center;font-size:13px;color:var(--mut);line-height:1}
+.rule-box{border-left:3px solid var(--car);padding:4px 0 4px 14px;margin:14px 0}
+.rule-box p{margin:0 0 4px;font-size:16px}
+
+/* tables */
+.scroll{overflow-x:auto;margin:10px 0 6px}
+table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.45}
+th{text-align:left;font-weight:700;border-bottom:2px solid var(--ink);padding:8px 12px 8px 0;vertical-align:bottom;white-space:nowrap}
+td{border-bottom:1px solid var(--rule);padding:9px 12px 9px 0;vertical-align:top}
+td:first-child{white-space:nowrap}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.zero{color:var(--car);font-weight:700}
+
+/* pattern cards */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:14px;margin-top:14px}
+.card{border:1.5px solid var(--rule);border-radius:8px;padding:12px 14px 14px}
+.card .hd{display:flex;align-items:baseline;gap:10px;margin-bottom:4px}
+.card .hd h3{margin:0;flex:1}
+.card p{font-size:15.5px;line-height:1.5;margin:0 0 6px}
+.card p:last-child{margin:0}
+.tag{flex:none;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:2px 7px;border-radius:4px;background:var(--prS);color:var(--pr)}
+.tag.must{background:var(--carS);color:var(--car)}
+.card.must{border-color:var(--car)}
+
+/* steps */
+.steps{margin:0;padding:0;list-style:none;display:grid;gap:20px}
+.steps>li{border-left:3px solid var(--pr);padding:2px 0 2px 16px}
+.steps>li.risk{border-left-color:var(--car)}
+.steps h3{font-size:18px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.steps h3 .sz{font-size:12.5px;font-weight:700;letter-spacing:.04em;color:var(--mut);border:1px solid var(--rule);border-radius:4px;padding:0 6px}
+.steps p{margin:4px 0 0;font-size:16px}
+.steps ul{margin:6px 0 0;padding-left:20px;font-size:16px}
+.steps li li{margin:2px 0}
+.done{font-size:15px;color:var(--mut);margin-top:6px!important}
+.done b{color:var(--ink)}
+
+/* scenarios */
+.sc{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,460px),1fr));gap:12px 22px;margin-top:10px}
+.sc section h3{border-bottom:1px solid var(--rule);padding-bottom:4px;margin-bottom:6px}
+.sc ul{margin:0;padding-left:20px;font-size:15.5px;line-height:1.5}
+.sc li{margin:3px 0}
+
+.ask{border:1.5px solid var(--car);background:var(--carS);border-radius:6px;padding:12px 14px;margin:12px 0}
+.ask b{color:var(--car)}
+.ask p{margin:4px 0 0;font-size:16px}
+footer{font-size:14px;color:var(--mut);border-top:1px solid var(--rule)}
+footer p{max-width:none;margin:0}
+</style>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap">
+<h1>Refactor theo kiến trúc phân lớp, với Adapter và Observer</h1>
+<p class="lead">Gần hết logic đổi tài khoản nằm trong một class <code>Controller</code> dài khoảng 2.600 dòng. Class này gọi thẳng VS Code, đọc ghi file và chạy lệnh <code>claude</code>. Vì vậy những phần dễ hỏng nhất chưa có test nào: tự đổi khi hết lượt, chuyển login vào <code>/login</code>, khởi động lại chat sau khi đổi. Kế hoạch chia code thành bốn lớp và đặt mọi thứ bên ngoài sau adapter: VS Code, file, tiến trình, Telegram. Các lời gọi <code>render()</code> rải rác được thay bằng sự kiện. Mỗi bước là một PR nhỏ. Sau mỗi PR, 116 test hiện có vẫn phải xanh và extension chạy y như trước.</p>
+<div class="meta"><span>Dựa trên: main @ <code>b4422ea</code>, cộng 5 file Telegram chưa commit</span><span>116 test đang pass (Node 24)</span><span>Ngày: 11/12/2026</span></div>
+</div>
+</header>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Hiện trạng</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>File</th><th class="num">Dòng</th><th>Đang làm</th><th class="num">Test</th></tr></thead>
+<tbody>
+<tr><td><code>extension.ts</code></td><td class="num">2.768</td><td><code>Controller</code> có 117 method. Nó đọc ghi setting, <code>globalState</code> (9 key ở 25 chỗ), SecretStorage, file login và file khoá. Nó cũng mở hộp thoại (51 chỗ), vẽ status bar, restart extension host, giữ hàng đợi switch, xử lý lỗi trong transcript, đọc usage và chạy các lệnh.</td><td class="num zero">0</td></tr>
+<tr><td><code>telegram.ts</code></td><td class="num">1.254</td><td><code>TelegramChannel</code> lưu bot trong SecretStorage, gọi Telegram API, mở terminal cho phiên, cài Bun và plugin, chạy luồng set-up và hiện chỉ báo “typing”.</td><td class="num zero">0</td></tr>
+<tr><td><code>core.ts</code>, <code>throttle.ts</code>, <code>screen.ts</code>, <code>telegramSetup.ts</code></td><td class="num">~1.700</td><td>Toàn hàm thuần.</td><td class="num">phần lớn</td></tr>
+<tr><td><code>store</code>, <code>watcher</code>, <code>broadcast</code>, <code>busy</code>, <code>usage</code>, <code>signin</code>, <code>claudeChats</code>, <code>claudeTabs</code>, <code>view</code></td><td class="num">~1.900</td><td>Bọc VS Code, file và tiến trình.</td><td class="num">một phần</td></tr>
+</tbody>
+</table>
+</div>
+<ul class="tight">
+<li><b>Vì sao <code>Controller</code> không có test.</b> File nào <code>import * as vscode</code> thì chỉ nạp được bên trong VS Code. Chạy bằng <code>node --test</code> là lỗi ngay khi nạp file.</li>
+<li><b>Adapter đã có mầm.</b> <code>TerminalToken</code> nhận interface <code>EnvCollection</code> chứ không nhận <code>vscode.EnvironmentVariableCollection</code>, nên <code>terminalEnv.test.ts</code> test được. <code>TelegramHost</code> cũng là một interface. Kế hoạch này áp dụng cách đó cho cả extension.</li>
+<li><b>Observer đã có mầm, nhưng theo ba kiểu.</b> <code>AccountStore.onDidChange</code> dùng <code>vscode.EventEmitter</code>. <code>SwitchBroadcast</code>, <code>TranscriptWatcher</code> và <code>AccountsView</code> nhận callback qua constructor. Ngoài ra còn 21 chỗ gọi tay <code>this.render()</code> trong <code>Controller</code> và 20 chỗ <code>host.render()</code> trong Telegram.</li>
+<li><b>Thời gian lấy trực tiếp.</b> Code gọi <code>Date.now()</code> 27 lần và <code>setTimeout</code> 6 lần. Vì thế không test được các luồng phải chờ, ví dụ <code>restartWhenIdle</code> cứ 5 giây hỏi lại một lần.</li>
+<li><b>Có trạng thái toàn cục ẩn.</b> <code>setClaudeFallbackDir</code> và <code>setVsCodeConsoleHost</code> đặt biến ở cấp module.</li>
+<li><b>Hàng đợi tuần tự bị viết hai lần:</b> <code>switchQueue</code> trong <code>Controller</code> và <code>queue</code> trong <code>AccountStore</code>.</li>
+</ul>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Kiến trúc đích: bốn lớp</h2>
+<p>Đây là kiến trúc phân lớp “đơn giản”: chỉ bốn thư mục. Mỗi nhóm port nằm trong một file, và không dùng thư viện DI. Lớp trên gọi lớp dưới. Lớp hạ tầng hiện thực các interface (port) mà lớp ứng dụng khai báo.</p>
+
+<div class="layers">
+<div class="stack">
+<div class="ly pres"><h3>Presentation <small>giao diện</small></h3><p>Webview Accounts, status bar, đăng ký lệnh, phần hiển thị của Telegram. Lớp này biết VS Code nhưng không chứa quy tắc nghiệp vụ.</p><div class="who"><code>accountsView</code> · <code>statusBar</code> · <code>viewState</code> · <code>commands</code></div></div>
+<div class="down">↓ gọi</div>
+<div class="ly app"><h3>Application <small>ca sử dụng</small></h3><p>Đổi tài khoản, xử lý hết lượt, đọc usage, liên kết và chuyển login, restart sau switch, thêm tài khoản, Telegram. Lớp này chỉ biết domain và <b>ports</b>. Nó không import <code>vscode</code>, <code>fs</code> hay <code>child_process</code>.</p><div class="who"><code>ports.ts</code> · <code>events.ts</code> · <code>SwitchService</code> · <code>LimitService</code> · <code>UsageService</code> · <code>LoginService</code> · <code>LoginMoveService</code> · <code>RestartCoordinator</code> · <code>AccountCommands</code></div></div>
+<div class="down">↓ gọi</div>
+<div class="ly dom"><h3>Domain <small>quy tắc thuần</small></h3><p>Các kiểu <code>Account</code> và <code>Limit</code>, các hàm chọn tài khoản kế tiếp, phân tích output của <code>claude</code>, throttle, quy tắc quyền Telegram và máy trạng thái restart. Lớp này không import gì ngoài domain.</p><div class="who"><code>account</code> · <code>token</code> · <code>usage</code> · <code>login</code> · <code>transcript</code> · <code>format</code> · <code>restart</code> · <code>telegram/</code></div></div>
+</div>
+<div class="ly infra"><h3>Infrastructure <small>adapter</small></h3><p>Lớp này hiện thực các port bằng VS Code (<code>globalState</code>, secrets, settings, hộp thoại, cửa sổ, terminal), file (theo dõi transcript, tín hiệu giữa các cửa sổ, khoá, file login), tiến trình (<code>claude</code>, <code>ps</code>/<code>wmic</code>) và Telegram Bot API.</p><div class="who">↖ hiện thực port của Application, dùng kiểu của Domain</div></div>
+</div>
+
+<div class="rule-box">
+<p><b>Quy tắc phụ thuộc:</b> Presentation → Application → Domain. Infrastructure → Application (ports) và Domain. Không có chiều ngược lại.</p>
+<p>Một test kiến trúc (<code>architecture.test.ts</code>) đọc các dòng <code>import</code> trong <code>src/</code>. Test fail nếu <code>domain/</code> hoặc <code>application/</code> import <code>vscode</code>, <code>fs</code>, <code>child_process</code>, <code>os</code>, hoặc nếu chúng import <code>infrastructure/</code>.</p>
+<p><code>extension.ts</code> là <b>composition root</b>: nó tạo adapter, rồi service, rồi view, và nối chúng lại. File chỉ còn khoảng 150 dòng.</p>
+</div>
+
+<pre><code>src/
+  extension.ts            <span class="c">composition root: activate() tạo và nối mọi thứ</span>
+  domain/
+    account.ts            <span class="c">Account, Limit, health, isAvailable, pickNext, earliestReset, nameTakenBy…</span>
+    token.ts              <span class="c">normalizeToken, withToken, withoutToken, redactTokens, findSetupToken…</span>
+    usage.ts              <span class="c">UsageWindow, parseProbeOutput, parseUsageCommand, overUntil, pickBeforeLimit, briefUsage…</span>
+    login.ts              <span class="c">LoginInfo, StoredLogin, parse…, loginBlock, loginOwner (bản thuần)</span>
+    transcript.ts         <span class="c">parseTranscriptLine, turnState</span>
+    throttle.ts  format.ts
+    restart.ts            <span class="c">MỚI: máy trạng thái restart sau switch</span>
+    telegram/             <span class="c">bots, access, pairingCode, typingChat, telegramWarn, set-up steps</span>
+  application/
+    ports.ts  events.ts  serialQueue.ts
+    switchService.ts  limitService.ts  usageService.ts  loginService.ts  loginMoveService.ts
+    restartCoordinator.ts  accountCommands.ts  signInService.ts  ticker.ts
+    telegram/             <span class="c">botRegistry, setupFlow, sessionService</span>
+  infrastructure/
+    vscode/               <span class="c">state, secrets, claudeSettings, config, dialogs, windowControl, claudeTabs, terminalEnv, terminals</span>
+    claude/               <span class="c">claudeCli (usage.ts + signin.ts), screen, loginFiles, claudePath</span>
+    fs/                   <span class="c">transcriptWatcher, busySessions, switchBroadcast, fileLock</span>
+    process/              <span class="c">claudeChats</span>
+    telegram/             <span class="c">botApi, pluginInstaller</span>
+    accountStore.ts       <span class="c">AccountRepository dựng trên KeyValueStore + SecretStore</span>
+  presentation/
+    accountsView.ts  viewState.ts  statusBar.ts  commands.ts
+  test/
+    domain/  application/  infrastructure/  presentation/  architecture.test.ts
+    fakes/                <span class="c">FakeClock, InMemoryState, InMemorySecrets, FakeDialogs, FakeClaudeCli, FakeWindow…</span></code></pre>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Adapter: các port</h2>
+<p>Mỗi port là một interface khai báo trong <code>application/ports.ts</code>. Bản thật nằm trong <code>infrastructure/</code>, bản giả nằm trong <code>test/fakes/</code>. Ba quy tắc cho adapter:</p>
+<ul class="tight">
+<li><b>Adapter phải mỏng</b> (humble object): không có if/else nghiệp vụ, chỉ chuyển lời gọi sang API thật. Logic nào còn sót thì chuyển lên application hoặc domain để test được.</li>
+<li><b>Port dùng từ của ứng dụng</b>, ví dụ <code>writeToken(t)</code> và <code>clearToken()</code>, chứ không phải <code>update(ENV_KEY, …, ConfigurationTarget.Global)</code>.</li>
+<li><b>Port không trả kiểu của <code>vscode</code></b>: trả <code>Promise</code> thay cho <code>Thenable</code>, và <code>{ dispose(): void }</code> tự định nghĩa thay cho <code>vscode.Disposable</code>.</li>
+</ul>
+<div class="scroll">
+<table>
+<thead><tr><th>Port</th><th>Hàm chính</th><th>Adapter thật</th><th>Thay cho</th></tr></thead>
+<tbody>
+<tr><td><code>KeyValueStore</code></td><td><code>get</code>, <code>update</code></td><td><code>ctx.globalState</code></td><td>25 chỗ gọi <code>globalState</code> trực tiếp</td></tr>
+<tr><td><code>ExtensionState</code></td><td>getter và setter có kiểu cho 9 key: <code>lastSwitchAt</code>, <code>loginLimit</code>, <code>handPick</code>…</td><td>dựng trên <code>KeyValueStore</code></td><td>các hằng <code>*_KEY</code> và phần kiểm tra dữ liệu cũ (như <code>loginLimit()</code>)</td></tr>
+<tr><td><code>SecretStore</code></td><td><code>get</code>, <code>store</code>, <code>delete</code>, <code>onDidChange</code></td><td><code>ctx.secrets</code></td><td>token tài khoản, bot Telegram</td></tr>
+<tr><td><code>ClaudeSettings</code></td><td><code>token()</code>, <code>configDir()</code>, <code>writeToken()</code>, <code>clearToken()</code>, <code>onDidChange</code></td><td><code>claudeCode.environmentVariables</code></td><td><code>writeToken</code>, <code>settingVars</code>, một phần của <code>useClaudeLoginNow</code></td></tr>
+<tr><td><code>Config</code></td><td><code>autoSwitch</code>, <code>switchAtPercent</code>, <code>afterSwitch</code>, <code>projectsDir</code>, <code>switchLogins</code>…, <code>setAutoSwitch()</code>, <code>onDidChange</code></td><td><code>getConfiguration('claudeAccounts')</code></td><td><code>cfg()</code> và chuỗi <code>if</code> trong <code>onDidChangeConfiguration</code></td></tr>
+<tr><td><code>Dialogs</code></td><td><code>info</code>, <code>warn</code>, <code>error</code> (kèm nút bấm), <code>pick</code>, <code>input</code>, <code>progress</code></td><td><code>vscode.window.*</code></td><td>51 chỗ mở hộp thoại</td></tr>
+<tr><td><code>WindowControl</code></td><td><code>focused</code>, <code>onFocus</code>, <code>restartExtensionHost</code>, <code>reloadWindow</code>, <code>newChat</code>, <code>setContext</code>, <code>clipboard</code>, <code>openExternal</code></td><td><code>vscode.commands</code>, <code>env</code>, <code>window</code></td><td><code>restartWhenIdle</code>, <code>afterSwitch</code></td></tr>
+<tr><td><code>ClaudeCli</code></td><td><code>fetchUsage</code>, <code>fetchLoginUsage</code>, <code>loginStatus</code>, <code>signInWithRefreshToken</code>, <code>logout</code>, <code>setupToken()</code>, <code>login()</code></td><td><code>usage.ts</code> + <code>signin.ts</code> (spawn, pseudo console)</td><td>các lời gọi trực tiếp, cùng hai global ẩn</td></tr>
+<tr><td><code>LoginFiles</code></td><td><code>readStoredLogin(dir)</code>, <code>readLoginInfo()</code> (kèm stamp), <code>removeCredentials(dir)</code></td><td><code>fs</code>, thư mục <code>~/.claude</code></td><td><code>refreshLoginInfo</code>, các bước <code>fs</code> trong <code>moveLoginTo</code></td></tr>
+<tr><td><code>FileLock</code></td><td><code>tryLock</code>, <code>hold</code>, <code>unlock</code></td><td>file <code>login-move.lock</code></td><td><code>lockLoginMoves</code> và 3 hàm đi kèm</td></tr>
+<tr><td><code>CrossWindowSignal</code></td><td><code>announce(limit)</code>, <code>onOtherSwitch</code></td><td><code>SwitchBroadcast</code></td><td>callback truyền qua constructor</td></tr>
+<tr><td><code>TranscriptSource</code></td><td><code>onEvent</code>, <code>ownerOf</code>, <code>pinBeforeSwitch</code></td><td><code>TranscriptWatcher</code></td><td><code>startWatcher</code></td></tr>
+<tr><td><code>SessionActivity</code></td><td><code>working(owns)</code>, <code>stopped(owns)</code></td><td><code>BusySessions</code></td><td><code>new BusySessions()</code> trong <code>restartWhenIdle</code></td></tr>
+<tr><td><code>ClaudeChats</code> / <code>ClaudeTabs</code></td><td><code>startedBefore(since)</code>; <code>canReopen</code>, <code>reopen</code></td><td><code>claudeChats.ts</code>, <code>claudeTabs.ts</code></td><td><code>chatsOnOldAccount</code>, <code>reopenClaudeSessions</code></td></tr>
+<tr><td><code>TerminalEnv</code></td><td><code>set(token, label)</code></td><td><code>TerminalToken</code> (đã có)</td><td>giữ nguyên</td></tr>
+<tr><td><code>TelegramApi</code> / <code>Terminals</code></td><td><code>getMe</code>, <code>getUpdates</code>, <code>sendMessage</code>, <code>sendTyping</code>; <code>create</code>, <code>onClose</code>, <code>show</code></td><td><code>fetch</code>; <code>vscode.window.createTerminal</code></td><td>phần gọi ra ngoài của <code>TelegramChannel</code></td></tr>
+<tr><td><code>Clock</code></td><td><code>now()</code>, <code>setTimeout</code>, <code>clearTimeout</code>, <code>sleep</code></td><td><code>Date</code>, timer của Node</td><td>27 chỗ <code>Date.now()</code>, 6 chỗ <code>setTimeout</code></td></tr>
+<tr><td><code>Logger</code></td><td><code>info</code>, <code>warn</code>, <code>error</code>, <code>show</code></td><td><code>LogOutputChannel</code></td><td><code>this.log</code></td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Observer: sự kiện</h2>
+<p>Thêm một <code>Emitter&lt;T&gt;</code> nhỏ trong <code>application/events.ts</code>. Nó có hai hàm: <code>event(listener) → Disposable</code> và <code>fire(value)</code>. Hàm <code>event</code> có cùng dạng với <code>vscode.Event</code>, nên view dùng được như cũ.</p>
+<ul class="tight">
+<li><b>Không dùng <code>vscode.EventEmitter</code>,</b> vì nó không nạp được trong <code>node --test</code>.</li>
+<li><b><code>fire</code> chạy đồng bộ,</b> gọi listener theo thứ tự đăng ký. Listener nào ném lỗi thì emitter bắt lỗi và ghi log, các listener còn lại vẫn chạy.</li>
+<li><b>Sự kiện chỉ báo rằng một việc đã xong.</b> Việc nào cần đúng thứ tự hoặc phải chờ thì vẫn gọi trực tiếp. Có ba việc như vậy. Một là chuỗi các bước của một lần switch: ghi token, rồi <code>noteSwitch</code>, rồi <code>announce</code>. Hai là <code>tick</code>: đọc login, rồi trả lại lượt, rồi switch trước giới hạn. Ba là <code>telegram.markReopen()</code>: phải chờ hàm này xong rồi mới reload cửa sổ.</li>
+</ul>
+<div class="scroll">
+<table>
+<thead><tr><th>Sự kiện</th><th>Bên phát (subject)</th><th>Bên nghe (observer)</th><th>Thay cho</th></tr></thead>
+<tbody>
+<tr><td><code>accountsChanged</code></td><td><code>AccountStore</code></td><td><code>RenderScheduler</code>; <code>TerminalSync</code> (tên trong hover); <code>LoginService</code> (tự liên kết sau khi đổi tên)</td><td><code>store.onDidChange</code> dùng <code>vscode.EventEmitter</code></td></tr>
+<tr><td><code>accountSwitched</code> <small>{from, to, reason, limit, byHand, notice}</small></td><td><code>SwitchService</code></td><td><code>RestartCoordinator</code> (báo các cửa sổ khác, chờ rồi restart, hoặc thông báo); <code>TerminalSync</code>; <code>RenderScheduler</code></td><td><code>afterSwitch()</code> gọi ở cuối <code>switchToNow</code> và <code>useClaudeLoginNow</code></td></tr>
+<tr><td><code>switchingChanged</code></td><td><code>SwitchService</code></td><td><code>RenderScheduler</code></td><td><code>switchingTo</code> rồi gọi <code>render()</code></td></tr>
+<tr><td><code>transcriptEvent</code></td><td><code>TranscriptSource</code></td><td><code>LimitService</code> (đưa vào hàng đợi switch)</td><td>callback <code>onEvent</code></td></tr>
+<tr><td><code>usageUpdated</code>, <code>usageChecking</code></td><td><code>UsageService</code></td><td><code>RenderScheduler</code>; <code>LoginMoveService</code> (chờ các lần check xong)</td><td>tập <code>usageChecking</code>, vòng chờ 250 ms trong <code>usageChecksDone</code></td></tr>
+<tr><td><code>loginChanged</code></td><td><code>LoginService</code></td><td><code>RenderScheduler</code></td><td><code>loginInfo</code> rồi gọi <code>render()</code></td></tr>
+<tr><td><code>otherWindowSwitched</code></td><td><code>CrossWindowSignal</code></td><td><code>RestartCoordinator</code></td><td>callback truyền qua constructor</td></tr>
+<tr><td><code>configChanged</code> <small>{key}</small></td><td><code>Config</code>, <code>ClaudeSettings</code></td><td><code>SwitchService.refreshCurrent</code>, khởi động lại watcher, <code>TerminalSync</code>, <code>RenderScheduler</code></td><td>chuỗi <code>if</code> trong <code>onDidChangeConfiguration</code></td></tr>
+<tr><td><code>telegramChanged</code></td><td>các service Telegram</td><td><code>RenderScheduler</code></td><td>20 chỗ <code>host.render()</code></td></tr>
+</tbody>
+</table>
+</div>
+<p class="note"><code>RenderScheduler</code> là một observer duy nhất, nghe mọi sự kiện “trạng thái đổi”. Mỗi microtask nó chỉ vẽ lại một lần: view, status bar và context. Nó thay cho 41 lời gọi tay.</p>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Đề xuất thêm design pattern</h2>
+<p>Mình chỉ đề xuất pattern ở chỗ đang có vấn đề cụ thể. Hai thẻ đỏ là bắt buộc để làm được Adapter và test.</p>
+<div class="cards">
+<article class="card must"><div class="hd"><h3>Composition Root + DI qua constructor</h3><span class="tag must">Bắt buộc</span></div>
+<p>Service nhận port qua constructor. <code>extension.ts</code> chỉ tạo object và nối chúng. Đây là điều kiện để thay adapter thật bằng fake khi test.</p>
+<p class="note">Không dùng thư viện DI (inversify, tsyringe). Chúng cần decorator và <code>reflect-metadata</code>, làm vsix nặng hơn, mà extension chỉ có khoảng 30 object.</p></article>
+
+<article class="card must"><div class="hd"><h3>State machine</h3><span class="tag must">Bắt buộc</span></div>
+<p><code>restartWhenIdle</code> giữ trạng thái trong 5 biến (<code>restartTimer</code>, <code>restartForLimit</code>, <code>restartSince</code>, <code>restartHere</code>, <code>escalate</code>) và tự gọi lại qua <code>setTimeout</code>. Đây là chỗ dễ sinh vòng restart nhất.</p>
+<p>Đề xuất chuyển thành <code>RestartState = idle | waiting | reopening | escalated | restarting</code> và hàm thuần <code>next(state, input) → {state, effects}</code> trong <code>domain/restart.ts</code>. Khi đó test được mọi nhánh mà không cần timer. Luồng set-up Telegram cũng nên làm theo cách này.</p></article>
+
+<article class="card"><div class="hd"><h3>Command</h3><span class="tag">Nên làm</span></div>
+<p>Một <code>CommandRegistry</code> giữ bảng <code>id → handler</code> cho hơn 30 lệnh. Bảng này gộp cả tin nhắn từ webview (<code>ViewMessage</code>, và <code>TelegramAction</code> đang xử lý bằng <code>switch</code> trong <code>act()</code>). Phần try/catch, ghi log và báo lỗi viết ở một chỗ (giống <code>reg()</code> hiện nay). Test chỉ cần gọi handler.</p></article>
+
+<article class="card"><div class="hd"><h3>Strategy</h3><span class="tag">Nên làm</span></div>
+<p>Mỗi chế độ <code>afterSwitch</code> (<code>notify</code>, <code>restartClaude</code>, <code>restartExtensions</code>, <code>reloadWindow</code>) thành một strategy. Chúng thay cho các <code>if (mode === …)</code> đang nằm rải ở ba hàm. Cách đọc usage (<code>UsageVia</code>: qua token hay qua login) và nguồn token khi thêm tài khoản cũng là chỗ hợp với Strategy.</p></article>
+
+<article class="card"><div class="hd"><h3>Repository</h3><span class="tag">Nên làm</span></div>
+<p><code>AccountStore</code> vốn đã là một repository. Thêm <code>UsageRepository</code> (key <code>USAGE_KEY</code>) và <code>ExtensionState</code> có kiểu cho 9 key còn lại. Phần kiểm tra dữ liệu cũ khi đọc được gom về một chỗ.</p></article>
+
+<article class="card"><div class="hd"><h3>Presenter</h3><span class="tag">Nên làm</span></div>
+<p><code>render()</code> hiện có khoảng 65 dòng if/else để dựng text và tooltip cho status bar. Đề xuất tách thành hàm thuần <code>statusBarModel(state) → {text, tooltip, warning, hidden}</code>. Adapter chỉ gán kết quả vào <code>StatusBarItem</code>. Khi đó test được đúng chuỗi người dùng thấy.</p></article>
+
+<article class="card"><div class="hd"><h3>SerialQueue</h3><span class="tag">Nhỏ</span></div>
+<p>Một class nhỏ thay cho cả <code>queued()</code> trong <code>Controller</code> lẫn <code>mutate()</code> trong <code>AccountStore</code>. Có test riêng cho trường hợp một việc ném lỗi mà hàng đợi vẫn chạy tiếp.</p></article>
+</div>
+<p class="note" style="margin-top:14px"><b>Không đề xuất:</b> Singleton (trái lại, nên bỏ hai global ẩn ở <code>claudePath</code> và <code>signin</code>). Cũng không đề xuất event bus toàn cục dùng tên sự kiện dạng chuỗi, vì mất kiểu và khó lần ra ai phát ai nghe; mỗi subject nên có emitter có kiểu riêng. Abstract Factory và Mediator chưa có chỗ nào cần.</p>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Test</h2>
+<p>Vẫn dùng <code>node:test</code> và <code>assert</code> như hiện nay, không thêm package. Script test sẽ đổi thành <code>node --test "out/test/**/*.test.js"</code>. Coverage dùng <code>--experimental-test-coverage</code>, có sẵn trong Node 24. Mục tiêu: domain ít nhất 90% số dòng, application ít nhất 80%. Infrastructure và presentation không đặt mục tiêu, vì adapter mỏng.</p>
+<div class="scroll">
+<table>
+<thead><tr><th>Loại test</th><th>Đối tượng</th><th>Cách làm</th></tr></thead>
+<tbody>
+<tr><td>Unit cho domain</td><td>hàm thuần</td><td>116 test cũ đi theo file (chỉ đổi đường dẫn import). Thêm test cho máy trạng thái restart, <code>statusBarModel</code>, <code>loginOwner</code> và <code>ownsCwd</code>.</td></tr>
+<tr><td>Unit cho application</td><td>service</td><td>Dựng service với fake và dùng <code>FakeClock</code> để tua thời gian. Các JSDoc hiện có mô tả hành vi rất kỹ, nên dùng luôn làm đặc tả. Kịch bản ở dưới.</td></tr>
+<tr><td>Tích hợp cho adapter</td><td>adapter file và tiến trình</td><td>Dùng thư mục tạm và một <code>claude</code> giả, giống <code>loginMove.test.ts</code>. Áp dụng cho <code>FileLock</code> (giả hai cửa sổ), <code>LoginFiles</code>, <code>SwitchBroadcast</code>, <code>TranscriptWatcher</code>, <code>ClaudeCli</code>.</td></tr>
+<tr><td>Contract</td><td>port với fake</td><td>Chạy cùng một bộ test cho adapter thật và fake, ở những port mà adapter thật chạy được ngoài VS Code. Mục đích là giữ fake đúng với bản thật.</td></tr>
+<tr><td>Kiến trúc</td><td>import</td><td><code>architecture.test.ts</code> kiểm tra quy tắc phụ thuộc giữa các lớp.</td></tr>
+<tr><td>Smoke trong VS Code</td><td>adapter VS Code</td><td>Tuỳ chọn, chạy bằng <code>@vscode/test-electron</code>. Xem câu hỏi 2.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 style="margin-top:22px">Kịch bản chính cho lớp application</h3>
+<div class="sc">
+<section><h3>LimitService</h3><ul>
+<li>Tài khoản đang dùng hết lượt và auto-switch đang bật: đổi sang tài khoản kế tiếp, ghi token, phát <code>accountSwitched</code> với <code>limit = true</code>.</li>
+<li>Hai session cùng báo một giới hạn: chỉ đổi một lần (kiểm tra twin).</li>
+<li>Lỗi xảy ra trước lần đổi gần nhất và file chưa được pin: bỏ qua.</li>
+<li>Auto-switch tắt: hiện một cảnh báo. Bấm <em>Switch Account</em> thì đổi với <code>limit = true</code>.</li>
+<li>Token bị từ chối: ghi <code>authFailedAt</code> đúng một lần, và đổi nếu <code>switchOnAuthError</code> bật.</li>
+<li>Session chạy trên Claude Code login: ghi <code>loginLimit</code>, và ghi cả giới hạn cho tài khoản liên kết.</li>
+<li><code>restoreLimits</code>: nếu tài khoản đang dùng còn bị chặn thì quay về tài khoản vừa có lượt lại. Nếu không thì chỉ thông báo.</li>
+<li><code>switchBeforeLimit</code>: không đổi trong 5 phút sau lần đổi trước. Tài khoản được chọn tay khi đã quá % thì giữ đến khi reset. Không có tài khoản nào để đổi thì chỉ log một lần.</li>
+</ul></section>
+<section><h3>SwitchService</h3><ul>
+<li>Hai lỗi đến cùng lúc: các lần switch chạy lần lượt, không chồng lên nhau.</li>
+<li>Tài khoản bị xoá trong lúc switch đang chờ trong hàng: trả <code>false</code>.</li>
+<li>Không có token và cũng không có login lưu: hiện đúng một trong ba thông báo.</li>
+<li><code>useClaudeLogin</code> khi setting của workspace vẫn đặt token: hiện cảnh báo và trả <code>false</code>.</li>
+<li>Chọn tay một tài khoản đã quá <code>switchAtPercent</code>: ghi <code>handPick</code>.</li>
+</ul></section>
+<section><h3>LoginMoveService <small>(rủi ro cao nhất)</small></h3><ul>
+<li>Cửa sổ khác đang giữ khoá: dùng token, không đụng vào <code>/login</code>.</li>
+<li><code>/login</code> đang giữ login của một tài khoản không có trong danh sách: cảnh báo và không thay.</li>
+<li>Lần chuyển thứ hai lỗi: trả login cũ về <code>/login</code>, và tài khoản đã cất login khôi phục đúng như trước.</li>
+<li>Một session khác vừa làm mới login trong lúc chuyển: thử lại một lần với login mới.</li>
+<li>Khoá cũ hơn 4 phút: cửa sổ này được lấy khoá.</li>
+</ul></section>
+<section><h3>RestartCoordinator</h3><ul>
+<li>Claude đang trả lời: chờ, hiện “Switch queued” và chưa restart.</li>
+<li><code>afterSwitch</code> được đổi sang <code>notify</code> trong lúc chờ: huỷ restart.</li>
+<li><code>restartClaude</code> mà vẫn còn chat ở side bar: chuyển sang <code>restartExtensions</code>.</li>
+<li>Có session dừng vì hết lượt và chế độ là <code>restartClaude</code>: dùng <code>restartExtensions</code>.</li>
+<li><code>reloadWindow</code>: gọi <code>markReopen()</code> của Telegram trước khi reload.</li>
+<li>Cửa sổ khác vừa đổi: restart ở cửa sổ này nhưng không báo lại cho các cửa sổ khác.</li>
+</ul></section>
+<section><h3>UsageService</h3><ul>
+<li>Không check sớm hơn mức <code>throttle</code> cho phép, kể cả khi bấm nút refresh liên tục.</li>
+<li>Chạy tối đa 4 lần check cùng lúc. Kiểm tra cả trường hợp <code>force</code> và <code>onlyId</code>.</li>
+<li>Không check login của tài khoản đang được chuyển.</li>
+</ul></section>
+<section><h3>Observer và presentation</h3><ul>
+<li><code>Emitter</code>: gọi đúng thứ tự, <code>dispose</code> gỡ được listener, một listener lỗi không chặn các listener khác.</li>
+<li><code>RenderScheduler</code>: 10 sự kiện liên tiếp chỉ gây một lần render.</li>
+<li><code>statusBarModel</code>: các trường hợp đang dùng tài khoản, dùng login, token lạ, đang switch, dùng từ 90% trở lên, và auto-switch tắt.</li>
+<li><code>CommandRegistry</code>: chuyển đúng lệnh đến handler, bắt lỗi và hiện thông báo.</li>
+</ul></section>
+</div>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Các bước</h2>
+<p>Tổng cộng khoảng 13 đến 15 PR. Mỗi PR phải giữ test xanh và không thay đổi gì mà người dùng thấy được. Code được chuyển nguyên văn trước, sửa sau, để diff dễ đọc.</p>
+<ol class="steps">
+<li>
+<h3>0. Chuẩn bị <span class="sz">S</span></h3>
+<ul>
+<li>Commit phần Telegram đang làm dở (5 file). Sau đó tạo nhánh <code>refactor/layers</code>.</li>
+<li>Viết checklist kiểm tra tay, khoảng 10 thao tác. Ví dụ: thêm tài khoản bằng trình duyệt, đổi tay, <em>Mark Limited and Switch</em>, dùng Claude Code login, chuyển login lưu vào <code>/login</code>, refresh usage, mở hai cửa sổ cùng lúc, thử từng chế độ <code>afterSwitch</code>, và Telegram start, stop, đổi bot.</li>
+<li>Đổi script test sang dạng <code>out/test/**/*.test.js</code>. Tạo thư mục <code>src/test/fakes/</code>.</li>
+<li>Thêm <code>architecture.test.ts</code> ở chế độ chỉ báo cáo: liệt kê vi phạm nhưng chưa fail.</li>
+</ul>
+<p class="done"><b>Xong khi:</b> 116 test xanh, nhánh sạch, và đã có checklist.</p>
+</li>
+<li>
+<h3>1. Lớp Domain <span class="sz">M · 1 PR</span></h3>
+<ul>
+<li>Tách <code>core.ts</code> (790 dòng) thành <code>domain/account</code>, <code>token</code>, <code>usage</code>, <code>login</code>, <code>transcript</code> và <code>format</code>. Chuyển <code>throttle.ts</code> sang domain.</li>
+<li>Đưa phần thuần của <code>busy.ts</code> (<code>turnState</code>) và <code>telegramSetup.ts</code> (bots, access, pairing, <code>typingChat</code>, <code>telegramWarn</code>) vào domain.</li>
+<li>Đưa các hàm vốn thuần trong <code>Controller</code> ra domain, nhận trạng thái qua tham số: <code>loginOwner</code>, <code>usesLogin</code>, <code>loginIsInMain</code>, <code>ownsCwd</code>, <code>chosenSource</code>.</li>
+</ul>
+<p class="done"><b>Xong khi:</b> <code>domain/</code> chỉ import trong domain, và test kiến trúc bật chế độ fail cho <code>domain/</code>. Các test cũ đã chuyển sang <code>test/domain/</code>, có thêm test cho các hàm mới đưa ra.</p>
+</li>
+<li>
+<h3>2. Ports và Adapter <span class="sz">L · 2 PR</span></h3>
+<ul>
+<li>Viết <code>application/ports.ts</code> theo bảng ở trên, và viết các fake trong <code>test/fakes/</code>.</li>
+<li>Bọc code hiện có thành adapter: <code>usage.ts</code> và <code>signin.ts</code> thành <code>ClaudeCli</code>. <code>AccountStore</code> nhận <code>KeyValueStore</code> và <code>SecretStore</code>. Thêm <code>ExtensionState</code>, <code>ClaudeSettings</code>, <code>Config</code>, <code>Dialogs</code>, <code>WindowControl</code>, <code>Clock</code>, <code>Logger</code>, <code>FileLock</code>, <code>LoginFiles</code>.</li>
+<li>Bỏ hai global ẩn: chúng thành cấu hình của adapter <code>ClaudeCli</code>.</li>
+<li><code>Controller</code> vẫn còn nhưng nhận adapter qua constructor thay vì gọi <code>vscode</code> trực tiếp. Đây là bước đệm theo kiểu strangler.</li>
+</ul>
+<p class="done"><b>Xong khi:</b> <code>Controller</code> không còn gọi trực tiếp <code>vscode.window.show*</code>, <code>globalState</code>, <code>getConfiguration</code> hay <code>fs.*</code>. Đã có test tích hợp cho <code>FileLock</code>, <code>LoginFiles</code>, <code>ClaudeCli</code>, và test cho <code>AccountStore</code> chạy trên fake.</p>
+</li>
+<li>
+<h3>3. Observer <span class="sz">M · 1 PR</span></h3>
+<ul>
+<li>Viết <code>Emitter&lt;T&gt;</code>. <code>AccountStore</code> chuyển sang dùng emitter này.</li>
+<li><code>TranscriptWatcher</code> và <code>SwitchBroadcast</code> phát sự kiện thay vì nhận callback qua constructor.</li>
+<li><code>RenderScheduler</code> thay 21 lời gọi <code>this.render()</code>. <code>TerminalSync</code> thay các lời gọi <code>syncTerminal()</code>.</li>
+</ul>
+<p class="done"><b>Xong khi:</b> <code>Controller</code> không còn gọi <code>render()</code> trực tiếp. Đã có test cho <code>Emitter</code>, <code>RenderScheduler</code> và <code>TerminalSync</code>.</p>
+</li>
+<li class="risk">
+<h3>4. Tách <code>Controller</code> thành các service <span class="sz">L · 7 PR</span></h3>
+<p>Tách theo thứ tự, phần ít phụ thuộc làm trước. Mỗi PR gồm bốn việc: chuyển code nguyên văn, đổi <code>this.x</code> thành phụ thuộc được truyền vào, viết test kịch bản, kiểm tra tay phần liên quan trong checklist.</p>
+<ul>
+<li><b>4a</b> <code>UsageService</code>: <code>refreshUsage</code>, <code>usageEntries</code>, <code>dropUsageLogin</code>, tìm và gộp tài khoản trùng.</li>
+<li><b>4b</b> <code>LoginService</code>: <code>loginInfo</code>, <code>mainLogin</code>, plan của từng login, <code>syncLoginAccount</code>, <code>autoLinkLogin</code>.</li>
+<li><b>4c</b> <code>SwitchService</code> và <code>SerialQueue</code>: <code>switchTo</code>, <code>switchAway</code>, <code>useClaudeLogin</code>, <code>noteSwitch</code>. Service này phát <code>accountSwitched</code>.</li>
+<li><b>4d</b> <code>LimitService</code>: <code>onTranscriptEvent</code>, <code>restoreLimits</code>, <code>switchBeforeLimit</code>.</li>
+<li><b>4e</b> <code>LoginMoveService</code>: <code>moveLoginTo</code>, <code>moveLogin</code> và khoá. <b>Viết test rollback trước khi chuyển code.</b></li>
+<li><b>4f</b> <code>RestartCoordinator</code>: máy trạng thái <code>domain/restart.ts</code> và các strategy <code>afterSwitch</code>.</li>
+<li><b>4g</b> <code>AccountCommands</code> và <code>SignInService</code>: thêm tài khoản, đăng nhập, import, đổi tên, xoá, <code>usageSignIn</code> và <code>usageSignOut</code>, xử lý login cũ của bản 0.5.3 và 0.5.4.</li>
+</ul>
+<p class="done"><b>Xong khi:</b> class <code>Controller</code> không còn, <code>extension.ts</code> chỉ còn là composition root, và lớp application đạt ít nhất 80% coverage.</p>
+</li>
+<li>
+<h3>5. Presentation <span class="sz">M · 1 PR</span></h3>
+<ul>
+<li>Chuyển <code>view.ts</code> thành <code>presentation/accountsView.ts</code>. Tách <code>viewState()</code> thành hàm thuần trong <code>presentation/viewState.ts</code>.</li>
+<li>Status bar tách thành hàm thuần <code>statusBarModel()</code> và một adapter.</li>
+<li>Thêm <code>CommandRegistry</code> chứa các lệnh và tin nhắn từ webview.</li>
+</ul>
+<p class="done"><b>Xong khi:</b> đã có test cho <code>statusBarModel</code>, <code>viewState</code> và <code>CommandRegistry</code>, và toàn bộ checklist kiểm tra tay đều qua.</p>
+</li>
+<li>
+<h3>6. Telegram <span class="sz">L · 2 PR</span></h3>
+<ul>
+<li>Chỉ làm khi phần Telegram đang phát triển đã ổn định.</li>
+<li>Tách <code>TelegramChannel</code> thành năm phần: <code>BotRegistry</code> (bot lưu trong SecretStorage), <code>SetupFlow</code> (máy trạng thái), <code>SessionService</code> (terminal, start, close, restart theo tài khoản mới), <code>PluginInstaller</code> (Bun và plugin), <code>TypingIndicator</code>.</li>
+<li>Bỏ <code>TelegramHost</code>. Thay vào đó dùng sự kiện và port; <code>accountLabel</code> lấy từ <code>SwitchService</code>.</li>
+</ul>
+<p class="done"><b>Xong khi:</b> đã có test cho luồng set-up, đổi bot, phiên chạy lại sau switch và chỉ báo typing, và không còn lời gọi <code>host.render()</code> nào.</p>
+</li>
+<li>
+<h3>7. Dọn dẹp <span class="sz">S</span></h3>
+<ul>
+<li>Bật chế độ fail của test kiến trúc cho toàn bộ code. Thêm script <code>test:coverage</code>. Xoá các file trung gian còn lại.</li>
+<li>Cập nhật tên hàm trong <code>docs/logic-flow.html</code>, và thêm phần mô tả cấu trúc thư mục vào README.</li>
+<li>Chạy lại toàn bộ checklist, đóng gói vsix và cài thử.</li>
+</ul>
+</li>
+</ol>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Rủi ro</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Rủi ro</th><th>Hậu quả</th><th>Cách giảm</th></tr></thead>
+<tbody>
+<tr><td>Chuyển login sai</td><td>Mỗi refresh token chỉ dùng được một lần. Nếu chuyển sai, người dùng bị đăng xuất khỏi Claude Code.</td><td>Làm riêng ở bước 4e. Viết test rollback trước khi chuyển code. Kiểm tra tay bằng tài khoản phụ.</td></tr>
+<tr><td>Thứ tự các bước bị đổi</td><td>Restart chạy trước khi ghi token xong, hoặc ghi tín hiệu cho cửa sổ khác bị cắt ngang.</td><td>Ba việc cần thứ tự (đã liệt kê ở phần Observer) vẫn gọi trực tiếp. Sự kiện chỉ phát khi việc đã xong.</td></tr>
+<tr><td>Vòng lặp restart</td><td>Cửa sổ restart liên tục.</td><td>Giữ quy tắc so với <code>lastSwitchAt</code>. Có test “lỗi cũ hơn lần đổi gần nhất thì bỏ qua” và test cho máy trạng thái restart.</td></tr>
+<tr><td>Xung đột với phần Telegram đang làm</td><td>Merge khó.</td><td>Commit ở bước 0. Telegram để đến bước 6.</td></tr>
+<tr><td>Trừu tượng quá mức</td><td>Code mới khó đọc hơn code cũ.</td><td>Chỉ bốn lớp, chỉ tạo port khi có chỗ dùng thật, không dùng thư viện DI, adapter mỏng. Giữ nguyên JSDoc hiện có khi chuyển code.</td></tr>
+<tr><td>Fake khác với bản thật</td><td>Test xanh nhưng extension vẫn hỏng.</td><td>Có contract test ở những port chạy được ngoài VS Code, và kiểm tra tay theo checklist sau mỗi bước 4x.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Cần bạn quyết</h2>
+<div class="ask"><b>1. Có commit phần Telegram đang làm trước khi bắt đầu không?</b><p>Mình đề xuất có. Nếu không, bước 0 và bước 1 sẽ đụng vào <code>telegramSetup.ts</code> và <code>extension.ts</code> trong lúc hai file này đang thay đổi.</p></div>
+<div class="ask"><b>2. Có thêm smoke test chạy trong VS Code thật (<code>@vscode/test-electron</code>) không?</b><p>Mình đề xuất chưa. Adapter VS Code được giữ mỏng, nên kiểm tra tay theo checklist là đủ. Có thể xem lại sau bước 5. Đổi lại, cách này thêm một dev dependency, phải tải VS Code về khi chạy test, và chạy chậm hơn.</p></div>
+<div class="ask"><b>3. Phát hành thế nào?</b><p>Mình đề xuất làm trên nhánh <code>refactor/layers</code> và phát hành bản 0.6.0 sau bước 5. Người dùng không thấy gì thay đổi. Phần Telegram (bước 6) phát hành ở bản sau.</p></div>
+<div class="ask"><b>4. Áp dụng bao nhiêu pattern?</b><p>Mình đề xuất làm cả bảy pattern ở trên. Nếu muốn gọn, ba pattern nên giữ là Composition Root, State machine cho restart và Command. Strategy, Presenter và Repository có thể để sau.</p></div>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap"><p>claude-auto-switcher · kế hoạch refactor kiến trúc</p></div>
+</footer>
+
+</body>
+</html>
