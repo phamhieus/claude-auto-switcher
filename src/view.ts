@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { Account, formatTime, health, Health, isLimited, Limit, limitLabel, limitWindowMs, loginCanMove, usageLabel, UsageWindow } from './core';
+import type { TelegramView } from './telegram';
 import type { UsageVia } from './throttle';
 
 export interface SignInState {
@@ -59,6 +60,8 @@ export interface ViewState {
   plans: Record<string, string | undefined>;
   /** The plan of the login in /login, where known. */
   loginPlan?: string;
+  /** The Telegram bot and its Claude session. */
+  telegram?: TelegramView;
 }
 
 /** The usage windows still current: a window whose reset time has passed is back at 0%. */
@@ -187,6 +190,9 @@ const COMMANDS: Record<string, string> = {
   usageSignIn: 'claudeAccounts.usageSignIn',
   usageSignOut: 'claudeAccounts.usageSignOut',
   loginForRemote: 'claudeAccounts.loginForRemote',
+  telegram: 'claudeAccounts.telegram',
+  telegramConnect: 'claudeAccounts.telegramConnect',
+  telegramOpen: 'claudeAccounts.telegramOpen',
 };
 
 /** Add account with the way to get the token chosen in the view's Add account popup. */
@@ -274,6 +280,7 @@ export class AccountsView implements vscode.WebviewViewProvider {
       version: s.version,
       switching: s.switching ?? null,
       loginPlan: s.loginPlan ?? null,
+      telegram: s.telegram ?? null,
       loginLimit: s.loginBlock
         ? {
             until: s.loginBlock.until,

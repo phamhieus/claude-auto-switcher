@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Code qua Telegram</title>
+<meta name="claude:search" content="Hướng dẫn nối Telegram với một phiên Claude Code đang chạy trong terminal bằng plugin telegram của tính năng Channels. Có sơ đồ Telegram, plugin và terminal, bảng ai thấy gì ở mỗi bên, các bước cài đặt kèm nút Copy, lệnh claude-tg giữ token riêng cho một phiên, cách duyệt quyền bằng nút Allow và Deny, giới hạn và lưu ý bảo mật. Trang tài liệu kỹ thuật, nền trắng, chữ serif.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600;7..72,700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical how-to, calm and exact
+   IDEA a scientific plate: one labelled specimen (the message path phone to terminal) with its parts keyed by colour
+   PICTURE Telegram, the plugin and the terminal wired in a row; rows keyed carmine (your message) and prussian (Claude's reply)
+   COLOUR white ground, ink #10131a, carmine #c1121f, prussian #0b4f8a; night #0f1217
+   TYPE Literata 600 display + Literata text, system mono for commands
+   LAYOUT laptop: title across, figure two-thirds with ruled checklist column right; phone: title, figure stacked, checklist */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e8ebf1);--mut:light-dark(#4b5263,#a7afbd);--rule:light-dark(#d8dce3,#2b313b);--soft:light-dark(#f4f6f9,#171b22);--car:light-dark(#c1121f,#ff6b72);--pr:light-dark(#0b4f8a,#79b4f2);--carS:light-dark(#fbe9ea,#2a1619);--prS:light-dark(#e7f0f8,#13212f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Literata,Georgia,"Times New Roman",serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(34px,5vw,50px);line-height:1.05;letter-spacing:-.02em;font-weight:600;margin:0 0 14px;text-wrap:balance}
+h2{font-size:clamp(24px,3vw,30px);line-height:1.15;letter-spacing:-.01em;font-weight:600;margin:0 0 12px;text-wrap:balance}
+h3{font-size:17px;font-weight:700;margin:0 0 4px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:19px;max-width:64ch}
+code,.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.86em}
+code{background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+a{color:var(--pr)}
+.scroll{overflow-x:auto}
+nav.scroll{display:flex;gap:6px 22px;margin-top:20px;padding-top:14px;border-top:1px solid var(--rule);font-size:15px}
+nav.scroll a{flex:none;text-decoration:none;padding:8px 0}
+nav.scroll a:hover{text-decoration:underline}
+.plate{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:clamp(20px,3vw,44px)}
+.fig{border-top:2px solid var(--ink);padding-top:22px;margin:0}
+.cap{font-size:14px;color:var(--mut);margin:14px 0 0;max-width:none}
+.map{display:grid;grid-template-columns:minmax(0,1.25fr) 30px minmax(0,.9fr) 30px minmax(0,1.25fr);align-items:center}
+.node{border:1.5px solid var(--ink);border-radius:8px;background:var(--bg);overflow:hidden}
+.node .hd{padding:10px 14px;border-bottom:1px solid var(--rule)}
+.node .big{font-weight:700;font-size:18px;margin:0;line-height:1.2}
+.node .k{font-size:14px;color:var(--mut);margin:2px 0 0;line-height:1.4}
+.node.mid{padding:12px 14px;border-style:dashed}
+.prompt{display:block;margin:8px 0 0;padding:6px 8px;background:var(--ink);color:var(--bg);border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:13px;overflow-wrap:anywhere}
+.row{display:grid;grid-template-columns:6px minmax(0,1fr);gap:10px;padding:8px 14px 8px 10px;border-bottom:1px solid var(--rule);font-size:15px;line-height:1.35}
+.row:last-child{border-bottom:0}
+.row i{border-radius:3px;background:var(--mut)}
+.row.c i{background:var(--car)}.row.c{background:var(--carS)}
+.row.q i{background:var(--pr)}.row.q{background:var(--prS)}
+.row small{display:block;font-size:13.5px;color:var(--mut)}
+.wire{height:2px;background:var(--ink);position:relative}
+.wire::before,.wire::after{content:"";position:absolute;top:-4px;width:10px;height:10px;border-radius:50%;background:var(--ink)}
+.wire::before{left:-5px}.wire::after{right:-5px}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mut);margin-top:16px}
+.key span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+.side{border-top:2px solid var(--ink);padding-top:18px;display:flex;flex-direction:column}
+.side h2{font-size:20px;margin-bottom:2px}
+.side .note{margin-bottom:4px}
+.side ol{list-style:none;margin:0;padding:0;counter-reset:s;flex:1;display:flex;flex-direction:column}
+.side li{counter-increment:s;padding:12px 0 12px 34px;border-bottom:1px solid var(--rule);position:relative;font-size:15.5px;line-height:1.45;flex:1}
+.side li::before{content:counter(s);position:absolute;left:0;top:11px;width:24px;height:24px;border-radius:50%;border:1.5px solid var(--ink);display:grid;place-items:center;font-size:13px;font-weight:700}
+.side li b{display:block;font-size:16px}
+.ok{font-weight:600;color:var(--pr)}
+pre.code{margin:8px 0;padding:12px;background:var(--soft);border:1px solid var(--rule);border-radius:6px;overflow-x:auto;font:13.5px/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;white-space:pre}
+.doc{border-top:1px solid var(--rule)}
+.sec{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,3vw,44px);align-items:start}
+.sec.one{grid-template-columns:minmax(0,1fr)}
+.steps{margin:0;padding:0;list-style:none;display:grid;gap:16px}
+.steps li{border-left:3px solid var(--pr);padding:2px 0 2px 14px}
+.steps.n{counter-reset:n}
+.steps.n li{counter-increment:n}
+.steps.n h3::before{content:"Bước " counter(n) ". ";color:var(--pr)}
+.cmd{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--rule);border-radius:6px;padding:4px 4px 4px 12px;margin:8px 0;background:var(--soft)}
+.cmd code{background:none;padding:0;font-size:15px}
+.copy{flex:none;font:600 14px/1 Literata,Georgia,serif;min-height:40px;min-width:72px;padding:0 12px;border:1.5px solid var(--ink);border-radius:5px;background:var(--bg);color:var(--ink);cursor:pointer}
+.copy:hover{background:var(--ink);color:var(--bg)}
+.copy:focus-visible{outline:3px solid var(--pr);outline-offset:2px}
+.warn{border:1.5px solid var(--car);background:var(--carS);border-radius:6px;padding:12px 14px;font-size:15.5px;margin:12px 0}
+.warn b{color:var(--car)}
+.tip{border:1.5px solid var(--pr);background:var(--prS);border-radius:6px;padding:12px 14px;font-size:15.5px;margin:12px 0}
+ul.plain{margin:0;padding-left:20px;display:grid;gap:8px}
+table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.45}
+th{text-align:left;font-weight:700;border-bottom:2px solid var(--ink);padding:8px 10px 8px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--rule);padding:10px 10px 10px 0;vertical-align:top}
+.note{font-size:15px;color:var(--mut)}
+footer{font-size:14px;color:var(--mut);border-top:1px solid var(--rule)}
+footer p{max-width:none;margin:0}
+@media(max-width:900px){.plate{grid-template-columns:minmax(0,1fr)}.sec{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){
+.map{grid-template-columns:minmax(0,1fr)}
+.wire{width:2px;height:28px;margin:0 auto}
+.wire::before{left:-4px;top:-5px}.wire::after{right:auto;left:-4px;top:auto;bottom:-5px}
+table{font-size:14px}
+.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}
+.stack td{display:block;border:0;padding:3px 0}
+.stack td::before{content:attr(data-l);display:block;font-size:13px;color:var(--mut)}
+.stack td:first-child{font-weight:700}
+}
+@media(prefers-reduced-motion:no-preference){.copy{transition:background .15s,color .15s}}
+</style>
+</head>
+<body>
+<header class="band">
+<div class="wrap">
+<h1>Nhắn Telegram vào phiên Claude Code đang chạy</h1>
+<p class="lead">Plugin <code>telegram</code> của Claude Code (tính năng Channels, đang research preview) nối một bot Telegram vào phiên <code>claude</code> đang mở trong terminal. Nhắn bot thì tin vào phiên đó, Claude trả lời trong Telegram, và bạn bấm Allow hoặc Deny ngay trên điện thoại. Đây không phải bản sao hai màn hình: terminal không hiện chữ trả lời, và bot chỉ chạy khi phiên còn mở.</p>
+<nav class="scroll" aria-label="Các phần">
+<a href="#cach">Cách hoạt động</a><a href="#chuan-bi">Chuẩn bị</a><a href="#cai-dat">Cài đặt</a><a href="#xin-quyen">Duyệt quyền</a><a href="#gioi-han">Giới hạn</a><a href="#bao-mat">Bảo mật</a>
+</nav>
+</div>
+</header>
+
+<section class="band" style="padding-top:0">
+<div class="wrap plate">
+<figure class="fig">
+<div class="map" role="img" aria-label="Sơ đồ: Telegram nối với plugin telegram, plugin nối với phiên claude chạy với cờ --channels trong terminal">
+<div class="node">
+<div class="hd"><p class="big">Telegram</p><p class="k">Điện thoại hoặc máy khác</p></div>
+<div class="row c"><i></i><div>Bạn: chạy test rồi sửa lỗi giúp mình</div></div>
+<div class="row q"><i></i><div>Claude: 2 test lỗi, đã sửa xong.<small>Câu trả lời đầy đủ</small></div></div>
+<div class="row"><i></i><div>Permission: Bash<small>Nút See more, Allow, Deny</small></div></div>
+</div>
+<div class="wire"></div>
+<div class="node mid">
+<p class="big">Plugin telegram</p>
+<p class="k">Chạy bằng Bun, cùng lúc với phiên. Giữ token bot và danh sách người được nhắn.</p>
+</div>
+<div class="wire"></div>
+<div class="node">
+<div class="hd"><p class="big">Terminal</p><span class="prompt">&gt; claude-tg</span><p class="k">Chạy <code>claude --channels plugin:telegram@…</code></p></div>
+<div class="row c"><i></i><div>Tin nhắn từ Telegram</div></div>
+<div class="row q"><i></i><div>Lệnh gửi trả lời: “sent”<small>Không hiện chữ trả lời</small></div></div>
+<div class="row"><i></i><div>Hộp thoại xin quyền vẫn mở<small>Bên nào trả lời trước thì được</small></div></div>
+</div>
+</div>
+<div class="key"><span style="--c:var(--car)">Tin bạn nhắn</span><span style="--c:var(--pr)">Trả lời của Claude</span><span style="--c:var(--mut)">Xin quyền</span></div>
+<figcaption class="cap">Tin nhắn trong sơ đồ là ví dụ.</figcaption>
+</figure>
+
+<aside class="side">
+<h2>Máy này đã sẵn sàng</h2>
+<p class="note">Cài và chạy thử ngày 10/12/2026.</p>
+<ol>
+<li><b>Bun</b><span class="ok">Đã cài,</span> bản 1.4.5, bằng winget.</li>
+<li><b>Lệnh <code>claude</code></b><span class="ok">Đã có,</span> bản 2.1.325 ở <code>~\.local\bin\claude.exe</code>.</li>
+<li><b>Plugin telegram</b><span class="ok">Đã cài,</span> bản 0.0.7, phạm vi user.</li>
+<li><b>Bot Telegram</b><span class="ok">Đã nối.</span> Allowlist chỉ có tài khoản của bạn. Mở phiên bằng <code>claude-tg</code>.</li>
+</ol>
+</aside>
+</div>
+</section>
+
+<section class="band doc" id="cach">
+<div class="wrap sec">
+<div>
+<h2>Hai chiều, nhưng mỗi bên thấy một phần</h2>
+<p>Plugin là một MCP server đẩy tin nhắn Telegram vào phiên đang chạy, và cho Claude công cụ để trả lời, thả cảm xúc và sửa tin trong Telegram. Phần trả lời nằm ở Telegram; terminal chỉ thấy lệnh gửi.</p>
+<div class="tip">Muốn thấy toàn bộ phiên trên điện thoại, cả tin gõ trong terminal, thì dùng <b>Remote Control</b> trong app Claude thay cho Telegram.</div>
+</div>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Nội dung</th><th>Telegram</th><th>Terminal</th></tr></thead>
+<tbody>
+<tr><td data-l="Nội dung">Tin bạn nhắn cho bot</td><td data-l="Telegram">Có</td><td data-l="Terminal">Có</td></tr>
+<tr><td data-l="Nội dung">Trả lời của Claude cho tin đó</td><td data-l="Telegram">Có, đầy đủ</td><td data-l="Terminal">Chỉ lệnh gửi và “sent”</td></tr>
+<tr><td data-l="Nội dung">Tin gõ trong terminal và câu trả lời</td><td data-l="Telegram">Không</td><td data-l="Terminal">Có</td></tr>
+<tr><td data-l="Nội dung">Xin quyền chạy Bash, Write, Edit</td><td data-l="Telegram">Có, kèm nút</td><td data-l="Terminal">Có</td></tr>
+<tr><td data-l="Nội dung">Tin cũ, nhắn trước khi phiên chạy</td><td data-l="Telegram">Còn trong chat</td><td data-l="Terminal">Bot không đọc được</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band doc" id="chuan-bi">
+<div class="wrap sec">
+<div>
+<h2>Cần Claude Code CLI, Bun và một gói được bật Channels</h2>
+<ul class="plain">
+<li><b>Đăng nhập:</b> tài khoản claude.ai hoặc API key của Claude Console. Đã thử trên máy này: chạy được với token tài khoản mà Claude Auto Switcher đưa vào terminal VS Code.</li>
+<li><b>Gói Pro, Max, Ultra cá nhân:</b> không cần bật gì, chỉ cần cờ <code>--channels</code> khi chạy.</li>
+<li><b>Team, Enterprise:</b> Owner phải bật trong Organization settings › Claude Code › Channels.</li>
+<li><b>Research preview:</b> cờ <code>--channels</code> không hiện trong <code>claude --help</code>, và chỉ nhận plugin trong danh sách của Anthropic. Telegram có trong danh sách.</li>
+</ul>
+</div>
+<div>
+<h3>Cài Claude Code CLI (PowerShell)</h3>
+<div class="cmd"><code>irm https://claude.ai/install.ps1 | iex</code><button class="copy" type="button" data-c="irm https://claude.ai/install.ps1 | iex">Copy</button></div>
+<h3 style="margin-top:16px">Cài Bun (PowerShell)</h3>
+<div class="cmd"><code>winget install --id Oven-sh.Bun -e</code><button class="copy" type="button" data-c="winget install --id Oven-sh.Bun -e">Copy</button></div>
+<p class="note">Kiểm tra bằng <code>claude --version</code> và <code>bun --version</code> trong một terminal mới. Terminal mở từ trước, kể cả của VS Code, chưa thấy Bun cho tới khi mở lại VS Code; lệnh <code>claude-tg</code> ở bước 4 tự thêm Bun vào PATH nên không cần mở lại.</p>
+</div>
+</div>
+</section>
+
+<section class="band doc" id="cai-dat">
+<div class="wrap sec">
+<div>
+<h2>Sáu bước để nối bot vào phiên</h2>
+<p>Bước 2, 5 và 6 gõ trong phiên <code>claude</code>; bước 3 và 4 làm trong PowerShell. Máy này đã làm xong cả sáu bước: chỉ cần gõ <code>claude-tg</code>.</p>
+<div class="warn"><b>Làm luôn bước 6.</b> Bot Telegram ai cũng nhắn được nếu biết tên. Chưa khóa allowlist thì người lạ vẫn nhận được mã ghép.</div>
+</div>
+<ol class="steps n">
+<li><h3>Tạo bot</h3><p>Trong Telegram, mở <b>@BotFather</b>, gửi <code>/newbot</code>, đặt tên và username kết thúc bằng <code>bot</code>. Copy token, dạng <code>123456789:AAHfiqksKZ8...</code>, lấy cả phần số và dấu hai chấm.</p></li>
+<li><h3>Cài plugin</h3><p>Chạy <code>claude</code>, rồi gõ lệnh dưới và chọn phạm vi user.</p>
+<div class="cmd"><code>/plugin install telegram@claude-plugins-official</code><button class="copy" type="button" data-c="/plugin install telegram@claude-plugins-official">Copy</button></div>
+<p class="note">Báo <code>Marketplace "claude-plugins-official" not found</code> thì chạy lệnh dưới rồi cài lại. Báo <code>Run /reload-plugins to apply.</code> thì chạy <code>/reload-plugins</code>.</p>
+<div class="cmd"><code>/plugin marketplace add anthropics/claude-plugins-official</code><button class="copy" type="button" data-c="/plugin marketplace add anthropics/claude-plugins-official">Copy</button></div></li>
+<li><h3>Lưu token vào file riêng</h3><p>Không dùng <code>/telegram:configure</code>: lệnh đó ghi token vào <code>.env</code> chung, rồi mọi phiên Claude, cả các tab VS Code, cùng chạy bot và giành tin của nhau (xem <a href="#gioi-han">Giới hạn</a>). Thoát phiên, thay <code>&lt;token&gt;</code> rồi chạy:</p>
+<div class="cmd"><code>New-Item -ItemType Directory -Force "$HOME\.claude\channels\telegram" | Out-Null; Set-Content -NoNewline -Encoding ascii "$HOME\.claude\channels\telegram\bot-token" "&lt;token&gt;"</code><button class="copy" type="button" data-c='New-Item -ItemType Directory -Force "$HOME\.claude\channels\telegram" | Out-Null; Set-Content -NoNewline -Encoding ascii "$HOME\.claude\channels\telegram\bot-token" "&lt;token&gt;"'>Copy</button></div></li>
+<li><h3>Tạo lệnh <code>claude-tg</code> rồi chạy</h3><p>Lưu đoạn dưới thành <code>~\.local\bin\claude-tg.cmd</code>, thư mục này đã có trong PATH. Lệnh đọc token, thêm Bun vào PATH rồi chạy <code>claude --channels plugin:telegram@claude-plugins-official</code>. Chỉ phiên mở bằng lệnh này chạy bot; thiếu cờ <code>--channels</code> thì bot không nối vào phiên.</p>
+<pre class="code" id="launcher">@echo off
+rem Opens Claude Code wired to the Telegram bot. Only a session started this way runs the bot:
+rem the token is kept out of the plugin's shared .env, so the other Claude sessions (VS Code tabs) do not poll it too.
+setlocal
+set "TOKEN_FILE=%USERPROFILE%\.claude\channels\telegram\bot-token"
+if not exist "%TOKEN_FILE%" (
+  echo No bot token: put it in %TOKEN_FILE%
+  exit /b 1
+)
+set /p TELEGRAM_BOT_TOKEN=&lt;"%TOKEN_FILE%"
+rem Bun, installed by winget: new shells get it from PATH, ones opened earlier do not.
+set "PATH=%LOCALAPPDATA%\Microsoft\WinGet\Packages\Oven-sh.Bun_Microsoft.Winget.Source_8wekyb3d8bbwe\bun-windows-x64;%PATH%"
+claude --channels plugin:telegram@claude-plugins-official %*</pre>
+<div class="cmd"><code>claude-tg</code><span style="display:flex;gap:6px"><button class="copy" type="button" data-from="launcher">Copy file</button><button class="copy" type="button" data-c="claude-tg">Copy</button></span></div></li>
+<li><h3>Ghép tài khoản Telegram</h3><p>Nhắn bất kỳ tin nào cho bot. Bot trả về mã 6 ký tự; gõ mã đó trong phiên.</p>
+<div class="cmd"><code>/telegram:access pair &lt;mã&gt;</code><button class="copy" type="button" data-c="/telegram:access pair ">Copy</button></div></li>
+<li><h3>Khóa lại, chỉ người đã ghép</h3>
+<div class="cmd"><code>/telegram:access policy allowlist</code><button class="copy" type="button" data-c="/telegram:access policy allowlist">Copy</button></div>
+<p class="note">Xem trạng thái bằng <code>/telegram:access</code>. Thêm người bằng id số: <code>/telegram:access allow &lt;id&gt;</code>.</p></li>
+</ol>
+</div>
+</section>
+
+<section class="band doc" id="xin-quyen">
+<div class="wrap sec">
+<div>
+<h2>Duyệt quyền ngay trong Telegram</h2>
+<p>Khi Claude cần chạy Bash, Write, Edit, bot gửi tin <b>Permission: &lt;tên công cụ&gt;</b> tới những người trong allowlist, kèm ba nút <b>See more</b>, <b>Allow</b>, <b>Deny</b>. Cũng có thể gõ <code>yes &lt;mã&gt;</code> hoặc <code>no &lt;mã&gt;</code>, với mã 5 chữ cái trong tin xin quyền.</p>
+<p class="note">Điều này lấy từ mã nguồn plugin; README của plugin chưa ghi.</p>
+</div>
+<ul class="plain">
+<li>Hộp thoại trong terminal vẫn mở. Bên nào trả lời trước thì được.</li>
+<li>Không chuyển sang Telegram: câu hỏi tin cậy thư mục dự án, và câu hỏi đồng ý MCP server. Hai câu này phải trả lời ở terminal.</li>
+<li>Chỉ gửi qua tin nhắn riêng, không gửi vào nhóm.</li>
+</ul>
+</div>
+</section>
+
+<section class="band doc" id="gioi-han">
+<div class="wrap sec one">
+<h2>Bot chỉ sống khi phiên còn mở</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Giới hạn</th><th>Cách xử lý</th></tr></thead>
+<tbody>
+<tr><td data-l="Giới hạn">Đóng terminal hoặc thoát phiên là bot ngừng trả lời</td><td data-l="Cách xử lý">Để một cửa sổ terminal riêng chạy phiên đó, không đóng.</td></tr>
+<tr><td data-l="Giới hạn">Khung chat của plugin VS Code</td><td data-l="Cách xử lý">Tài liệu không nói hỗ trợ Channels. Chạy CLI trong terminal, kể cả terminal của VS Code.</td></tr>
+<tr><td data-l="Giới hạn">Claude Auto Switcher đổi tài khoản</td><td data-l="Cách xử lý">Phiên đang chạy vẫn giữ tài khoản lúc mở, và extension không tự mở lại phiên trong terminal. Hết lượt thì thoát, mở terminal mới và gõ lại <code>claude-tg</code>.</td></tr>
+<tr><td data-l="Giới hạn">Bot không đọc tin cũ, không tìm kiếm được</td><td data-l="Cách xử lý">Nhắn lại nội dung cần thiết sau khi phiên chạy.</td></tr>
+<tr><td data-l="Giới hạn">Tin dài quá 4096 ký tự bị tách; file đính kèm tối đa 50MB</td><td data-l="Cách xử lý">Ảnh bị nén: gửi dạng file để giữ ảnh gốc.</td></tr>
+<tr><td data-l="Giới hạn">Nhiều phiên Claude cùng chạy bot trên Windows</td><td data-l="Cách xử lý">Plugin bật cho mọi phiên, cả các tab VS Code. Nó tắt bot cũ bằng lệnh <code>ps</code>, Windows không có lệnh này, nên các phiên giành nhau nhận tin. Vì vậy token nằm ngoài <code>.env</code> và chỉ <code>claude-tg</code> dùng nó; các tab khác báo plugin telegram không chạy được, vậy là bình thường. Mỗi lúc chỉ mở một phiên <code>claude-tg</code>.</td></tr>
+<tr><td data-l="Giới hạn">Hai máy, hoặc hai phiên cần bot cùng lúc</td><td data-l="Cách xử lý">Tài liệu chỉ hướng dẫn mỗi phiên một bot riêng, với <code>TELEGRAM_STATE_DIR</code> riêng.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band doc" id="bao-mat">
+<div class="wrap sec">
+<div>
+<h2>Ai nhắn được bot là điều khiển được máy</h2>
+<p>Người trong allowlist có thể bấm Allow cho lệnh chạy trên máy bạn. Chỉ thêm người bạn tin.</p>
+</div>
+<ul class="plain">
+<li>Sau khi ghép, chuyển sang <code>allowlist</code>: người lạ nhắn bot sẽ không được trả lời.</li>
+<li>Token bot nằm dạng chữ thường trong <code>~/.claude/channels/telegram/bot-token</code>. Plugin không gửi file trong thư mục này qua Telegram, nhưng trên Windows file chỉ được giữ bằng quyền của thư mục người dùng. Lộ token thì gửi <code>/revoke</code> cho BotFather để lấy token mới.</li>
+<li>Tài liệu có nhắc <code>--dangerously-skip-permissions</code> để chạy không cần người trông. Khi đó mọi tin từ allowlist chạy lệnh mà không hỏi; chỉ dùng ở môi trường tin cậy.</li>
+</ul>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap"><p>Theo <a href="https://code.claude.com/docs/en/channels">tài liệu Channels của Claude Code</a> và <a href="https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/telegram">mã nguồn plugin telegram</a>, đọc ngày 10/12/2026. Channels đang là research preview, lệnh có thể thay đổi.</p></div>
+</footer>
+
+<script>
+{
+  for (const b of document.querySelectorAll('.copy')) {
+    const label = b.textContent;
+    b.addEventListener('click', async () => {
+      try {
+        const text = b.dataset.from ? document.getElementById(b.dataset.from).textContent : b.dataset.c;
+        await navigator.clipboard.writeText(text);
+        b.textContent = 'Đã copy';
+      } catch (e) {
+        b.textContent = 'Không copy được';
+      }
+      setTimeout(() => { b.textContent = label; }, 1600);
+    });
+  }
+}
+</script>
+</body>
+</html>

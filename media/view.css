@@ -287,6 +287,11 @@ button {
   min-width: 0;
 }
 
+/* A window alone on its row (the third of three) takes the whole width. */
+.win:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .win-label {
   font-size: 12px;
   color: var(--muted);
@@ -584,6 +589,19 @@ button {
 
 .switch[aria-checked='true'] .knob {
   transform: translateX(14px);
+}
+
+/* Telegram: grey while its session is not running, green while it runs. */
+.tg-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+
+.tg-dot.on {
+  background: var(--ok);
 }
 
 /* ------------------------------------------------------------ section head */

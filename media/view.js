@@ -17,7 +17,9 @@
    * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string, hint?: string }} SignIn
    * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean,
    *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
-   *   loginSignedOut?: boolean, version?: string, switching?: string | null, loginPlan?: string | null }} State
+   *   loginSignedOut?: boolean, version?: string, switching?: string | null, loginPlan?: string | null,
+   *   telegram?: Telegram | null }} State
+   * @typedef {{ bot?: string, state: 'off'|'ready'|'running' }} Telegram
    * @typedef {{ id: string, value: string, fresh?: boolean, suggested?: string }} Editing
    */
 
@@ -235,9 +237,9 @@
   const limitWindow = (a, lim) => (lim.type ? a.usage?.windows.find((w) => w.key === lim.type) : undefined);
 
   /**
-   * The usage of the account in use, two windows to a row: each its name, how much is used, a bar, and when it resets.
-   * A plan with one window only (Ultra: a weekly limit) shows it large, beside its name and when it resets. The window
-   * whose limit was reached counts down to when usage comes back instead.
+   * The usage of the account in use, two windows to a row (one alone on its row takes the whole width): each its name,
+   * how much is used, a bar, and when it resets. A plan with one window only (Ultra: a weekly limit) shows it large,
+   * beside its name and when it resets. The window whose limit was reached counts down to when usage comes back instead.
    * @param {Card} a @param {Limit | null} lim
    */
   function heroUsage(a, lim) {
@@ -436,6 +438,43 @@
       // Not while a switch is under way: the row of the account it goes to shows it.
       out && !s.autoSwitch && !switchingTo() ? suggestion(others) : null,
       autoSwitch(s, others),
+      s.telegram ? telegramRow(s.telegram) : null,
+    );
+  }
+
+  /**
+   * The Telegram bot and the Claude session it talks to: a green dot while the session runs. The text opens the
+   * Telegram actions; the button connects a bot, starts the session or shows its terminal.
+   * @param {Telegram} t
+   */
+  function telegramRow(t) {
+    const off = t.state === 'off';
+    const running = t.state === 'running';
+    const desc = off ? 'Chat with Claude from your phone' : `@${t.bot} · ${running ? 'session running' : 'not running'}`;
+    return h(
+      'div',
+      { class: 'auto tg' },
+      h(
+        'div',
+        { class: 'auto-text', title: 'Telegram actions', onClick: () => send(off ? 'telegramConnect' : 'telegram') },
+        h('div', { class: 'auto-title', text: 'Telegram' }),
+        h(
+          'div',
+          { class: 'auto-sub' },
+          off ? null : h('span', { class: `tg-dot${running ? ' on' : ''}`, 'aria-hidden': 'true' }),
+          h('span', { class: 'auto-desc', text: desc }),
+        ),
+      ),
+      h(
+        'button',
+        {
+          class: 'btn secondary small',
+          'data-key': 'telegram',
+          title: off ? 'Connect a Telegram bot' : running ? 'Show the session’s terminal' : `Start a Claude session that @${t.bot} talks to`,
+          onClick: () => send(off ? 'telegramConnect' : 'telegramOpen'),
+        },
+        off ? 'Connect' : running ? 'Show' : 'Start',
+      ),
     );
   }
 

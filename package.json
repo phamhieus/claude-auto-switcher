@@ -187,6 +187,37 @@
         "category": "Claude Accounts"
       },
       {
+        "command": "claudeAccounts.telegram",
+        "title": "Telegram…",
+        "category": "Claude Accounts",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "claudeAccounts.telegramConnect",
+        "title": "Telegram: Connect a Bot…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.telegramOpen",
+        "title": "Telegram: Start or Show the Claude Session",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.telegramStop",
+        "title": "Telegram: Stop the Claude Session",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.telegramAllow",
+        "title": "Telegram: Allow Someone Else…",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.telegramDisconnect",
+        "title": "Telegram: Disconnect the Bot…",
+        "category": "Claude Accounts"
+      },
+      {
         "command": "claudeAccounts.refreshUsage",
         "title": "Refresh Usage",
         "category": "Claude Accounts",

@@ -1,0 +1,384 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { TURN_ENDS } from './busy';
+import { findOnPath, pathKey } from './claudePath';
+
+// The files of Claude Code's telegram plugin (Channels), Bun, which runs it, and the bits of Telegram's Bot API the
+// extension needs. Nothing here uses VS Code, so the tests can run it.
+
+/** The plugin, as Claude Code names it, and the channel that runs it in a session. */
+export const TELEGRAM_PLUGIN = 'telegram@claude-plugins-official';
+export const TELEGRAM_CHANNEL = `plugin:${TELEGRAM_PLUGIN}`;
+/** Where the plugin comes from, for when Claude Code does not know that marketplace yet. */
+export const TELEGRAM_MARKETPLACE = 'anthropics/claude-plugins-official';
+/** The variable the plugin's server reads the bot token from; a real variable wins over its .env file. */
+export const BOT_TOKEN_VAR = 'TELEGRAM_BOT_TOKEN';
+/** A token left by an earlier setup by hand, outside the plugin's .env, so other sessions did not run the bot too. */
+const LOOSE_TOKEN_FILE = 'bot-token';
+
+/** Claude Code's folder as claude run in a VS Code terminal finds it. */
+export function claudeHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+}
+
+/** The plugin's state folder (access.json, .env, bot.pid), worked out as its server does. */
+export function telegramStateDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.TELEGRAM_STATE_DIR || path.join(claudeHome(env), 'channels', 'telegram');
+}
+
+/** A bot token from @BotFather: the bot's number, a colon, then the secret. */
+export function isPlausibleBotToken(t: string): boolean {
+  return /^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(t);
+}
+
+/** Whether Claude Code has the plugin installed, from its list of installed plugins. */
+export function pluginInstalled(home: string): boolean {
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'installed_plugins.json'), 'utf8')) as { plugins?: Record<string, unknown> };
+    const installs = list.plugins?.[TELEGRAM_PLUGIN];
+    return Array.isArray(installs) && installs.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+// ------------------------------------------------------------------ access.json
+
+/** Who may message the bot (access.json). The plugin keeps more in it; every key is kept as it is. */
+export interface Access {
+  dmPolicy?: string;
+  allowFrom?: string[];
+  groups?: Record<string, unknown>;
+  pending?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export function readAccess(dir: string): Access {
+  try {
+    const a = JSON.parse(fs.readFileSync(path.join(dir, 'access.json'), 'utf8')) as unknown;
+    return a && typeof a === 'object' && !Array.isArray(a) ? (a as Access) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The Telegram user ids allowed to message the bot, when strangers are turned away (dmPolicy allowlist). */
+export function allowedSenders(a: Access): string[] {
+  return a.dmPolicy === 'allowlist' && Array.isArray(a.allowFrom) ? a.allowFrom.filter((x) => typeof x === 'string') : [];
+}
+
+/** a with id allowed and everyone else turned away silently (allowlist): no pairing code is sent to strangers. */
+export function allowSender(a: Access, id: string): Access {
+  const allowFrom = (Array.isArray(a.allowFrom) ? a.allowFrom : []).filter((x) => typeof x === 'string' && x !== id);
+  return { ...a, dmPolicy: 'allowlist', allowFrom: [...allowFrom, id], groups: a.groups ?? {}, pending: a.pending ?? {} };
+}
+
+/** Writes access.json whole, through a temporary file: the plugin reads it again on every message. */
+export function writeAccess(dir: string, a: Access): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'access.json');
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(a, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+// ------------------------------------------------------------------ a token saved before
+
+/** The bot token in the plugin's .env (where /telegram:configure saves it) or in a bot-token file, if any. */
+export function findSavedBotToken(dir: string): { token: string; file: string } | undefined {
+  const env = path.join(dir, '.env');
+  try {
+    for (const line of fs.readFileSync(env, 'utf8').split(/\r?\n/)) {
+      const m = /^\s*TELEGRAM_BOT_TOKEN\s*=\s*["']?([^"'\s]+)["']?\s*$/.exec(line);
+      if (m && isPlausibleBotToken(m[1])) return { token: m[1], file: env };
+    }
+  } catch {
+    /* no .env */
+  }
+  const loose = path.join(dir, LOOSE_TOKEN_FILE);
+  try {
+    const token = fs.readFileSync(loose, 'utf8').trim();
+    if (isPlausibleBotToken(token)) return { token, file: loose };
+  } catch {
+    /* none */
+  }
+  return undefined;
+}
+
+/**
+ * Takes the bot token out of the plugin's folder once VS Code keeps it: the TELEGRAM_BOT_TOKEN line of .env (the file
+ * goes when nothing else is left in it) and the bot-token file. With the token in .env, every Claude session (each tab
+ * in VS Code) would start the bot, and they would take each other's messages. Returns the files changed.
+ */
+export function forgetSavedBotToken(dir: string): string[] {
+  const changed: string[] = [];
+  const env = path.join(dir, '.env');
+  try {
+    const lines = fs.readFileSync(env, 'utf8').split(/\r?\n/);
+    const kept = lines.filter((l) => !/^\s*TELEGRAM_BOT_TOKEN\s*=/.test(l));
+    if (kept.length !== lines.length) {
+      if (kept.some((l) => l.trim())) fs.writeFileSync(env, kept.join('\n'));
+      else fs.rmSync(env, { force: true });
+      changed.push(env);
+    }
+  } catch {
+    /* no .env */
+  }
+  const loose = path.join(dir, LOOSE_TOKEN_FILE);
+  if (fs.existsSync(loose)) {
+    fs.rmSync(loose, { force: true });
+    changed.push(loose);
+  }
+  return changed;
+}
+
+// ------------------------------------------------------------------ the poller
+
+/**
+ * The process id of the plugin server that polls Telegram now (bot.pid), if that process is alive. Telegram lets one
+ * process at a time read a bot's messages. The plugin replaces an old one only where `ps` exists, so not on Windows.
+ */
+export function livePoller(dir: string): number | undefined {
+  let pid: number;
+  try {
+    pid = parseInt(fs.readFileSync(path.join(dir, 'bot.pid'), 'utf8'), 10);
+  } catch {
+    return undefined;
+  }
+  if (!(pid > 1) || pid === process.pid) return undefined;
+  try {
+    process.kill(pid, 0);
+    return pid;
+  } catch (e) {
+    // EPERM: alive, but someone else's.
+    return (e as NodeJS.ErrnoException).code === 'EPERM' ? pid : undefined;
+  }
+}
+
+// ------------------------------------------------------------------ starts that failed in other sessions
+
+/** The plugin's MCP server, as Claude Code names it. */
+export const TELEGRAM_MCP_SERVER = 'plugin:telegram:telegram';
+
+/**
+ * Takes the plugin's server off Claude Code's list of servers that need a login (mcp-needs-auth-cache.json), so the
+ * session about to start runs it. Every other Claude session (each tab in VS Code) starts the plugin's server too; it
+ * fails there, without the token and often without Bun, and Claude Code then lists it and skips it in the sessions that
+ * start next. Returns whether it was listed.
+ */
+export function forgetFailedStart(home: string): boolean {
+  const file = path.join(home, 'mcp-needs-auth-cache.json');
+  let cache: unknown;
+  try {
+    cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!cache || typeof cache !== 'object' || Array.isArray(cache) || !(TELEGRAM_MCP_SERVER in cache)) return false;
+  const rest = { ...(cache as Record<string, unknown>) };
+  delete rest[TELEGRAM_MCP_SERVER];
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(rest));
+  fs.renameSync(tmp, file);
+  return true;
+}
+
+// ------------------------------------------------------------------ Bun
+
+/**
+ * The folder of the bun program: on env's PATH, else where its installers put it. VS Code keeps the PATH it started
+ * with, so a Bun installed since (winget changes PATH only for new programs) is found in its own folder.
+ */
+export function findBunDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home = os.homedir()): string | undefined {
+  const onPath = findOnPath('bun', env, platform);
+  if (onPath) return path.dirname(onPath);
+  const exe = platform === 'win32' ? 'bun.exe' : 'bun';
+  const dirs = [env.BUN_INSTALL ? path.join(env.BUN_INSTALL, 'bin') : '', path.join(home, '.bun', 'bin')];
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const packages = path.join(local, 'Microsoft', 'WinGet', 'Packages');
+    dirs.push(path.join(local, 'Microsoft', 'WinGet', 'Links'));
+    try {
+      for (const d of fs.readdirSync(packages)) if (d.startsWith('Oven-sh.Bun_')) dirs.push(path.join(packages, d, 'bun-windows-x64'));
+    } catch {
+      /* winget never ran */
+    }
+    dirs.push(path.join(home, 'scoop', 'shims'));
+  } else {
+    dirs.push('/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin');
+  }
+  return dirs.find((d) => d && fs.existsSync(path.join(d, exe)));
+}
+
+/** env's PATH with dir first, for a session that must find bun. */
+export function pathWith(env: NodeJS.ProcessEnv, dir: string): { key: string; value: string } {
+  const key = pathKey(env);
+  const rest = (env[key] ?? '').split(path.delimiter).filter((p) => p && path.resolve(p) !== path.resolve(dir));
+  return { key, value: [dir, ...rest].join(path.delimiter) };
+}
+
+/** The command that installs Bun, for a terminal. */
+export function bunInstallCommand(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? 'winget install --id Oven-sh.Bun -e' : 'curl -fsSL https://bun.sh/install | bash';
+}
+
+// ------------------------------------------------------------------ the session
+
+/**
+ * The arguments of claude for the Telegram session: the channel, and its own session id, so that after a switch it
+ * starts again in the same chat (resume: the chat has a transcript to go on from).
+ */
+export function sessionArgs(sessionId: string, resume: boolean): string[] {
+  return ['--channels', TELEGRAM_CHANNEL, resume ? '--resume' : '--session-id', sessionId, '--append-system-prompt', SHOW_REPLIES];
+}
+
+/**
+ * Claude answers Telegram with the plugin's reply tool, which the terminal and the Claude Code panel show only as a
+ * call that was "sent": it writes the answer in the chat too, to be read there. Plain words only: a claude.cmd install
+ * runs through cmd.exe, which would take quotes, <, >, &, |, ^ and % as its own.
+ */
+export const SHOW_REPLIES =
+  'When you answer a Telegram message with the reply tool, also write the same answer as plain text in this chat, so it can be read here too.';
+
+/** Whether a session with this id wrote a transcript (<projects>/<folder>/<id>.jsonl): only then can it be resumed. */
+export function transcriptExists(projectsDir: string, sessionId: string): boolean {
+  return transcriptFile(projectsDir, sessionId) !== undefined;
+}
+
+/** The transcript of a session (<projects>/<folder>/<id>.jsonl), in whichever project folder it is. */
+export function transcriptFile(projectsDir: string, sessionId: string): string | undefined {
+  try {
+    for (const d of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+      const file = path.join(projectsDir, d.name, `${sessionId}.jsonl`);
+      if (d.isDirectory() && fs.existsSync(file)) return file;
+    }
+  } catch {
+    /* no projects folder */
+  }
+  return undefined;
+}
+
+// ------------------------------------------------------------------ "typing…" while Claude works
+
+/** The plugin's reply tool, as Claude Code names it in a transcript. */
+const REPLY_TOOL = 'mcp__plugin_telegram_telegram__reply';
+/** How the plugin hands Claude a message: <channel source="plugin:telegram:telegram" chat_id="…" …>text</channel>. */
+const CHANNEL_MESSAGE = /<channel source="plugin:telegram:telegram" chat_id="([^"]+)"/;
+
+interface TranscriptLine {
+  type?: string;
+  isSidechain?: boolean;
+  isMeta?: boolean;
+  isCompactSummary?: boolean;
+  isApiErrorMessage?: boolean;
+  message?: { stop_reason?: string | null; content?: unknown };
+}
+
+/**
+ * The Telegram chat to show "typing…" in, from the end of the Telegram session's transcript: the chat of the message
+ * Claude is still working on. None when the turn is over, when it began with a prompt typed in the terminal, and when
+ * Claude's last step was its answer on Telegram (the turn is ending; an answer sent clears "typing…" there). Claude
+ * Code writes the plugin's messages as meta lines, which busy.turnState skips, so they are looked for here.
+ */
+export function typingChat(tail: string): string | undefined {
+  const lines = tail.split('\n');
+  let stepped = false; // a tool call after the last answer on Telegram: Claude goes on working
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let o: TranscriptLine;
+    try {
+      o = JSON.parse(lines[i]) as TranscriptLine;
+    } catch {
+      continue; // an empty line, or the cut first line of a tail
+    }
+    if (!o || typeof o !== 'object' || o.isSidechain || o.isCompactSummary) continue;
+    const content = o.message?.content;
+    const parts = (typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []) as Array<{
+      type?: string;
+      text?: unknown;
+      name?: unknown;
+    }>;
+    if (o.type === 'assistant') {
+      const stop = o.message?.stop_reason;
+      if (o.isApiErrorMessage || (typeof stop === 'string' && TURN_ENDS.has(stop))) return undefined;
+      const tools = parts.filter((p) => p?.type === 'tool_use');
+      if (tools.length && !stepped) {
+        if (tools.some((p) => p.name === REPLY_TOOL)) return undefined;
+        stepped = true;
+      }
+      continue;
+    }
+    if (o.type !== 'user') continue; // Claude Code's own records
+    const text = parts.map((p) => (p?.type === 'text' && typeof p.text === 'string' ? p.text : '')).join('\n');
+    const chat = CHANNEL_MESSAGE.exec(text)?.[1];
+    if (chat) return chat;
+    if (o.isMeta || parts.some((p) => p?.type === 'tool_result')) continue;
+    return undefined; // a prompt typed in the terminal, or an interruption
+  }
+  return undefined;
+}
+
+// ------------------------------------------------------------------ Bot API
+
+export interface TgUser {
+  id: number;
+  is_bot: boolean;
+  first_name: string;
+  last_name?: string;
+  username?: string;
+}
+
+export interface TgUpdate {
+  update_id: number;
+  message?: { message_id: number; chat: { id: number; type: string }; from?: TgUser; text?: string };
+}
+
+export class TelegramError extends Error {
+  constructor(
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Calls a Bot API method. Errors never carry the token: it is part of the address. allowed_updates is never sent:
+ * Telegram keeps it for later calls, and the plugin needs button presses (callback_query) as well as messages.
+ */
+async function call<T>(token: string, method: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(params),
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new TelegramError(`Could not reach Telegram (${String((e as Error).message).split(token).join('…')})`);
+  }
+  const body = (await res.json().catch(() => undefined)) as { ok?: boolean; result?: T; description?: string; error_code?: number } | undefined;
+  if (!body?.ok) throw new TelegramError(body?.description ?? `Telegram answered ${res.status}`, body?.error_code ?? res.status);
+  return body.result as T;
+}
+
+export const getMe = (token: string, signal?: AbortSignal) => call<TgUser>(token, 'getMe', {}, signal);
+
+/** Messages sent to the bot from offset on, waiting up to timeoutS for one. 409: another process reads them. */
+export const getUpdates = (token: string, offset: number, timeoutS: number, signal?: AbortSignal) =>
+  call<TgUpdate[]>(token, 'getUpdates', { offset, timeout: timeoutS }, signal);
+
+export const sendMessage = (token: string, chatId: number | string, text: string, signal?: AbortSignal) =>
+  call<unknown>(token, 'sendMessage', { chat_id: chatId, text }, signal);
+
+/** Shows "typing…" in a chat for up to 5 seconds, or until the bot sends a message there. */
+export const sendTyping = (token: string, chatId: number | string, signal?: AbortSignal) =>
+  call<boolean>(token, 'sendChatAction', { chat_id: chatId, action: 'typing' }, signal);
+
+/** "Hiếu (@phamhieu)" */
+export function personName(u: TgUser): string {
+  const name = [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || 'Someone';
+  return u.username ? `${name} (@${u.username})` : name;
+}

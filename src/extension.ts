@@ -52,6 +52,7 @@ import { canReopenClaudeTabs, reopenClaudeTabs } from './claudeTabs';
 import { afterCheck, nextCheckAt, UsageVia } from './throttle';
 import { findVsCodeConsoleHost, LoginRun, setVsCodeConsoleHost, SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
+import { TelegramChannel } from './telegram';
 import { TerminalToken } from './terminalEnv';
 import { fetchLoginUsage, fetchUsage, loginStatus, logout, readStoredLogin, signInWithRefreshToken, UsageResult } from './usage';
 import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, Using, ViewMessage, ViewState } from './view';
@@ -197,10 +198,20 @@ class Controller implements vscode.Disposable {
   private readonly savedPlans: Record<string, string> = {};
   /** Looking into or asking about logins saved by 0.5.3 or 0.5.4 (see askAboutOldLogins). */
   private oldLoginsAsking = false;
+  /** Claude Code's telegram plugin, run in a terminal session of this window. */
+  private readonly telegram: TelegramChannel;
 
   constructor(private readonly ctx: vscode.ExtensionContext) {
     this.store = new AccountStore(ctx);
     this.terminal = new TerminalToken(ctx.environmentVariableCollection);
+    this.telegram = new TelegramChannel(ctx, {
+      log: this.log,
+      render: () => this.render(),
+      projectsDir: () => this.projectsDir(),
+      syncTerminal: () => this.syncTerminal(),
+      accountLabel: () => this.store.get(this.currentId ?? '')?.label ?? (this.using() === 'login' ? (this.loginAccount()?.label ?? "Claude Code's login") : undefined),
+      storageDir: ctx.globalStorageUri.fsPath,
+    });
     this.view = new AccountsView(ctx.extensionUri, () => this.viewState(), (m) => void this.onViewMessage(m));
     this.broadcast = new SwitchBroadcast(
       ctx.globalStorageUri.fsPath,
@@ -229,6 +240,7 @@ class Controller implements vscode.Disposable {
       this.store,
       this.status,
       this.broadcast,
+      this.telegram,
       { dispose: () => clearTimeout(this.restartTimer) },
     );
     this.registerCommands();
@@ -266,6 +278,8 @@ class Controller implements vscode.Disposable {
     this.syncAutoSwitchContext();
     await this.refreshMainLogin();
     await this.refreshCurrent();
+    // After refreshCurrent, so a session it brings back gets the account in use. Not awaited: it may ask something.
+    void this.telegram.init();
     this.startWatcher();
     await this.tick();
   }
@@ -309,6 +323,7 @@ class Controller implements vscode.Disposable {
       switching: this.switchingTo.at(-1),
       plans: Object.fromEntries(this.store.list().map((a) => [a.id, this.planOf(a)])),
       loginPlan: this.mainLoginPlan,
+      telegram: this.telegram.view(),
     };
   }
 
@@ -1164,6 +1179,11 @@ class Controller implements vscode.Disposable {
       this.closeQueued();
       const limit = this.restartForLimit;
       this.restartForLimit = false;
+      // The Telegram session runs in a terminal, which none of the modes restarts: it starts again on its own, in the same
+      // chat, once a switch (not again when restarting Claude's tabs goes on to restart extensions). A window reload
+      // closes it, so it comes back once the window is up.
+      if (mode === 'reloadWindow') await this.telegram.markReopen();
+      else if (!escalate) await this.telegram.restartOnNewAccount(limit).catch((e) => this.log.error(`Restarting the Telegram session failed: ${(e as Error).message}`));
       if (mode === 'restartClaude' && escalate) mode = 'restartExtensions';
       if (mode === 'restartClaude') {
         const stopped = limit ? await busy.stopped(owns).catch(() => []) : [];
@@ -1860,6 +1880,12 @@ class Controller implements vscode.Disposable {
     reg('claudeAccounts.usageSignIn', (arg) => this.cmdUsageSignIn(arg));
     reg('claudeAccounts.usageSignOut', (arg) => this.cmdUsageSignOut(arg));
     reg('claudeAccounts.loginForRemote', (arg) => this.cmdLoginForRemote(arg));
+    reg('claudeAccounts.telegram', () => this.telegram.menu());
+    reg('claudeAccounts.telegramConnect', () => this.telegram.connect());
+    reg('claudeAccounts.telegramOpen', () => this.telegram.open());
+    reg('claudeAccounts.telegramStop', () => this.telegram.stop());
+    reg('claudeAccounts.telegramAllow', () => this.telegram.allowSomeone());
+    reg('claudeAccounts.telegramDisconnect', () => this.telegram.disconnect());
     // From an account row the webview passes { id }: check only that account. From the title bar or the palette: all of them.
     reg('claudeAccounts.refreshUsage', (arg) => {
       const id = (arg as { id?: unknown } | undefined)?.id;

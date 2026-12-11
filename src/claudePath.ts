@@ -39,24 +39,38 @@ export function withClaudePath(env: NodeJS.ProcessEnv, dir: string | undefined =
 
 /** Whether a claude program is in one of the folders of env's PATH. */
 export function claudeOnPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): boolean {
+  return findOnPath('claude', env, platform) !== undefined;
+}
+
+/**
+ * The full path of program in the first folder of env's PATH that has it (on Windows, with one of the PATHEXT
+ * extensions, in their order), or undefined.
+ */
+export function findOnPath(program: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string | undefined {
   const names =
     platform === 'win32'
       ? (env[Object.keys(env).find((k) => k.toUpperCase() === 'PATHEXT') ?? 'PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
           .split(';')
           .filter(Boolean)
-          .map((ext) => `claude${ext.toLowerCase()}`)
-      : ['claude'];
+          .map((ext) => `${program}${ext.toLowerCase()}`)
+      : [program];
   for (const dir of (env[pathKey(env)] ?? '').split(path.delimiter)) {
     if (!dir) continue;
     for (const name of names) {
+      const file = path.join(dir.replace(/^"(.*)"$/, '$1'), name);
       try {
-        if (fs.statSync(path.join(dir.replace(/^"(.*)"$/, '$1'), name)).isFile()) return true;
+        if (fs.statSync(file).isFile()) return file;
       } catch {
         /* not here */
       }
     }
   }
-  return false;
+  return undefined;
+}
+
+/** The claude program a terminal would run: from env's PATH, else the one that comes with the Claude Code extension. */
+export function findClaude(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, dir: string | undefined = fallbackDir): string | undefined {
+  return findOnPath('claude', withClaudePath({ ...env }, dir), platform);
 }
 
 function samePath(a: string, b: string): boolean {

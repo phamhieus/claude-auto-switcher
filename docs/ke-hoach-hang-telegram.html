@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kế hoạch: hàng Telegram báo lỗi rõ hơn</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600;7..72,700&display=swap" rel="stylesheet">
+<style>
+/* VOICE a short work plan, calm and exact, Vietnamese with the UI's English strings kept as they are
+   IDEA the specimen is the row itself: six real-looking Telegram rows, one per state, each with what makes it and what its button does
+   COLOUR white ground, ink #10131a, carmine #c1121f (new), prussian #0b4f8a (exists); the mock rows in VS Code's dark sidebar
+   TYPE Literata, system mono; same family as dong-bo-terminal-plugin.html
+   LAYOUT phone first (it is read in Telegram): one column; laptop: state cards two to a row */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e8ebf1);--mut:light-dark(#4b5263,#a7afbd);--rule:light-dark(#d8dce3,#2b313b);--soft:light-dark(#f4f6f9,#171b22);--car:light-dark(#c1121f,#ff6b72);--pr:light-dark(#0b4f8a,#79b4f2);--carS:light-dark(#fbe9ea,#2a1619);--prS:light-dark(#e7f0f8,#13212f)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Literata,Georgia,"Times New Roman",serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,48px) max(5vw,16px)}
+.wrap{max-width:1040px;margin:0 auto}
+h1{font-size:clamp(30px,5vw,44px);line-height:1.08;letter-spacing:-.02em;font-weight:600;margin:0 0 14px;text-wrap:balance}
+h2{font-size:clamp(22px,3vw,28px);line-height:1.15;letter-spacing:-.01em;font-weight:600;margin:0 0 12px;text-wrap:balance}
+h3{font-size:17px;font-weight:700;margin:0 0 4px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:19px;max-width:62ch}
+code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.84em;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.doc{border-top:1px solid var(--rule)}
+.note{font-size:15px;color:var(--mut)}
+.meta{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;color:var(--mut);margin-top:6px}
+
+/* the state cards */
+.states{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr));gap:18px;margin-top:18px}
+.st{border:1.5px solid var(--rule);border-radius:8px;overflow:hidden;display:flex;flex-direction:column}
+.st.new{border-color:var(--car)}
+.st .hd{display:flex;align-items:baseline;gap:10px;padding:10px 14px 8px}
+.st .hd h3{margin:0;flex:1}
+.tag{flex:none;font-size:12.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:2px 7px;border-radius:4px;background:var(--prS);color:var(--pr)}
+.st.new .tag{background:var(--carS);color:var(--car)}
+.st dl{margin:0;padding:10px 14px 12px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:15px;line-height:1.45}
+.st dt{color:var(--mut)}
+.st dd{margin:0}
+
+/* a mock of the row, in VS Code's dark sidebar */
+.vs{background:#181818;color:#cccccc;padding:14px 16px 16px;font:13px/1.4 "Segoe UI",system-ui,-apple-system,sans-serif}
+.vs .row{display:flex;align-items:center;gap:12px;padding-top:14px;border-top:1px solid rgba(204,204,204,.08)}
+.vs .txt{flex:1;display:flex;flex-direction:column;gap:4px}
+.vs .t1{font-weight:500}
+.vs .t2{display:flex;align-items:center;gap:8px;font-size:12px;color:#9d9d9d;white-space:nowrap;overflow:hidden}
+.vs .t2 span{overflow:hidden;text-overflow:ellipsis}
+.vs .dot{flex:none;width:6px;height:6px;border-radius:50%;background:rgba(204,204,204,.24)}
+.vs .dot.on{background:#7cc694}.vs .dot.warn{background:#cca700}.vs .dot.err{background:#f48771}
+.vs .btn{flex:none;height:26px;padding:0 10px;display:inline-flex;align-items:center;border-radius:7px;background:rgba(204,204,204,.07);font-size:12px}
+
+/* steps and tables */
+.steps{margin:0;padding:0;list-style:none;display:grid;gap:16px;counter-reset:n}
+.steps li{counter-increment:n;border-left:3px solid var(--pr);padding:2px 0 2px 14px}
+.steps h3::before{content:counter(n) ". ";color:var(--pr)}
+.steps p{margin:4px 0 0;font-size:16px}
+.steps ul{margin:6px 0 0;padding-left:20px;font-size:16px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.45}
+th{text-align:left;font-weight:700;border-bottom:2px solid var(--ink);padding:8px 10px 8px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--rule);padding:10px 10px 10px 0;vertical-align:top}
+.ask{border:1.5px solid var(--car);background:var(--carS);border-radius:6px;padding:12px 14px;margin:12px 0}
+.ask b{color:var(--car)}
+.ask p{margin:4px 0 0;font-size:16px}
+footer{font-size:14px;color:var(--mut);border-top:1px solid var(--rule)}
+footer p{max-width:none;margin:0}
+</style>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap">
+<h1>Hàng Telegram báo lỗi ngay trên view, và có ảnh cho README</h1>
+<p class="lead">Hiện hàng Telegram chỉ có ba trạng thái: chưa nối bot, chưa chạy và đang chạy. Ba lỗi hay gặp chỉ báo bằng thông báo, tắt đi là không còn dấu vết. Đó là: chưa cho phép ai nhắn, cửa sổ khác đang giữ bot, và phiên khởi động hỏng. Kế hoạch gồm hai việc. Một, hàng hiện chấm vàng hoặc đỏ kèm một dòng chữ ngắn, và nút trên hàng làm đúng việc cần làm tiếp. Hai, chụp ảnh hàng này cho mục Telegram của README.</p>
+<div class="meta"><span>Dựa trên: main, bản 0.5.5, phần Telegram chưa commit</span><span>Ngày: 10/12/2026</span></div>
+</div>
+</header>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Hàng Telegram ở sáu trạng thái</h2>
+<p>Ba trạng thái đầu đã có. Ba trạng thái sau là phần mới. Màu không phải tín hiệu duy nhất: dòng chữ luôn nói rõ chuyện gì đang xảy ra.</p>
+
+<div class="states">
+
+<article class="st">
+<div class="hd"><h3>Chưa nối bot</h3><span class="tag">Có sẵn</span></div>
+<div class="vs"><div class="row"><div class="txt"><div class="t1">Telegram</div><div class="t2"><span>Chat with Claude from your phone</span></div></div><span class="btn">Connect</span></div></div>
+<dl><dt>Khi nào</dt><dd>Chưa có token bot trong SecretStorage.</dd><dt>Nút</dt><dd><code>connect()</code></dd></dl>
+</article>
+
+<article class="st">
+<div class="hd"><h3>Sẵn sàng, chưa chạy</h3><span class="tag">Có sẵn</span></div>
+<div class="vs"><div class="row"><div class="txt"><div class="t1">Telegram</div><div class="t2"><i class="dot"></i><span>@my_claude_bot · not running</span></div></div><span class="btn">Start</span></div></div>
+<dl><dt>Khi nào</dt><dd>Có bot, nhưng không có terminal của phiên.</dd><dt>Nút</dt><dd><code>open()</code>, tức là <code>start()</code></dd></dl>
+</article>
+
+<article class="st">
+<div class="hd"><h3>Đang chạy</h3><span class="tag">Có sẵn</span></div>
+<div class="vs"><div class="row"><div class="txt"><div class="t1">Telegram</div><div class="t2"><i class="dot on"></i><span>@my_claude_bot · session running</span></div></div><span class="btn">Show</span></div></div>
+<dl><dt>Khi nào</dt><dd>Terminal của phiên còn mở và claude chưa thoát.</dd><dt>Nút</dt><dd>Mở terminal của phiên</dd></dl>
+</article>
+
+<article class="st new">
+<div class="hd"><h3>Chưa cho ai nhắn</h3><span class="tag">Mới</span></div>
+<div class="vs"><div class="row"><div class="txt"><div class="t1">Telegram</div><div class="t2"><i class="dot warn"></i><span>@my_claude_bot · nobody may message it</span></div></div><span class="btn">Allow</span></div></div>
+<dl><dt>Khi nào</dt><dd><code>allowFrom</code> trong <code>access.json</code> rỗng, dù phiên có đang chạy hay không. Bot bỏ qua mọi tin nhắn.</dd><dt>Nút</dt><dd><code>allowSomeone()</code>: hàm này đã có, chỉ cần nối vào nút.</dd></dl>
+</article>
+
+<article class="st new">
+<div class="hd"><h3>Cửa sổ khác đang giữ bot</h3><span class="tag">Mới</span></div>
+<div class="vs"><div class="row"><div class="txt"><div class="t1">Telegram</div><div class="t2"><i class="dot warn"></i><span>@my_claude_bot · runs in another window</span></div></div><span class="btn">Start</span></div></div>
+<dl><dt>Khi nào</dt><dd>Phiên của cửa sổ này không chạy, nhưng <code>livePoller()</code> thấy một tiến trình đang sống trong <code>bot.pid</code>.</dd><dt>Nút</dt><dd><code>start()</code>: hàm này đã hỏi <em>Stop It and Start Here</em>.</dd></dl>
+</article>
+
+<article class="st new">
+<div class="hd"><h3>Phiên dừng vì lỗi</h3><span class="tag">Mới</span></div>
+<div class="vs"><div class="row"><div class="txt"><div class="t1">Telegram</div><div class="t2"><i class="dot err"></i><span>@my_claude_bot · stopped with an error</span></div></div><span class="btn">Show</span></div></div>
+<dl><dt>Khi nào</dt><dd>Terminal còn mở nhưng có <code>exitStatus</code>: claude thoát lỗi, còn terminal vẫn giữ lại thông báo lỗi.</dd><dt>Nút</dt><dd>Mở terminal đó để đọc lỗi. Hiện <code>open()</code> sẽ xoá terminal đó và chạy lại, nên cần sửa (bước 1).</dd></dl>
+</article>
+
+</div>
+
+<p class="note" style="margin-top:16px">Nếu gặp nhiều lỗi cùng lúc, hàng chỉ hiện một, theo thứ tự ưu tiên: phiên lỗi, rồi cửa sổ khác, rồi chưa cho ai nhắn. Tên bot trong ảnh là tên giả.</p>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Sửa ở đâu</h2>
+<ol class="steps">
+<li>
+<h3><code>src/telegram.ts</code>: tính lỗi</h3>
+<ul>
+<li>Thêm trường <code>warn?: 'failed' | 'otherSession' | 'nobodyAllowed'</code> vào <code>TelegramView</code>.</li>
+<li>Viết hàm thuần <code>telegramWarn({ running, failed, allowed, otherPid })</code> để test được mà không cần VS Code. <code>view()</code> gọi hàm này với dữ liệu từ <code>readAccess()</code>, <code>livePoller()</code> và <code>terminal.exitStatus</code>.</li>
+<li><code>open()</code>: nếu terminal còn mở mà đã có <code>exitStatus</code> thì chỉ <code>show()</code>, không chạy lại. Mục <em>Start a Claude Session</em> trong menu vẫn chạy lại như cũ.</li>
+<li>Thêm <code>FileSystemWatcher</code> trên <code>access.json</code> và <code>bot.pid</code> để vẽ lại ngay khi có thay đổi. Vòng tick 30 giây vẫn là lưới an toàn.</li>
+<li>VS Code không có sự kiện khi tiến trình trong terminal thoát mà terminal vẫn mở. Vì vậy, sau <code>start()</code>, hẹn vẽ lại sau 5 và 15 giây, vì lỗi khởi động thường xảy ra sớm.</li>
+</ul>
+</li>
+<li>
+<h3><code>src/view.ts</code>: nối nút Allow</h3>
+<p>Thêm <code>telegramAllow</code> vào <code>COMMANDS</code>. Lệnh <code>claudeAccounts.telegramAllow</code> đã được đăng ký trong <code>extension.ts</code>.</p>
+</li>
+<li>
+<h3><code>media/view.js</code> và <code>view.css</code>: vẽ hàng</h3>
+<ul>
+<li>Thêm <code>warn</code> vào typedef <code>Telegram</code>. Trong <code>telegramRow()</code>, chọn chữ, lớp của chấm và nút theo <code>warn</code>, như sáu thẻ ở trên.</li>
+<li>CSS: thêm <code>.tg-dot.warn</code> dùng <code>var(--warn)</code> và <code>.tg-dot.err</code> dùng <code>var(--err)</code>. Hai màu này đã có sẵn, các chấm tài khoản dự phòng cũng đang dùng.</li>
+</ul>
+</li>
+<li>
+<h3><code>src/test/telegram.test.ts</code>: kiểm thử</h3>
+<p>Test cho <code>telegramWarn</code>: mỗi lỗi riêng, thứ tự ưu tiên khi có nhiều lỗi, và trường hợp phiên đang chạy thì bỏ qua <code>bot.pid</code> (vì đó là pid của chính phiên này).</p>
+</li>
+<li>
+<h3><code>README.md</code>: chữ và ảnh</h3>
+<p>Thêm ảnh dưới tiêu đề <em>Telegram</em>. Trong mục xử lý sự cố, sửa dòng <em>The bot does not answer</em> để nhắc tới chấm vàng/đỏ và dòng chữ trên hàng.</p>
+</li>
+</ol>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Ảnh cho README</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Mục</th><th>Cách làm</th></tr></thead>
+<tbody>
+<tr><td>File</td><td><code>docs/images/telegram.png</code>, rộng 680 px như <code>accounts-view.png</code> và <code>remote-control.png</code> (sidebar 340 px ở tỉ lệ 2x).</td></tr>
+<tr><td>Nội dung</td><td>View Accounts với hàng Telegram ở trạng thái <em>session running</em>, bên cạnh là terminal của phiên.</td></tr>
+<tr><td>Cách chụp</td><td>Chạy Extension Development Host (F5), dùng cùng theme với các ảnh cũ, rồi chụp. Mình chuẩn bị bot thử và trạng thái, bạn chụp màn hình. Hoặc mình viết một trang giả lập webview rồi chụp tự động bằng Edge headless, nhưng như vậy phải thêm file vào repo.</td></tr>
+<tr><td>Riêng tư</td><td>Dùng bot thử có tên giả và không để lộ token. Không chụp bot thật hay chat ID của bạn, vì README là công khai.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band doc">
+<div class="wrap">
+<h2>Cần bạn chốt</h2>
+<div class="ask"><b>1. Phiên lỗi: nút là “Show” hay “Restart”?</b><p>Mình đề xuất <em>Show</em>, vì lỗi cho biết lý do và chạy lại mù có thể lỗi y như cũ. Muốn chạy lại thì đóng terminal (hàng về <em>Start</em>) hoặc chọn <em>Start</em> trong menu.</p></div>
+<div class="ask"><b>2. Có báo “Bun chưa cài” trên hàng không?</b><p>Mình đề xuất không. Bấm <em>Start</em> là hỏi cài Bun ngay, nên thêm trạng thái này chỉ làm hàng rối hơn.</p></div>
+<div class="ask"><b>3. Ảnh: chụp tay hay giả lập?</b><p>Mình đề xuất chụp tay, vì ảnh thật khớp với các ảnh cũ và không phải thêm công cụ vào repo.</p></div>
+<p class="note">Quy mô ước tính: khoảng 80 dòng code và 30 dòng test, chưa tính ảnh.</p>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap"><p>claude-account-switcher · kế hoạch cho phần Telegram</p></div>
+</footer>
+
+</body>
+</html>

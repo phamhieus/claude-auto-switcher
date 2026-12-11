@@ -1,0 +1,266 @@
+import { strict as assert } from 'assert';
+import * as fs from 'fs';
+import { after, test } from 'node:test';
+import * as os from 'os';
+import * as path from 'path';
+import { findClaude, findOnPath } from '../claudePath';
+import {
+  allowedSenders,
+  allowSender,
+  findBunDir,
+  findSavedBotToken,
+  forgetFailedStart,
+  forgetSavedBotToken,
+  isPlausibleBotToken,
+  livePoller,
+  pathWith,
+  personName,
+  pluginInstalled,
+  readAccess,
+  sessionArgs,
+  SHOW_REPLIES,
+  TELEGRAM_CHANNEL,
+  TELEGRAM_PLUGIN,
+  telegramStateDir,
+  transcriptExists,
+  transcriptFile,
+  typingChat,
+  writeAccess,
+} from '../telegramSetup';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-acct-telegram-'));
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+let n = 0;
+function dir(): string {
+  const d = path.join(root, String(n++));
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+
+/** Made up: shaped like a bot token, not one. */
+const TOKEN = `123456789:${'A'.repeat(35)}`;
+
+test('a bot token is the bot number, a colon and the secret', () => {
+  assert.ok(isPlausibleBotToken(TOKEN));
+  assert.ok(!isPlausibleBotToken('sk-ant-oat01-abc'));
+  assert.ok(!isPlausibleBotToken('12345:short'));
+  assert.ok(!isPlausibleBotToken(` ${TOKEN}`));
+});
+
+test('the state folder follows TELEGRAM_STATE_DIR, then CLAUDE_CONFIG_DIR', () => {
+  assert.equal(telegramStateDir({ TELEGRAM_STATE_DIR: '/s' }), '/s');
+  assert.equal(telegramStateDir({ CLAUDE_CONFIG_DIR: path.join('/c') }), path.join('/c', 'channels', 'telegram'));
+  assert.equal(telegramStateDir({}), path.join(os.homedir(), '.claude', 'channels', 'telegram'));
+});
+
+test('allowing someone turns strangers away and keeps the rest of access.json', () => {
+  const d = dir();
+  assert.deepEqual(readAccess(d), {}); // no file
+  writeAccess(d, { dmPolicy: 'pairing', allowFrom: ['1', '2'], groups: { '-100': { requireMention: true } }, ackReaction: '👀', pending: { abc: {} } });
+  const a = allowSender(readAccess(d), '2');
+  assert.equal(a.dmPolicy, 'allowlist');
+  assert.deepEqual(a.allowFrom, ['1', '2']);
+  assert.deepEqual(a.groups, { '-100': { requireMention: true } });
+  assert.equal(a.ackReaction, '👀');
+  assert.deepEqual(a.pending, { abc: {} });
+  writeAccess(d, a);
+  assert.deepEqual(readAccess(d), a);
+  assert.deepEqual(fs.readdirSync(d), ['access.json']); // no temporary file left
+});
+
+test('a new access.json has every key the plugin expects', () => {
+  assert.deepEqual(allowSender({}, '7'), { dmPolicy: 'allowlist', allowFrom: ['7'], groups: {}, pending: {} });
+});
+
+test('only an allowlist counts as people allowed', () => {
+  assert.deepEqual(allowedSenders({ dmPolicy: 'allowlist', allowFrom: ['1', 2 as unknown as string] }), ['1']);
+  assert.deepEqual(allowedSenders({ dmPolicy: 'pairing', allowFrom: ['1'] }), []);
+  assert.deepEqual(allowedSenders({}), []);
+});
+
+test('an unreadable access.json reads as empty', () => {
+  const d = dir();
+  fs.writeFileSync(path.join(d, 'access.json'), '[1,2]');
+  assert.deepEqual(readAccess(d), {});
+  fs.writeFileSync(path.join(d, 'access.json'), '{oops');
+  assert.deepEqual(readAccess(d), {});
+});
+
+test('a token in the plugin .env is found, and taken out with the rest of the file kept', () => {
+  const d = dir();
+  const env = path.join(d, '.env');
+  fs.writeFileSync(env, `# bot\nTELEGRAM_BOT_TOKEN="${TOKEN}"\nOTHER=1\n`);
+  assert.deepEqual(findSavedBotToken(d), { token: TOKEN, file: env });
+  assert.deepEqual(forgetSavedBotToken(d), [env]);
+  assert.equal(fs.readFileSync(env, 'utf8'), '# bot\nOTHER=1\n');
+  assert.equal(findSavedBotToken(d), undefined);
+  assert.deepEqual(forgetSavedBotToken(d), []);
+});
+
+test('an .env holding only the token goes, and a bot-token file is found and removed too', () => {
+  const d = dir();
+  fs.writeFileSync(path.join(d, '.env'), `TELEGRAM_BOT_TOKEN=${TOKEN}\r\n`);
+  fs.writeFileSync(path.join(d, 'bot-token'), `${TOKEN}\n`);
+  assert.equal(findSavedBotToken(d)?.file, path.join(d, '.env'));
+  assert.equal(forgetSavedBotToken(d).length, 2);
+  assert.deepEqual(fs.readdirSync(d), []);
+});
+
+test('a bot-token file alone is found', () => {
+  const d = dir();
+  fs.writeFileSync(path.join(d, 'bot-token'), TOKEN);
+  assert.deepEqual(findSavedBotToken(d), { token: TOKEN, file: path.join(d, 'bot-token') });
+});
+
+test('the plugin counts as installed when Claude Code lists an install of it', () => {
+  const home = dir();
+  assert.ok(!pluginInstalled(home));
+  fs.mkdirSync(path.join(home, 'plugins'));
+  const list = path.join(home, 'plugins', 'installed_plugins.json');
+  fs.writeFileSync(list, JSON.stringify({ version: 2, plugins: { 'other@x': [{}] } }));
+  assert.ok(!pluginInstalled(home));
+  fs.writeFileSync(list, JSON.stringify({ version: 2, plugins: { [TELEGRAM_PLUGIN]: [{ scope: 'user' }] } }));
+  assert.ok(pluginInstalled(home));
+});
+
+test('a poller is live only while its process is', () => {
+  const d = dir();
+  assert.equal(livePoller(d), undefined);
+  fs.writeFileSync(path.join(d, 'bot.pid'), String(process.pid));
+  assert.equal(livePoller(d), undefined); // this process is never the poller
+  fs.writeFileSync(path.join(d, 'bot.pid'), String(process.ppid));
+  assert.equal(livePoller(d), process.ppid);
+  fs.writeFileSync(path.join(d, 'bot.pid'), '99999999');
+  assert.equal(livePoller(d), undefined);
+  fs.writeFileSync(path.join(d, 'bot.pid'), 'x');
+  assert.equal(livePoller(d), undefined);
+});
+
+test('the plugin server comes off the needs-auth list, and the other servers stay', () => {
+  const d = dir();
+  const file = path.join(d, 'mcp-needs-auth-cache.json');
+  assert.equal(forgetFailedStart(d), false); // no list
+  fs.writeFileSync(file, JSON.stringify({ figma: { timestamp: 1 }, 'plugin:telegram:telegram': { timestamp: 2, id: 'x' } }));
+  assert.equal(forgetFailedStart(d), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { figma: { timestamp: 1 } });
+  assert.equal(forgetFailedStart(d), false); // not listed any more: the file is left as it is
+  fs.writeFileSync(file, 'not json');
+  assert.equal(forgetFailedStart(d), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'not json');
+});
+
+test('bun is found on the PATH, else where its installers put it', () => {
+  const exe = process.platform === 'win32' ? 'bun.exe' : 'bun';
+  const home = dir();
+  const onPath = dir();
+  fs.writeFileSync(path.join(onPath, exe), '');
+  const local = path.join(home, 'local');
+  const env = process.platform === 'win32' ? { Path: onPath, PATHEXT: '.EXE', LOCALAPPDATA: local } : { PATH: onPath };
+  assert.equal(findBunDir(env, process.platform, home), onPath);
+  const bare = process.platform === 'win32' ? { Path: '', PATHEXT: '.EXE', LOCALAPPDATA: local } : { PATH: '' };
+  assert.equal(findBunDir(bare, process.platform, home), undefined);
+  const own = path.join(home, '.bun', 'bin');
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(path.join(own, exe), '');
+  assert.equal(findBunDir(bare, process.platform, home), own);
+});
+
+test('winget puts bun in its package folder', () => {
+  const home = dir();
+  const local = path.join(home, 'local');
+  const pkg = path.join(local, 'Microsoft', 'WinGet', 'Packages', 'Oven-sh.Bun_Microsoft.Winget.Source_8wekyb3d8bbwe', 'bun-windows-x64');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'bun.exe'), '');
+  assert.equal(findBunDir({ Path: '', PATHEXT: '.EXE', LOCALAPPDATA: local }, 'win32', home), pkg);
+});
+
+test('bun goes first on the PATH, once', () => {
+  const a = path.resolve('/a');
+  const b = path.resolve('/b');
+  assert.deepEqual(pathWith({ Path: [a, b].join(path.delimiter) }, b), { key: 'Path', value: [b, a].join(path.delimiter) });
+  assert.deepEqual(pathWith({}, b), { key: 'PATH', value: b });
+});
+
+test('findOnPath gives the full path, in PATHEXT order on Windows', () => {
+  const d = dir();
+  fs.writeFileSync(path.join(d, 'claude.cmd'), '');
+  fs.writeFileSync(path.join(d, 'claude.exe'), '');
+  assert.equal(findOnPath('claude', { Path: d, PATHEXT: '.EXE;.CMD' }, 'win32'), path.join(d, 'claude.exe'));
+  assert.equal(findOnPath('claude', { Path: d, PATHEXT: '.CMD;.EXE' }, 'win32'), path.join(d, 'claude.cmd'));
+  assert.equal(findOnPath('nothing', { Path: d, PATHEXT: '.EXE' }, 'win32'), undefined);
+});
+
+test('findClaude falls back to the copy of the Claude Code extension', () => {
+  const bundled = dir();
+  const exe = process.platform === 'win32' ? 'claude.exe' : 'claude';
+  fs.writeFileSync(path.join(bundled, exe), '');
+  const env = process.platform === 'win32' ? { Path: '', PATHEXT: '.EXE' } : { PATH: '' };
+  assert.equal(findClaude(env, process.platform, bundled), path.join(bundled, exe));
+  assert.equal(findClaude(env, process.platform, undefined), undefined);
+});
+
+test('the session starts with the channel and its own id, and resumes that id later', () => {
+  assert.deepEqual(sessionArgs('id-1', false), ['--channels', TELEGRAM_CHANNEL, '--session-id', 'id-1', '--append-system-prompt', SHOW_REPLIES]);
+  assert.deepEqual(sessionArgs('id-1', true), ['--channels', TELEGRAM_CHANNEL, '--resume', 'id-1', '--append-system-prompt', SHOW_REPLIES]);
+});
+
+test('the note on showing replies passes through cmd.exe unchanged', () => {
+  assert.doesNotMatch(SHOW_REPLIES, /["<>&|^%!]/);
+});
+
+test('a session can be resumed once it wrote a transcript, in any project folder', () => {
+  const projects = dir();
+  assert.ok(!transcriptExists(projects, 'abc'));
+  fs.mkdirSync(path.join(projects, 'd--work'));
+  fs.writeFileSync(path.join(projects, 'd--work', 'abc.jsonl'), '{}\n');
+  assert.ok(transcriptExists(projects, 'abc'));
+  assert.ok(!transcriptExists(projects, 'abd'));
+  assert.ok(!transcriptExists(path.join(projects, 'missing'), 'abc'));
+});
+
+// Transcript lines shaped as Claude Code writes them for the Telegram session.
+const tg = (chat: string) =>
+  JSON.stringify({
+    type: 'user',
+    isMeta: true,
+    message: { role: 'user', content: `<channel source="plugin:telegram:telegram" chat_id="${chat}" message_id="1" user="u" user_id="${chat}" ts="2026-12-10T16:37:12.000Z">\nhi\n</channel>` },
+  });
+const step = (name: string) => JSON.stringify({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name, input: {} }] } });
+const toolResult = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } });
+const answered = JSON.stringify({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'x' }] } });
+const typed = JSON.stringify({ type: 'user', message: { content: 'fix it' } });
+const reminder = JSON.stringify({ type: 'user', isMeta: true, message: { content: '<system-reminder>x</system-reminder>' } });
+const REPLY = 'mcp__plugin_telegram_telegram__reply';
+const typingIn = (...lines: string[]) => typingChat(lines.join('\n') + '\n');
+
+test('"typing…" shows while Claude works on a Telegram message, and stops once it answered there', () => {
+  assert.equal(typingIn(answered, tg('42')), '42'); // just arrived
+  assert.equal(typingIn(tg('42'), reminder, step('Bash')), '42');
+  assert.equal(typingIn(tg('42'), step('Bash'), toolResult), '42');
+  assert.equal(typingIn(tg('42'), step(REPLY)), undefined); // answered: the turn is ending
+  assert.equal(typingIn(tg('42'), step(REPLY), toolResult), undefined);
+  assert.equal(typingIn(tg('42'), step(REPLY), toolResult, step('Read')), '42'); // a word on the way, then more work
+  assert.equal(typingIn(tg('42'), step('Bash'), toolResult, answered), undefined);
+});
+
+test('no "typing…" for a turn begun in the terminal, and subagent lines do not count', () => {
+  assert.equal(typingIn(tg('42'), answered, typed, step('Bash')), undefined);
+  assert.equal(typingIn('{"cut line'), undefined);
+  const subagent = JSON.stringify({ type: 'assistant', isSidechain: true, message: { stop_reason: 'end_turn', content: [] } });
+  assert.equal(typingIn(tg('42'), step('Task'), subagent), '42');
+});
+
+test('a transcript is found in whichever project folder holds it', () => {
+  const projects = dir();
+  assert.equal(transcriptFile(projects, 'abc'), undefined);
+  fs.mkdirSync(path.join(projects, 'd--work'));
+  fs.writeFileSync(path.join(projects, 'd--work', 'abc.jsonl'), '');
+  assert.equal(transcriptFile(projects, 'abc'), path.join(projects, 'd--work', 'abc.jsonl'));
+  assert.equal(transcriptFile(path.join(projects, 'missing'), 'abc'), undefined);
+});
+
+test('a person is named with their username when they have one', () => {
+  assert.equal(personName({ id: 1, is_bot: false, first_name: 'An', last_name: 'Lê', username: 'an' }), 'An Lê (@an)');
+  assert.equal(personName({ id: 1, is_bot: false, first_name: '' }), 'Someone');
+});

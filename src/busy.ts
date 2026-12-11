@@ -13,7 +13,7 @@ const SUBAGENT_WINDOW_MS = 6 * 60 * 60 * 1000;
 /** Bytes read from the end of a transcript to find its last message. */
 const TAIL_BYTES = 512 * 1024;
 /** Stop reasons that end a turn. tool_use, pause_turn and a missing one (still streaming) do not. */
-const TURN_ENDS = new Set(['end_turn', 'stop_sequence', 'refusal']);
+export const TURN_ENDS = new Set(['end_turn', 'stop_sequence', 'refusal']);
 /** User lines of a local command (/model, ! bash): no request to the model follows them. */
 const LOCAL_COMMAND = /^<(command-name|command-message|command-args|local-command-[a-z]+|bash-input|bash-stdout|bash-stderr)>/;
 
@@ -212,7 +212,8 @@ async function newestWrite(dir: string): Promise<number> {
   return newest;
 }
 
-async function readTail(file: string, size: number): Promise<string> {
+/** The last TAIL_BYTES of a file of this size. */
+export async function readTail(file: string, size: number): Promise<string> {
   const length = Math.min(size, TAIL_BYTES);
   const fh = await fs.promises.open(file, 'r');
   try {

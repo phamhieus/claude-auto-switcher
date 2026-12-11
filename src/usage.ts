@@ -59,7 +59,7 @@ const PROBE_UNSET = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_U
 
 export type UsageResult = { ok: true; windows: UsageWindow[] } | { ok: false; error: string; retryAt?: number; signedOut?: boolean };
 
-interface ClaudeRun {
+export interface ClaudeRun {
   stdout: string;
   stderr: string;
   code: number | null;
@@ -71,7 +71,7 @@ interface ClaudeRun {
  * Runs claude with these arguments and environment, in workDir (the extension's storage folder: no project settings),
  * and collects what it prints. cmd /c also finds claude.cmd installs.
  */
-function runClaude(args: string[], env: NodeJS.ProcessEnv, workDir: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<ClaudeRun> {
+export function runClaude(args: string[], env: NodeJS.ProcessEnv, workDir: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<ClaudeRun> {
   return new Promise((resolve) => {
     try {
       fs.mkdirSync(workDir, { recursive: true });
