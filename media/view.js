@@ -21,11 +21,13 @@
    *   telegram?: Telegram | null }} State
    * @typedef {{ id: string, name: string, username?: string, addedAt?: number }} TgPerson
    * @typedef {{ stage: 'token'|'checking'|'waiting'|'confirm'|'done', more?: boolean, checking?: 'plugin'|'token', saved?: boolean,
-   *   error?: string, bot?: { username: string, name?: string }, expired?: boolean, code?: string, allowed?: string[],
+   *   error?: string, bot?: { username: string, name?: string }, expired?: boolean, code?: string, allowed?: string[], others?: number,
    *   person?: { id: string, name: string, username?: string, text?: string, at: number } }} TgSetup
+   * @typedef {{ id: string, username: string, name?: string, active: boolean, rejected: boolean, people: TgPerson[], token: string,
+   *   usedAt?: number }} TgBot
    * @typedef {{ bot?: string, botName?: string, state: 'off'|'ready'|'running',
    *   warn?: 'rejected'|'failed'|'otherSession'|'nobodyAllowed', activity?: 'working'|'replied', terminal?: boolean,
-   *   people?: TgPerson[], token?: string, setup?: TgSetup }} Telegram
+   *   bots?: TgBot[], setup?: TgSetup }} Telegram
    * @typedef {{ id: string, value: string, fresh?: boolean, suggested?: string }} Editing
    */
 
@@ -50,15 +52,19 @@
   /** The note that the /login account's token is in use: shown for a few seconds each time that account comes into use. @type {{ id: string, until: number } | null} */
   let tokenNote = null;
   const TOKEN_NOTE_MS = 6000;
-  /** The Telegram settings page is open in place of the list. */
-  let tgPage = false;
+  /** A Telegram page is open in place of the list: the saved bots, or one bot's settings. @type {{ bot?: string } | null} */
+  let tgPage = null;
   /** What is typed in set-up's token box: kept here, never in the saved state, and dropped once set-up moves on. */
   let tgToken = '';
   let tgShowToken = false;
   /** The token typed does not look like one. */
   let tgBadToken = false;
-  /** Remove this bot was clicked: the settings page asks in place. */
-  let tgAskRemove = false;
+  /** The bot whose Remove this bot was clicked: its page asks in place. @type {string | null} */
+  let tgAskRemove = null;
+  /** The bot Use was clicked for, until it is in use. @type {string | null} */
+  let tgSwitching = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let tgSwitchTimer;
   /** A bot token from @BotFather: the bot's number, a colon, then the secret (isPlausibleBotToken). */
   const BOT_TOKEN = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
   const BAD_TOKEN = 'That isn’t a bot token. It looks like 123456789:AAH… with no spaces.';
@@ -102,6 +108,7 @@
     // A phone: Telegram remote.
     phone: S('<rect x="4.5" y="1.5" width="7" height="13" rx="1.8"/><path d="M7 12h2"/>'),
     back: S('<path d="M10 3.5 5.5 8 10 12.5"/>'),
+    chevron: S('<path d="M6 3.5 10.5 8 6 12.5"/>'),
     eye: S('<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>'),
     lock: S('<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
     chat: S('<path d="M3 3.5h10v7H7.5L4.5 13v-2.5H3z"/>'),
@@ -478,7 +485,7 @@
    * @param {Telegram} t @returns {{ text: string, tone: 'muted'|'ok'|'warn'|'err'|'busy' }}
    */
   function tgStatus(t) {
-    if (t.state === 'off') return { text: 'Prompts from your phone', tone: 'muted' };
+    if (t.state === 'off') return { text: t.bots?.length ? 'No bot in use' : 'Prompts from your phone', tone: 'muted' };
     if (t.warn === 'rejected') return { text: 'Token rejected', tone: 'err' };
     if (t.warn === 'failed') return { text: 'Stopped with an error', tone: 'err' };
     if (t.warn === 'nobodyAllowed') return { text: 'No one allowed yet', tone: 'warn' };
@@ -491,6 +498,7 @@
 
   /** The button the Telegram row shows in place of its switch, when something needs doing first. @param {Telegram} t */
   function tgFix(t) {
+    if (t.state === 'off' && t.bots?.length) return { label: 'Choose', title: 'Choose a saved bot to use', run: () => openTgPage({}) };
     if (t.state === 'off') return { label: 'Set up', title: 'Connect a Telegram bot', run: () => tg('setup') };
     if (t.warn === 'rejected') return { label: 'New token', title: 'Telegram no longer accepts the bot token: paste a new one', run: () => tg('setup') };
     if (t.warn === 'failed') return { label: 'Show', title: 'Show the terminal, with why the session stopped', run: () => tg('show') };
@@ -538,7 +546,11 @@
       h('span', { class: 'tile', 'aria-hidden': 'true' }, icon('phone')),
       h(
         'div',
-        { class: 'auto-text', title: t.bot ? `Telegram settings · @${t.bot}` : 'Set up Telegram remote', onClick: () => (t.bot ? openTgPage() : tg('setup')) },
+        {
+          class: 'auto-text',
+          title: t.bot ? `Telegram settings · @${t.bot}` : t.bots?.length ? 'Telegram bots' : 'Set up Telegram remote',
+          onClick: () => (t.bots?.length ? openTgPage({}) : tg('setup')),
+        },
         h('div', { class: 'auto-title', text: 'Telegram remote' }),
         h('div', { class: `auto-sub tg-sub ${st.tone}`, role: 'status' }, tgDot(st.tone), h('span', { class: 'auto-desc', text: st.text })),
       ),
@@ -548,16 +560,17 @@
     );
   }
 
-  function openTgPage() {
-    tgPage = true;
-    tgAskRemove = false;
+  /** @param {{ bot?: string }} page */
+  function openTgPage(page) {
+    tgPage = page;
+    tgAskRemove = null;
     render();
     window.scrollTo(0, 0);
   }
 
   function closeTgPage() {
-    tgPage = false;
-    tgAskRemove = false;
+    tgPage = null;
+    tgAskRemove = null;
     render();
   }
 
@@ -622,40 +635,175 @@
           : t.state === 'running'
             ? ['Listening', 'ok']
             : ['Paused', 'muted'];
-    return h('span', { class: `chip${tone === 'warn' || tone === 'err' ? ` ${tone}` : ''}` }, h('span', { class: `chip-dot ${tone}`, 'aria-hidden': 'true' }), text);
+    return chip(text, tone);
   }
 
-  /** The bot: its state, the switch, who may message it, its token. @param {Telegram} t */
+  /** @param {string} text @param {string} tone */
+  function chip(text, tone) {
+    return h('span', { class: `chip${tone === 'warn' || tone === 'err' || tone === 'ok' ? ` ${tone}` : ''}` }, h('span', { class: `chip-dot ${tone}`, 'aria-hidden': 'true' }), text);
+  }
+
+  /** @param {number} n */
+  function allowedCount(n) {
+    return n === 1 ? '1 account allowed' : `${n} accounts allowed`;
+  }
+
+  /** "3d ago". @param {number} at */
+  function since(at) {
+    const m = Math.max(0, Math.round((Date.now() - at) / 60000));
+    if (m < 1) return 'just now';
+    if (m < 60) return `${m}m ago`;
+    const hrs = Math.round(m / 60);
+    return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
+  }
+
+  /** What a saved bot's row says under its name. @param {TgBot} b @returns {{ text: string, tone: string }} */
+  function botMeta(b) {
+    const n = b.people.length;
+    if (b.rejected) return { text: 'Token rejected', tone: 'err' };
+    if (b.active) return { text: `In use · ${n} allowed`, tone: '' };
+    if (!n) return { text: 'No one allowed yet', tone: 'warn' };
+    return { text: `${n} allowed${b.usedAt ? ` · used ${since(b.usedAt)}` : ''}`, tone: '' };
+  }
+
+  /** Puts a saved bot in use: it says Switching… until it is. @param {string} id */
+  function useBot(id) {
+    tgSwitching = id;
+    clearTimeout(tgSwitchTimer);
+    tgSwitchTimer = setTimeout(() => {
+      tgSwitching = null;
+      render();
+    }, 20000);
+    tg('useBot', { id });
+    render();
+  }
+
+  function switchingNote() {
+    return h('span', { class: 'tg-switching', role: 'status' }, tgDot('busy'), 'Switching…');
+  }
+
+  /** A saved bot in the list: it opens its settings; Use puts it in use. @param {TgBot} b */
+  function botRow(b) {
+    const meta = botMeta(b);
+    const name = b.name || `@${b.username}`;
+    return h(
+      'li',
+      { class: `tg-person tg-bot${b.active ? ' active' : ''}`, onClick: () => openTgPage({ bot: b.id }) },
+      h(
+        'button',
+        { class: 'tg-bot-main', 'data-key': `tg-bot-${b.id}`, title: `Settings of @${b.username}` },
+        h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(name.replace(/^@/, ''))),
+        h('span', { class: 'tg-id-text' }, h('span', { class: 'tg-id-name', text: name }), h('span', { class: `tg-id-sub ${meta.tone}`, text: meta.text })),
+      ),
+      b.active || b.rejected
+        ? null
+        : tgSwitching === b.id
+          ? switchingNote()
+          : h(
+              'button',
+              {
+                class: 'btn small secondary',
+                'data-key': `tg-use-${b.id}`,
+                title: `Use @${b.username} for Telegram remote`,
+                disabled: !!tgSwitching,
+                onClick: (/** @type {MouseEvent} */ e) => {
+                  e.stopPropagation();
+                  useBot(b.id);
+                },
+              },
+              'Use',
+            ),
+      h('span', { class: 'tg-chev', 'aria-hidden': 'true' }, icon('chevron')),
+    );
+  }
+
+  /** Telegram remote: the bot in use, with the switch, then every saved bot. @param {Telegram} t */
   function telegramPage(t) {
-    const people = t.people || [];
-    const n = people.length;
-    const bot = t.bot || '';
+    const bots = t.bots || [];
+    const active = bots.find((b) => b.active);
     return h(
       'section',
       { class: 'page' },
-      pageHead('TELEGRAM REMOTE', closeTgPage, 'Back to accounts'),
+      pageHead('TELEGRAM BOTS', closeTgPage, 'Back to accounts'),
+      active
+        ? h(
+            'div',
+            { class: 'tg-block' },
+            tgIdentity(active.name || `@${active.username}`, `@${active.username}`, true),
+            h('div', { class: 'chips' }, chip('In use', 'ok'), tgChip(t), h('span', { class: 'chip', text: allowedCount(active.people.length) })),
+            h(
+              'div',
+              { class: 'tg-links' },
+              h('button', { class: 'btn small secondary', 'data-key': 'tg-open-bot', onClick: () => tg('openBot') }, icon('external'), 'Open in Telegram'),
+              t.terminal ? h('button', { class: 'btn small secondary', 'data-key': 'tg-show', onClick: () => tg('show') }, icon('prompt'), 'Show terminal') : null,
+            ),
+          )
+        : h(
+            'div',
+            { class: 'tg-block' },
+            tgIdentity('No bot in use', 'Telegram remote is off', true, '–'),
+            h('p', { class: 'tg-hint', text: 'Use one of the saved bots below, or add one.' }),
+          ),
+      active
+        ? h(
+            'div',
+            { class: 'tg-accept' },
+            h(
+              'div',
+              { class: 'tg-accept-text' },
+              h('span', { class: 'tg-accept-title', text: 'Accept prompts' }),
+              h('span', { class: 'tg-hint', text: 'Runs a Claude Code session in a terminal here, on the account in use. It follows auto-switch.' }),
+            ),
+            t.warn === 'rejected' ? null : tgSwitch(t.state === 'running', 'tg-accept'),
+          )
+        : null,
+      h(
+        'div',
+        { class: 'tg-section' },
+        h(
+          'div',
+          { class: 'tg-section-head' },
+          h('span', { class: 'tg-section-title', text: 'Saved bots' }),
+          h('span', { class: 'tg-count', text: String(bots.length) }),
+          h('span', { class: 'page-gap' }),
+          h('span', { class: 'tg-count', text: 'One in use at a time' }),
+        ),
+        h('ul', { class: 'tg-people' }, bots.map(botRow)),
+        h('button', { class: 'add-card', 'data-key': 'tg-add-bot', onClick: () => tg('setup') }, h('span', { class: 'add-icon' }, icon('plus')), 'Add a bot'),
+      ),
+    );
+  }
+
+  /** One saved bot: use it, who may message it, its token, remove it. @param {TgBot} b @param {number} count bots saved */
+  function botPage(b, count) {
+    const people = b.people;
+    const n = people.length;
+    const at = `@${b.username}`;
+    return h(
+      'section',
+      { class: 'page' },
+      pageHead('BOT SETTINGS', () => openTgPage({}), 'Back to Telegram bots'),
       h(
         'div',
         { class: 'tg-block' },
-        tgIdentity(t.botName || `@${bot}`, `@${bot}`, true),
-        h('div', { class: 'chips' }, tgChip(t), h('span', { class: 'chip', text: n === 1 ? '1 account allowed' : `${n} accounts allowed` })),
+        tgIdentity(b.name || at, at, true),
+        h(
+          'div',
+          { class: 'chips' },
+          b.rejected ? chip('Token rejected', 'err') : b.active ? chip('In use', 'ok') : chip('Saved', 'muted'),
+          h('span', { class: 'chip', text: allowedCount(n) }),
+        ),
+        b.rejected ? h('p', { class: 'tg-error', role: 'alert', text: 'Telegram no longer accepts this bot’s token. Copy it again from @BotFather, then Replace it below.' }) : null,
         h(
           'div',
           { class: 'tg-links' },
-          h('button', { class: 'btn small secondary', 'data-key': 'tg-open-bot', onClick: () => tg('openBot') }, icon('external'), 'Open in Telegram'),
-          t.terminal ? h('button', { class: 'btn small secondary', 'data-key': 'tg-show', onClick: () => tg('show') }, icon('prompt'), 'Show terminal') : null,
+          b.active || b.rejected
+            ? null
+            : tgSwitching === b.id
+              ? switchingNote()
+              : h('button', { class: 'btn small primary', 'data-key': 'tg-use', disabled: !!tgSwitching, onClick: () => useBot(b.id) }, 'Use this bot'),
+          h('button', { class: 'btn small secondary', 'data-key': 'tg-open-bot', onClick: () => tg('openBot', { id: b.id }) }, icon('external'), 'Open in Telegram'),
         ),
-      ),
-      h(
-        'div',
-        { class: 'tg-accept' },
-        h(
-          'div',
-          { class: 'tg-accept-text' },
-          h('span', { class: 'tg-accept-title', text: 'Accept prompts' }),
-          h('span', { class: 'tg-hint', text: 'Runs a Claude Code session in a terminal here, on the account in use. It follows auto-switch.' }),
-        ),
-        t.warn === 'rejected' ? null : tgSwitch(t.state === 'running', 'tg-accept'),
       ),
       h(
         'div',
@@ -672,14 +820,24 @@
                   tgIdentity(p.name, personMeta(p), false, p.addedAt ? undefined : '#'),
                   h(
                     'button',
-                    { class: 'icon-btn', 'data-key': `tg-rm-${p.id}`, title: `Remove ${p.name}`, 'aria-label': `Remove ${p.name}`, onClick: () => tg('removePerson', { id: p.id }) },
+                    {
+                      class: 'icon-btn',
+                      'data-key': `tg-rm-${p.id}`,
+                      title: `Remove ${p.name}`,
+                      'aria-label': `Remove ${p.name}`,
+                      onClick: () => tg('removePerson', { id: p.id, bot: b.id }),
+                    },
                     icon('close'),
                   ),
                 ),
               ),
             )
           : h('p', { class: 'tg-none', text: 'No one can send prompts to this bot yet.' }),
-        h('button', { class: 'add-card', 'data-key': 'tg-add', onClick: () => tg('addPerson') }, h('span', { class: 'add-icon' }, icon('plus')), 'Allow another account'),
+        b.active
+          ? h('button', { class: 'add-card', 'data-key': 'tg-add', onClick: () => tg('addPerson') }, h('span', { class: 'add-icon' }, icon('plus')), 'Allow another account')
+          : b.rejected
+            ? null
+            : h('span', { class: 'tg-hint', text: 'Use this bot to allow more accounts. It can only reply while it’s the bot in use.' }),
       ),
       h(
         'div',
@@ -688,35 +846,38 @@
         h(
           'div',
           { class: 'tg-token-row' },
-          h('span', { class: 'tg-token mono', text: t.token || '' }),
+          h('span', { class: 'tg-token mono', text: b.token }),
           h('button', { class: 'btn small secondary', 'data-key': 'tg-replace', onClick: () => tg('setup') }, 'Replace'),
         ),
         h('span', { class: 'tg-hint', text: 'Kept in VS Code’s secret storage, on this computer only.' }),
-        tgAskRemove
+        tgAskRemove === b.id
           ? h(
               'div',
-              { class: 'tg-confirm', role: 'alertdialog', 'aria-label': `Remove @${bot}?` },
-              h('span', { text: `Remove @${bot}? The Telegram session stops, and VS Code forgets the bot token.` }),
+              { class: 'tg-confirm', role: 'alertdialog', 'aria-label': `Remove ${at}?` },
+              h('span', {
+                text: b.active ? `Remove ${at}? Telegram remote turns off until you pick another bot.` : `Remove ${at}? Its token is deleted from this computer.`,
+              }),
               h(
                 'div',
                 { class: 'empty-actions pair tg-pair' },
-                h('button', { class: 'btn secondary', 'data-key': 'tg-rm-cancel', onClick: () => ((tgAskRemove = false), render()) }, 'Cancel'),
+                h('button', { class: 'btn secondary', 'data-key': 'tg-rm-cancel', onClick: () => ((tgAskRemove = null), render()) }, 'Cancel'),
                 h(
                   'button',
                   {
                     class: 'btn danger',
                     'data-key': 'tg-rm-ok',
                     onClick: () => {
-                      tgAskRemove = false;
-                      tgPage = false;
-                      tg('remove');
+                      tgAskRemove = null;
+                      tgPage = count > 1 ? {} : null;
+                      tg('removeBot', { id: b.id });
+                      render();
                     },
                   },
                   'Remove',
                 ),
               ),
             )
-          : h('button', { class: 'btn ghost small danger-text', 'data-key': 'tg-remove', onClick: () => ((tgAskRemove = true), render()) }, 'Remove this bot'),
+          : h('button', { class: 'btn ghost small danger-text', 'data-key': 'tg-remove', onClick: () => ((tgAskRemove = b.id), render()) }, 'Remove this bot'),
       ),
     );
   }
@@ -963,11 +1124,11 @@
             class: 'btn ghost wide',
             'data-key': 'tg-settings',
             onClick: () => {
-              tgPage = true;
+              tgPage = {};
               tg('cancel');
             },
           },
-          'Bot settings',
+          su.others ? 'Manage saved bots' : 'Bot settings',
         ),
       ),
     );
@@ -1781,12 +1942,19 @@
       tgBadToken = false;
       tgShowToken = false;
     }
-    if (tgPage && !t?.bot) tgPage = false;
+    const bots = t?.bots || [];
+    if (tgSwitching && !bots.some((b) => b.id === tgSwitching && !b.active)) {
+      tgSwitching = null;
+      clearTimeout(tgSwitchTimer);
+    }
+    if (tgPage && !bots.length) tgPage = null;
+    const page = tgPage?.bot ? bots.find((b) => b.id === tgPage?.bot) : undefined;
+    if (tgPage?.bot && !page) tgPage = {};
     const parts = [];
     if (su) {
       parts.push(telegramSetup(su), footer(s));
     } else if (tgPage && t) {
-      parts.push(telegramPage(t), footer(s));
+      parts.push(page ? botPage(page, bots.length) : telegramPage(t), footer(s));
     } else if (!s.accounts.length) {
       parts.push(s.signIn ? signInView(s.signIn) : emptyState(), footer(s));
     } else {

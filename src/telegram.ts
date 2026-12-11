@@ -12,6 +12,8 @@ import {
   allowSender,
   anyoneAllowed,
   BOT_TOKEN_VAR,
+  botId,
+  botStateDir,
   bunInstallCommand,
   claudeHome,
   disallowSender,
@@ -25,10 +27,13 @@ import {
   livePoller,
   maskToken,
   pairingCode,
+  parseBots,
   pathWith,
   personName,
   pluginInstalled,
   readAccess,
+  SavedBot,
+  SavedBots,
   sendMessage,
   sendTyping,
   sessionArgs,
@@ -42,12 +47,18 @@ import {
   transcriptExists,
   transcriptFile,
   typingChat,
+  withBot,
+  withoutBot,
   writeAccess,
 } from './telegramSetup';
 import { runClaude } from './usage';
 
-/** The bot, kept in SecretStorage: shared by every window, and onDidChange tells them all. */
-const SECRET_KEY = 'claudeAccounts.telegram.bot';
+/** The saved bots (SavedBots), kept in SecretStorage: shared by every window, and onDidChange tells them all. */
+const BOTS_KEY = 'claudeAccounts.telegram.bots';
+/** The one bot the first Telegram release kept: moved into BOTS_KEY. */
+const LEGACY_BOT_KEY = 'claudeAccounts.telegram.bot';
+/** The bot saved first, which keeps the plugin's own state folder (botStateDir). Kept after it is removed. */
+const FIRST_BOT_KEY = 'claudeAccounts.telegram.firstBot';
 /** The session of this workspace (SessionState), so it comes back in the same chat after a restart. */
 const SESSION_KEY = 'claudeAccounts.telegram.session';
 /** Names of the people allowed, learnt when they were allowed: access.json keeps only their ids. Shared by every window. */
@@ -71,12 +82,6 @@ const REPLIED_FOR_MS = 60_000;
 const START_CHECKS_MS = [5_000, 15_000];
 const BAD_TOKEN = 'That isn’t a bot token. It looks like 123456789:AAH… with no spaces.';
 
-interface Bot {
-  token: string;
-  username: string;
-  name?: string;
-}
-
 interface SessionState {
   /** The Claude session id the terminal runs: it resumes this chat when it starts again. */
   id: string;
@@ -85,27 +90,44 @@ interface SessionState {
   reopenAt?: number;
 }
 
-/** Someone allowed to message the bot, as they were when they were allowed. */
+/** Someone allowed to message a bot, as they were when they were allowed. */
 interface Person {
   name: string;
   username?: string;
   addedAt: number;
 }
 
-/** What the Accounts view shows about Telegram. */
+type PersonView = { id: string; name: string; username?: string; addedAt?: number };
+
+/** A saved bot, as the Accounts view shows it. */
+export interface TelegramBotView {
+  id: string;
+  username: string;
+  name?: string;
+  /** The bot in use: the Telegram session runs on it. */
+  active: boolean;
+  /** Telegram turned its token down. */
+  rejected: boolean;
+  /** Who may message it. */
+  people: PersonView[];
+  /** Its token, all but a few characters hidden. */
+  token: string;
+  usedAt?: number;
+}
+
+/** What the Accounts view shows about Telegram. The bot fields are the bot in use's. */
 export interface TelegramView {
   bot?: string;
   botName?: string;
+  /** off: no bot in use. */
   state: 'off' | 'ready' | 'running';
   warn?: TelegramWarn;
   /** While the session runs: Claude works on a message from Telegram, or finished one a moment ago. */
   activity?: 'working' | 'replied';
   /** The session's terminal is open: running, or stopped and showing why. */
   terminal?: boolean;
-  /** Who may message the bot. */
-  people?: { id: string; name: string; username?: string; addedAt?: number }[];
-  /** The bot token, all but a few characters hidden. */
-  token?: string;
+  /** Every saved bot, the one in use first. */
+  bots: TelegramBotView[];
   /** Set-up under way: it takes the place of the view. */
   setup?: TelegramSetupView;
 }
@@ -113,7 +135,7 @@ export interface TelegramView {
 /** A step of set-up, as the Accounts view draws it. */
 export interface TelegramSetupView {
   stage: 'token' | 'checking' | 'waiting' | 'confirm' | 'done';
-  /** Allowing one more person to message a bot already connected: there is no token step. */
+  /** Allowing one more person to message the bot in use: there is no token step. */
   more?: boolean;
   /** checking: installing the plugin, or asking Telegram which bot the token belongs to. */
   checking?: 'plugin' | 'token';
@@ -126,8 +148,9 @@ export interface TelegramSetupView {
   /** confirm: who messaged the bot, what they sent, and the code the bot sent back to them. */
   person?: { id: string; name: string; username?: string; text?: string; at: number };
   code?: string;
-  /** done: who was allowed, by name. */
+  /** done: who was allowed, by name, and how many other bots are saved. */
   allowed?: string[];
+  others?: number;
 }
 
 /** What the Telegram parts of the Accounts view ask for. */
@@ -148,7 +171,8 @@ export type TelegramAction =
   | 'openBot'
   | 'copyLink'
   | 'botFather'
-  | 'remove';
+  | 'useBot'
+  | 'removeBot';
 
 export const TELEGRAM_ACTIONS: ReadonlySet<string> = new Set<TelegramAction>([
   'setup',
@@ -167,7 +191,8 @@ export const TELEGRAM_ACTIONS: ReadonlySet<string> = new Set<TelegramAction>([
   'openBot',
   'copyLink',
   'botFather',
-  'remove',
+  'useBot',
+  'removeBot',
 ]);
 
 /** What the Telegram session needs from the rest of the extension. */
@@ -190,8 +215,8 @@ export interface TelegramHost {
 /** Set-up under way: what the view shows, and what only the extension keeps. */
 interface Setup {
   view: TelegramSetupView;
-  /** The bot's token, once Telegram took it. */
-  token?: string;
+  /** The bot set-up is about, once Telegram took its token. */
+  bot?: SavedBot;
   /** Stops waiting for a message. */
   abort?: AbortController;
   /** Who messaged the bot, while confirm asks about them. */
@@ -208,16 +233,22 @@ interface Sender {
 
 /**
  * Claude Code's telegram plugin (Channels), run for the user: one claude session in a VS Code terminal, started with
- * --channels and the bot token in its own environment only. The token is kept in SecretStorage and never in the
- * plugin's .env, which every Claude session (each tab in VS Code) reads: they would all start the bot, and on Windows
- * the plugin cannot stop the others, so they would take each other's messages. After a switch of accounts the session
- * starts again on the new one, in the same chat. Connecting a bot and allowing people happen in the Accounts view.
+ * --channels and the token of the bot in use in its own environment only. Several bots can be saved; only the one in
+ * use runs. Tokens are kept in SecretStorage and never in the plugin's .env, which every Claude session (each tab in
+ * VS Code) reads: they would all start the bot, and on Windows the plugin cannot stop the others, so they would take
+ * each other's messages. Each bot has its own state folder (botStateDir), so its own people allowed. After a switch of
+ * accounts the session starts again on the new one, in the same chat. Connecting bots and allowing people happen in
+ * the Accounts view.
  */
 export class TelegramChannel implements vscode.Disposable {
   private terminal?: vscode.Terminal;
-  private bot?: Omit<Bot, 'token'> & { hint: string };
-  /** Telegram turned the bot token down when this window last asked (getMe answered 401). */
-  private rejected = false;
+  private bots: SavedBots = { bots: [] };
+  /** The bot the session runs on, while it runs. */
+  private sessionBot?: string;
+  /** Bots whose token Telegram turned down when this window last asked (getMe answered 401). */
+  private readonly rejected = new Set<string>();
+  /** The token each bot had when it was last checked with Telegram, so it is checked again only once changed. */
+  private readonly checked = new Map<string, string>();
   /** Set while the session is closed on purpose to start again: its state stays. */
   private restarting = false;
   /** Shows "typing…" in Telegram while the session works on a message from there. */
@@ -227,6 +258,9 @@ export class TelegramChannel implements vscode.Disposable {
   private setupRun = 0;
   /** The renders START_CHECKS_MS after a start. */
   private readonly checks = new Set<NodeJS.Timeout>();
+  /** Watches the state folder of the bot in use. */
+  private watcher?: vscode.Disposable;
+  private watching?: string;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -239,6 +273,7 @@ export class TelegramChannel implements vscode.Disposable {
       vscode.window.onDidCloseTerminal((t) => {
         if (t !== this.terminal) return;
         this.terminal = undefined;
+        this.sessionBot = undefined;
         this.typing?.dispose();
         this.typing = undefined;
         if (!this.restarting) {
@@ -248,23 +283,20 @@ export class TelegramChannel implements vscode.Disposable {
         this.host.render();
       }),
       ctx.secrets.onDidChange((e) => {
-        if (e.key === SECRET_KEY) void this.load();
+        if (e.key === BOTS_KEY) void this.load();
       }),
     );
-    // Who may message the bot, and which process holds it, change the Telegram row: draw it again at once.
-    const files = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(telegramStateDir()), '{access.json,bot.pid}'));
-    const redraw = () => this.host.render();
-    this.disposables.push(files, files.onDidCreate(redraw), files.onDidChange(redraw), files.onDidDelete(redraw));
   }
 
   dispose(): void {
     this.typing?.dispose();
     this.setup?.abort?.abort();
+    this.watcher?.dispose();
     for (const t of this.checks) clearTimeout(t);
     for (const d of this.disposables) d.dispose();
   }
 
-  /** Reads the bot, and brings back a session a window reload for a switch closed. */
+  /** Reads the bots, and brings back a session a window reload for a switch closed. */
   async init(): Promise<void> {
     await this.load();
     const st = this.session();
@@ -274,33 +306,49 @@ export class TelegramChannel implements vscode.Disposable {
     } else if (st?.reopenAt) {
       await this.saveSession({ ...st, reopenAt: undefined });
     }
-    // A session still running from before an extension host restart.
-    const bot = this.terminal && st && !this.typing ? await this.readBot() : undefined;
-    if (bot && st && this.terminal) this.typing = new Typing(st.id, bot.token, this.host);
+    // A session still running from before an extension host restart: it runs on the bot in use.
+    const bot = this.active();
+    if (this.terminal && st && bot && !this.typing) {
+      this.sessionBot = bot.id;
+      this.typing = new Typing(st.id, bot.token, this.host);
+    }
   }
 
   view(): TelegramView {
     const setup = this.setup?.view;
-    if (!this.bot) return { state: 'off', setup };
-    const running = !!this.alive();
-    const dir = telegramStateDir();
-    const access = readAccess(dir);
     const known = this.people();
+    const people = (id: string): PersonView[] =>
+      allowedIds(readAccess(this.dir(id))).map((p) => ({ id: p, name: known[p]?.name ?? `ID ${p}`, username: known[p]?.username, addedAt: known[p]?.addedAt }));
+    const bot = this.active();
+    const bots = [...this.bots.bots]
+      .sort((a, b) => Number(b.id === bot?.id) - Number(a.id === bot?.id))
+      .map((b) => ({
+        id: b.id,
+        username: b.username,
+        name: b.name,
+        active: b.id === bot?.id,
+        rejected: this.rejected.has(b.id),
+        people: people(b.id),
+        token: maskToken(b.token),
+        usedAt: b.usedAt,
+      }));
+    if (!bot) return { state: 'off', bots, setup };
+    const running = !!this.alive();
+    const dir = this.dir(bot.id);
     return {
-      bot: this.bot.username,
-      botName: this.bot.name,
+      bot: bot.username,
+      botName: bot.name,
       state: running ? 'running' : 'ready',
       warn: telegramWarn({
-        rejected: this.rejected,
+        rejected: this.rejected.has(bot.id),
         running,
         failed: !!this.terminal?.exitStatus,
-        allowed: anyoneAllowed(access),
+        allowed: anyoneAllowed(readAccess(dir)),
         otherPid: running ? undefined : livePoller(dir),
       }),
       activity: running ? this.typing?.activity() : undefined,
       terminal: !!this.terminal,
-      people: allowedIds(access).map((id) => ({ id, name: known[id]?.name ?? `ID ${id}`, username: known[id]?.username, addedAt: known[id]?.addedAt })),
-      token: this.bot.hint,
+      bots,
       setup,
     };
   }
@@ -315,12 +363,25 @@ export class TelegramChannel implements vscode.Disposable {
     if (!this.terminal?.exitStatus) return;
     this.terminal.dispose();
     this.terminal = undefined;
+    this.sessionBot = undefined;
+  }
+
+  private active(): SavedBot | undefined {
+    return this.bots.bots.find((b) => b.id === this.bots.active);
+  }
+
+  /** The bot's state folder: its access.json and bot.pid. */
+  private dir(id: string): string {
+    return botStateDir(id, this.ctx.globalState.get<string>(FIRST_BOT_KEY));
   }
 
   // ---------------------------------------------------------------- the Accounts view
 
-  /** Runs what the Telegram parts of the Accounts view ask for. token: for 'token'; id: whom removePerson removes. */
-  async act(action: TelegramAction, arg: { token?: string; id?: string } = {}): Promise<void> {
+  /**
+   * Runs what the Telegram parts of the Accounts view ask for. token: for 'token'. id: the bot for useBot, removeBot,
+   * openBot and copyLink, the person for removePerson. bot: the bot removePerson is about.
+   */
+  async act(action: TelegramAction, arg: { token?: string; id?: string; bot?: string } = {}): Promise<void> {
     switch (action) {
       case 'setup':
       case 'back':
@@ -345,39 +406,45 @@ export class TelegramChannel implements vscode.Disposable {
       case 'addPerson':
         return this.allowSomeone();
       case 'removePerson':
-        return arg.id ? this.removePerson(arg.id) : undefined;
+        return arg.id ? this.removePerson(arg.id, arg.bot ?? this.bots.active) : undefined;
       case 'toggle':
         return this.alive() ? this.stop() : this.start();
       case 'show':
         return this.terminal?.show();
       case 'openBot': {
-        const bot = this.setup?.view.bot?.username ?? this.bot?.username;
+        const bot = this.username(arg.id);
         if (bot) await vscode.env.openExternal(vscode.Uri.parse(`https://t.me/${bot}`));
         return;
       }
       case 'copyLink': {
-        const bot = this.setup?.view.bot?.username ?? this.bot?.username;
+        const bot = this.username(arg.id);
         if (bot) await vscode.env.clipboard.writeText(`https://t.me/${bot}`);
         return;
       }
       case 'botFather':
         await vscode.env.openExternal(vscode.Uri.parse('https://t.me/BotFather'));
         return;
-      case 'remove':
-        return this.disconnect(false);
+      case 'useBot':
+        return arg.id ? this.useBot(arg.id) : undefined;
+      case 'removeBot':
+        return arg.id ? this.removeBot(arg.id) : undefined;
     }
+  }
+
+  /** The bot a link is for: the one named, else the one set-up is about, else the one in use. */
+  private username(id?: string): string | undefined {
+    if (id) return this.bots.bots.find((b) => b.id === id)?.username;
+    return this.setup?.view.bot?.username ?? this.active()?.username;
   }
 
   // ---------------------------------------------------------------- commands
 
   /** The Telegram actions that fit now, in a quick pick. */
   async menu(): Promise<void> {
-    const bot = this.bot;
+    const bot = this.active();
     type Item = vscode.QuickPickItem & { run: () => Promise<unknown> };
     const items: Item[] = [];
-    if (!bot) {
-      items.push({ label: '$(plug) Connect a Bot…', detail: 'Chat with Claude Code from Telegram, and approve what it does from your phone.', run: () => this.connect() });
-    } else {
+    if (bot) {
       if (this.alive()) {
         items.push({ label: '$(terminal) Show the Session', run: async () => this.terminal?.show() });
         items.push({ label: '$(debug-stop) Stop the Session', description: 'The bot stops answering', run: () => this.stop() });
@@ -391,11 +458,18 @@ export class TelegramChannel implements vscode.Disposable {
         });
       }
       items.push({ label: '$(link-external) Open the Bot in Telegram', description: `t.me/${bot.username}`, run: () => this.act('openBot') });
-      const someone = anyoneAllowed(readAccess(telegramStateDir())) ? 'Allow Someone Else…' : 'Allow Someone…';
+      const someone = anyoneAllowed(readAccess(this.dir(bot.id))) ? 'Allow Someone Else…' : 'Allow Someone…';
       items.push({ label: `$(person-add) ${someone}`, run: () => this.allowSomeone() });
-      items.push({ label: '$(key) Use Another Bot Token…', run: () => this.connect() });
-      items.push({ label: '$(debug-disconnect) Disconnect the Bot', run: () => this.disconnect() });
     }
+    for (const b of this.bots.bots.filter((x) => x.id !== bot?.id)) {
+      items.push({ label: `$(arrow-swap) Use @${b.username}`, description: b.name, run: () => this.useBot(b.id) });
+    }
+    items.push({
+      label: '$(plug) Add a Bot…',
+      detail: bot ? undefined : 'Chat with Claude Code from Telegram, and approve what it does from your phone.',
+      run: () => this.connect(),
+    });
+    if (bot) items.push({ label: `$(trash) Remove @${bot.username}…`, run: () => this.disconnect() });
     const pick = await vscode.window.showQuickPick(items, { placeHolder: bot ? `Telegram · @${bot.username}` : 'Telegram' });
     await pick?.run();
   }
@@ -410,40 +484,30 @@ export class TelegramChannel implements vscode.Disposable {
   }
 
   /**
-   * Lets one more Telegram user message the bot: set-up in the Accounts view, at the step that waits for their message.
-   * The session stops meanwhile, since one process at a time reads the bot's messages, and starts again afterwards.
+   * Lets one more Telegram user message the bot in use: set-up in the Accounts view, at the step that waits for their
+   * message. The session stops meanwhile, since one process at a time reads the bot's messages, and starts again after.
    */
   async allowSomeone(): Promise<void> {
-    const bot = await this.readBot();
+    const bot = this.active();
     if (!bot) return this.connect();
     this.stopSetupWork();
     const resume = (this.setup?.resume ?? false) || (await this.pause());
-    this.setup = { view: { stage: 'waiting', more: true, bot: { username: bot.username, name: bot.name } }, token: bot.token, resume };
+    this.setup = { view: { stage: 'waiting', more: true, bot: { username: bot.username, name: bot.name } }, bot, resume };
     this.host.reveal();
     this.host.render();
     await this.waitForPerson();
   }
 
-  /** Forgets the bot. confirm: ask first, in a dialog (the Accounts view asks in place). */
-  async disconnect(confirm = true): Promise<void> {
-    const bot = this.bot;
+  /** Removes the bot in use, after asking in a dialog (the Accounts view asks in place). */
+  async disconnect(): Promise<void> {
+    const bot = this.active();
     if (!bot) return;
-    if (confirm) {
-      const ok = await vscode.window.showWarningMessage(
-        `Disconnect @${bot.username}?`,
-        { modal: true, detail: 'The Telegram session stops, and VS Code forgets the bot token. Who may message the bot stays in the plugin’s access.json.' },
-        'Disconnect',
-      );
-      if (!ok) return;
-    }
-    this.stopSetupWork();
-    this.setup = undefined;
-    await this.stop();
-    await this.ctx.secrets.delete(SECRET_KEY);
-    this.bot = undefined;
-    this.rejected = false;
-    this.host.log.info(`Disconnected the Telegram bot @${bot.username}.`);
-    this.host.render();
+    const ok = await vscode.window.showWarningMessage(
+      `Remove @${bot.username}?`,
+      { modal: true, detail: 'Telegram remote turns off until you pick another bot, and VS Code forgets the bot token.' },
+      'Remove',
+    );
+    if (ok) await this.removeBot(bot.id);
   }
 
   /**
@@ -452,7 +516,7 @@ export class TelegramChannel implements vscode.Disposable {
    * way. It starts again from the menu or the switch, or once its terminal is closed.
    */
   async open(): Promise<void> {
-    if (!this.bot) return this.connect();
+    if (!this.active()) return this.connect();
     if (this.terminal?.exitStatus) return this.terminal.show();
     await this.start();
   }
@@ -465,9 +529,37 @@ export class TelegramChannel implements vscode.Disposable {
     this.host.render();
   }
 
+  /** Puts another saved bot in use. A session running starts again on it, in the same chat. */
+  private async useBot(id: string): Promise<void> {
+    const bot = this.bots.bots.find((b) => b.id === id);
+    if (!bot || id === this.bots.active) return;
+    const resume = await this.pause();
+    await this.saveBots({ ...this.bots, active: id });
+    this.host.log.info(`Telegram: @${bot.username} is the bot in use now.`);
+    if (resume) await this.start({ resume: true });
+  }
+
+  /** Forgets a bot's token. Who may message it stays in its state folder, for if it is added again. */
+  private async removeBot(id: string): Promise<void> {
+    const bot = this.bots.bots.find((b) => b.id === id);
+    if (!bot) return;
+    if (id === this.bots.active) {
+      this.stopSetupWork();
+      this.setup = undefined;
+      await this.stop();
+    }
+    await this.saveBots(withoutBot(this.bots, id));
+    this.rejected.delete(id);
+    this.checked.delete(id);
+    this.host.log.info(`Removed the Telegram bot @${bot.username}.`);
+  }
+
   // ---------------------------------------------------------------- set-up
 
-  /** Checks a token with Telegram (installing the plugin first if it is missing), keeps it, then has someone allowed. */
+  /**
+   * Checks a token with Telegram (installing the plugin first if it is missing), saves the bot and puts it in use, then
+   * has someone allowed to message it.
+   */
   private async checkToken(raw: string): Promise<void> {
     const st = this.setup;
     if (!st || st.view.stage !== 'token') return;
@@ -486,23 +578,26 @@ export class TelegramChannel implements vscode.Disposable {
       const me = await getMe(token);
       if (!current()) return;
       if (!me.username) throw new Error('Telegram gave no username for this bot.');
-      // A session running on the bot before starts again on this one, in the same chat, when set-up ends.
+      // A session running before starts again on this bot, in the same chat, when set-up ends.
       st.resume = (st.resume ?? false) || (await this.pause());
-      await this.saveBot({ token, username: me.username, name: me.first_name });
-      const dir = telegramStateDir();
-      const moved = forgetSavedBotToken(dir);
+      const bot: SavedBot = { id: botId(token), token, username: me.username, name: me.first_name };
+      if (!this.ctx.globalState.get<string>(FIRST_BOT_KEY)) await this.ctx.globalState.update(FIRST_BOT_KEY, bot.id);
+      await this.saveBots(withBot(this.bots, bot));
+      this.rejected.delete(bot.id);
+      this.checked.set(bot.id, token);
+      const moved = forgetSavedBotToken(telegramStateDir());
       if (moved.length) {
         this.host.log.info(`Took the bot token out of ${moved.join(', ')}: only the Telegram session started from VS Code runs the bot now.`);
       }
-      this.host.log.info(`Connected the Telegram bot @${me.username}.`);
-      st.token = token;
-      const bot = { username: me.username, name: me.first_name };
-      const access = readAccess(dir);
+      this.host.log.info(`Connected the Telegram bot @${me.username}; it is the bot in use.`);
+      st.bot = bot;
+      const view = { username: bot.username, name: bot.name };
+      const access = readAccess(this.dir(bot.id));
       if (anyoneAllowed(access)) {
         const known = this.people();
-        return this.show(st, { stage: 'done', bot, allowed: allowedIds(access).map((id) => known[id]?.name ?? `ID ${id}`) });
+        return this.show(st, { stage: 'done', bot: view, allowed: allowedIds(access).map((id) => known[id]?.name ?? `ID ${id}`), others: this.bots.bots.length - 1 });
       }
-      this.show(st, { stage: 'waiting', bot });
+      this.show(st, { stage: 'waiting', bot: view });
       await this.waitForPerson();
     } catch (e) {
       if (!current()) return;
@@ -517,13 +612,14 @@ export class TelegramChannel implements vscode.Disposable {
    */
   private async waitForPerson(): Promise<void> {
     const st = this.setup;
-    const bot = st?.view.bot;
-    if (!st?.token || !bot || (st.view.stage !== 'waiting' && st.view.stage !== 'confirm')) return;
+    const bot = st?.bot;
+    const view = st?.view.bot;
+    if (!st || !bot || !view || (st.view.stage !== 'waiting' && st.view.stage !== 'confirm')) return;
     this.stopSetupWork();
     const run = this.setupRun;
     const current = () => run === this.setupRun && this.setup === st;
-    const base = { stage: 'waiting' as const, more: st.view.more, bot };
-    const other = livePoller(telegramStateDir());
+    const base = { stage: 'waiting' as const, more: st.view.more, bot: view };
+    const other = livePoller(this.dir(bot.id));
     if (other !== undefined) {
       return this.show(st, { ...base, error: `Another Claude session runs @${bot.username} (process ${other}), maybe in another window. Stop it, then try again.` });
     }
@@ -531,11 +627,11 @@ export class TelegramChannel implements vscode.Disposable {
     const abort = new AbortController();
     st.abort = abort;
     try {
-      const sender = await waitForSender(st.token, abort.signal);
+      const sender = await waitForSender(bot.token, abort.signal);
       if (!current()) return;
       if (!sender) return this.show(st, { ...base, expired: true });
       const code = pairingCode();
-      await sendMessage(st.token, sender.chatId, `Pairing code: ${code}\n\nCheck that VS Code shows the same code, then choose Allow there.`).catch((e) =>
+      await sendMessage(bot.token, sender.chatId, `Pairing code: ${code}\n\nCheck that VS Code shows the same code, then choose Allow there.`).catch((e) =>
         this.host.log.warn(`Telegram: could not send the pairing code: ${(e as Error).message}`),
       );
       if (!current()) return;
@@ -552,18 +648,19 @@ export class TelegramChannel implements vscode.Disposable {
     }
   }
 
-  /** Allows whoever confirm shows: they are added to the plugin's allowlist, and everyone else is turned away. */
+  /** Allows whoever confirm shows: they are added to the bot's allowlist, and everyone else is turned away. */
   private async allowPerson(): Promise<void> {
     const st = this.setup;
     const s = st?.sender;
-    if (!st || !s || !st.token || st.view.stage !== 'confirm') return;
-    const dir = telegramStateDir();
+    const bot = st?.bot;
+    if (!st || !s || !bot || st.view.stage !== 'confirm') return;
+    const dir = this.dir(bot.id);
     writeAccess(dir, allowSender(readAccess(dir), String(s.user.id)));
     await this.ctx.globalState.update(PEOPLE_KEY, { ...this.people(), [String(s.user.id)]: { name: fullName(s.user), username: s.user.username, addedAt: Date.now() } });
-    this.host.log.info(`Telegram: ${personName(s.user)} (${s.user.id}) may message @${st.view.bot?.username}.`);
+    this.host.log.info(`Telegram: ${personName(s.user)} (${s.user.id}) may message @${bot.username}.`);
     st.sender = undefined;
-    this.show(st, { stage: 'done', more: st.view.more, bot: st.view.bot, allowed: [fullName(s.user)] });
-    await sendMessage(st.token, s.chatId, 'Connected. While Claude Code’s Telegram session runs in VS Code, what you send here goes to it.').catch(() => undefined);
+    this.show(st, { stage: 'done', more: st.view.more, bot: st.view.bot, allowed: [fullName(s.user)], others: this.bots.bots.length - 1 });
+    await sendMessage(bot.token, s.chatId, 'Connected. While Claude Code’s Telegram session runs in VS Code, what you send here goes to it.').catch(() => undefined);
   }
 
   /** Ends set-up. done: it finished; a first connection then starts the session. A session it stopped starts again. */
@@ -574,12 +671,13 @@ export class TelegramChannel implements vscode.Disposable {
     this.setup = undefined;
     this.host.render();
     if (st.resume) await this.start({ resume: true });
-    else if (done && !st.view.more && this.bot) await this.start();
+    else if (done && !st.view.more && this.active()) await this.start();
   }
 
-  /** Takes someone off the plugin's allowlist. The plugin reads access.json on every message: no restart is needed. */
-  private async removePerson(id: string): Promise<void> {
-    const dir = telegramStateDir();
+  /** Takes someone off a bot's allowlist. The plugin reads access.json on every message: no restart is needed. */
+  private async removePerson(id: string, bot: string | undefined): Promise<void> {
+    if (!bot || !this.bots.bots.some((b) => b.id === bot)) return;
+    const dir = this.dir(bot);
     writeAccess(dir, disallowSender(readAccess(dir), id));
     this.host.log.info(`Telegram: ${this.people()[id]?.name ?? id} may no longer message the bot.`);
     this.host.render();
@@ -633,8 +731,8 @@ export class TelegramChannel implements vscode.Disposable {
   // ---------------------------------------------------------------- the session
 
   /**
-   * Starts the session in a terminal: claude --channels, with the bot token and Bun's folder in its environment only.
-   * resume: in the chat of the session before (same folder, same id), if it wrote one.
+   * Starts the session in a terminal: claude --channels, with the bot token, the bot's state folder and Bun's folder in
+   * its environment only. resume: in the chat of the session before (same folder, same id), if it wrote one.
    */
   async start(opts: { resume?: boolean } = {}): Promise<void> {
     this.dropEnded();
@@ -642,7 +740,7 @@ export class TelegramChannel implements vscode.Disposable {
       this.terminal.show();
       return;
     }
-    const bot = await this.readBot();
+    const bot = this.active();
     if (!bot) return this.connect();
     await this.ensurePlugin();
     const bunDir = findBunDir();
@@ -654,7 +752,7 @@ export class TelegramChannel implements vscode.Disposable {
     const claude = findClaude(process.env);
     if (!claude) throw new Error('Claude Code (claude) was not found on the PATH.');
 
-    const dir = telegramStateDir();
+    const dir = this.dir(bot.id);
     const other = livePoller(dir);
     if (other !== undefined) {
       const go = await vscode.window.showWarningMessage(
@@ -693,16 +791,17 @@ export class TelegramChannel implements vscode.Disposable {
       shellArgs: windowsScript ? ['/d', '/c', claude, ...args] : args,
       // Only this terminal gets the token. Other extensions can read a terminal's creation options; any program of the
       // user could read the plugin's .env just as well.
-      env: { [BOT_TOKEN_VAR]: bot.token, [p.key]: p.value },
+      env: { [BOT_TOKEN_VAR]: bot.token, TELEGRAM_STATE_DIR: dir, [p.key]: p.value },
       // Not brought back by VS Code after a restart: it would come back as a shell, without claude.
       isTransient: true,
     });
+    this.sessionBot = bot.id;
     await this.saveSession({ id, cwd });
     this.typing?.dispose();
     this.typing = new Typing(id, bot.token, this.host);
     this.terminal.show();
     this.host.log.info(`Started the Telegram session for @${bot.username} in ${cwd}${resume ? ', in the same chat as before' : ''}.`);
-    this.host.render();
+    await this.saveBots({ ...this.bots, bots: this.bots.bots.map((b) => (b.id === bot.id ? { ...b, usedAt: Date.now() } : b)) });
     for (const ms of START_CHECKS_MS) {
       const t = setTimeout(() => {
         this.checks.delete(t);
@@ -716,6 +815,7 @@ export class TelegramChannel implements vscode.Disposable {
   private async close(): Promise<void> {
     const t = this.terminal;
     if (!t) return;
+    const bot = this.sessionBot;
     this.restarting = true;
     try {
       const gone = new Promise<void>((resolve) => {
@@ -733,19 +833,20 @@ export class TelegramChannel implements vscode.Disposable {
       t.dispose();
       await gone;
       this.terminal = undefined;
+      this.sessionBot = undefined;
       // The plugin's server should end with claude. If it is still there, it would keep the bot's messages.
-      const left = livePoller(telegramStateDir());
+      const left = bot ? livePoller(this.dir(bot)) : undefined;
       if (left !== undefined) await stopPoller(left, this.host.log);
     } finally {
       this.restarting = false;
     }
   }
 
-  /** Tells everyone allowed, on Telegram. Failures are only logged. */
+  /** Tells everyone allowed to message the bot in use, on Telegram. Failures are only logged. */
   private async notify(text: string): Promise<void> {
-    const bot = await this.readBot();
+    const bot = this.active();
     if (!bot) return;
-    for (const id of allowedSenders(readAccess(telegramStateDir()))) {
+    for (const id of allowedSenders(readAccess(this.dir(bot.id)))) {
       await sendMessage(bot.token, id, text).catch((e) => this.host.log.warn(`Telegram: could not message ${id}: ${(e as Error).message}`));
     }
   }
@@ -773,38 +874,78 @@ export class TelegramChannel implements vscode.Disposable {
 
   // ---------------------------------------------------------------- storage
 
-  private async readBot(): Promise<Bot | undefined> {
-    try {
-      const b = JSON.parse((await this.ctx.secrets.get(SECRET_KEY)) ?? 'null') as Bot | null;
-      return b && typeof b.token === 'string' && typeof b.username === 'string' ? b : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  /** Reads the bot, then asks Telegram whether it still takes the token: one revoked in @BotFather shows as such. */
+  /**
+   * Reads the saved bots (moving the one bot the first release kept), asks Telegram whether it still takes each new
+   * token, and follows the bot in use: another window may have put another one in use, or removed it.
+   */
   private async load(): Promise<void> {
-    const b = await this.readBot();
-    this.bot = b ? { username: b.username, name: b.name, hint: maskToken(b.token) } : undefined;
-    this.rejected = false;
-    this.host.render();
-    if (!b) return;
-    try {
-      await getMe(b.token);
-    } catch (e) {
-      // Only a token still in use: another may have been saved meanwhile.
-      if (!(e instanceof TelegramError && e.code === 401) || this.bot?.hint !== maskToken(b.token)) return;
-      this.rejected = true;
-      this.host.log.warn(`Telegram no longer accepts the token of @${b.username}. Paste a new one from @BotFather.`);
-      this.host.render();
+    const raw = await this.ctx.secrets.get(BOTS_KEY);
+    const legacy = raw ? undefined : await this.ctx.secrets.get(LEGACY_BOT_KEY);
+    this.bots = parseBots(raw, legacy);
+    if (!raw && legacy) {
+      // The bot kept before keeps the plugin's own state folder, and who may message it.
+      if (this.bots.active && !this.ctx.globalState.get(FIRST_BOT_KEY)) await this.ctx.globalState.update(FIRST_BOT_KEY, this.bots.active);
+      if (this.bots.bots.length) await this.ctx.secrets.store(BOTS_KEY, JSON.stringify(this.bots));
+      await this.ctx.secrets.delete(LEGACY_BOT_KEY);
     }
+    this.watch();
+    this.host.render();
+    await this.follow().catch((e) => this.host.log.error(`Telegram session: ${(e as Error).message}`));
+    await this.checkTokens();
   }
 
-  private async saveBot(b: Bot): Promise<void> {
-    await this.ctx.secrets.store(SECRET_KEY, JSON.stringify(b));
-    this.bot = { username: b.username, name: b.name, hint: maskToken(b.token) };
-    this.rejected = false;
+  /** The session runs on the bot in use: once another is in use, it starts again on that one; with none, it stops. */
+  private async follow(): Promise<void> {
+    if (!this.alive() || !this.sessionBot || this.sessionBot === this.bots.active) return;
+    const bot = this.active();
+    if (!bot) {
+      this.host.log.info('The Telegram bot in use was removed in another window: stopping the session.');
+      return this.stop();
+    }
+    this.host.log.info(`@${bot.username} was put in use in another window: starting the Telegram session again on it.`);
+    await this.close();
+    await this.start({ resume: true });
+  }
+
+  /** Asks Telegram about each token not asked about yet: one revoked in @BotFather shows as rejected. */
+  private async checkTokens(): Promise<void> {
+    await Promise.all(
+      this.bots.bots
+        .filter((b) => this.checked.get(b.id) !== b.token)
+        .map(async (b) => {
+          this.checked.set(b.id, b.token);
+          try {
+            await getMe(b.token);
+            this.rejected.delete(b.id);
+          } catch (e) {
+            if (!(e instanceof TelegramError && e.code === 401)) return; // offline: no news
+            this.rejected.add(b.id);
+            this.host.log.warn(`Telegram no longer accepts the token of @${b.username}. Paste a new one from @BotFather.`);
+          }
+        }),
+    );
     this.host.render();
+  }
+
+  private async saveBots(s: SavedBots): Promise<void> {
+    this.bots = s;
+    await this.ctx.secrets.store(BOTS_KEY, JSON.stringify(s));
+    this.watch();
+    this.host.render();
+  }
+
+  /** Who may message the bot in use, and which process holds it, change the Telegram row: draw it again at once. */
+  private watch(): void {
+    const dir = this.bots.active ? this.dir(this.bots.active) : undefined;
+    if (dir === this.watching) return;
+    this.watcher?.dispose();
+    this.watcher = undefined;
+    this.watching = dir;
+    if (!dir) return;
+    const files = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '{access.json,bot.pid}'));
+    const redraw = () => this.host.render();
+    const subs = [files.onDidCreate(redraw), files.onDidChange(redraw), files.onDidDelete(redraw)];
+    this.watcher = { dispose: () => [...subs, files].forEach((d) => d.dispose()) };
   }
 
   private people(): Record<string, Person> {

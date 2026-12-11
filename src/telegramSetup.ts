@@ -28,6 +28,82 @@ export function telegramStateDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.TELEGRAM_STATE_DIR || path.join(claudeHome(env), 'channels', 'telegram');
 }
 
+// ------------------------------------------------------------------ saved bots
+
+/** A bot kept in VS Code: its token, its names on Telegram, and when a session last ran on it. */
+export interface SavedBot {
+  /** The bot's number, the part of its token before the colon: it stays when the token is replaced. */
+  id: string;
+  token: string;
+  username: string;
+  name?: string;
+  usedAt?: number;
+}
+
+/** Every saved bot, and the one in use: only that one runs, in the Telegram session. */
+export interface SavedBots {
+  active?: string;
+  bots: SavedBot[];
+}
+
+/** The bot's number in a token. */
+export function botId(token: string): string {
+  return token.slice(0, Math.max(0, token.indexOf(':')));
+}
+
+/** s with b saved and in use. A bot already saved (the same number) takes b's token and names, and keeps the rest. */
+export function withBot(s: SavedBots, b: SavedBot): SavedBots {
+  const had = s.bots.some((x) => x.id === b.id);
+  return { active: b.id, bots: had ? s.bots.map((x) => (x.id === b.id ? { ...x, token: b.token, username: b.username, name: b.name } : x)) : [...s.bots, b] };
+}
+
+/** s without the bot id; with none in use if it was the one. */
+export function withoutBot(s: SavedBots, id: string): SavedBots {
+  return { active: s.active === id ? undefined : s.active, bots: s.bots.filter((x) => x.id !== id) };
+}
+
+/**
+ * The saved bots, from their secret (raw), else from the one bot the first Telegram release kept (legacy:
+ * { token, username, name }), which is then the bot in use. Anything unreadable is left out.
+ */
+export function parseBots(raw: string | undefined, legacy?: string): SavedBots {
+  const read = (s: string | undefined): unknown => {
+    try {
+      return s ? JSON.parse(s) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const bot = (x: unknown): SavedBot | undefined => {
+    const b = x as Partial<SavedBot> | null;
+    if (!b || typeof b.token !== 'string' || typeof b.username !== 'string' || !isPlausibleBotToken(b.token)) return undefined;
+    return {
+      id: botId(b.token),
+      token: b.token,
+      username: b.username,
+      name: typeof b.name === 'string' ? b.name : undefined,
+      usedAt: typeof b.usedAt === 'number' ? b.usedAt : undefined,
+    };
+  };
+  const s = read(raw) as { active?: unknown; bots?: unknown } | undefined;
+  if (s && Array.isArray(s.bots)) {
+    const bots = s.bots.map(bot).filter((b): b is SavedBot => !!b);
+    return { active: bots.some((b) => b.id === s.active) ? (s.active as string) : undefined, bots };
+  }
+  const old = bot(read(legacy));
+  return old ? { active: old.id, bots: [old] } : { bots: [] };
+}
+
+/**
+ * The plugin's state folder for a bot (the TELEGRAM_STATE_DIR of its session): who may message it, and which process
+ * reads its messages. The first bot saved keeps the plugin's own folder, so who was allowed before stays; every other
+ * bot has a folder of its own beside it.
+ */
+export function botStateDir(id: string, firstId: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
+  const base = telegramStateDir(env);
+  return !firstId || id === firstId ? base : `${base}-${id}`;
+}
+
 /** A bot token from @BotFather: the bot's number, a colon, then the secret. */
 export function isPlausibleBotToken(t: string): boolean {
   return /^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(t);

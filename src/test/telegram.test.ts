@@ -9,6 +9,8 @@ import {
   allowedSenders,
   allowSender,
   anyoneAllowed,
+  botId,
+  botStateDir,
   disallowSender,
   findBunDir,
   findSavedBotToken,
@@ -18,10 +20,12 @@ import {
   livePoller,
   maskToken,
   pairingCode,
+  parseBots,
   pathWith,
   personName,
   pluginInstalled,
   readAccess,
+  SavedBots,
   sessionArgs,
   SHOW_REPLIES,
   TELEGRAM_CHANNEL,
@@ -31,6 +35,8 @@ import {
   transcriptExists,
   transcriptFile,
   typingChat,
+  withBot,
+  withoutBot,
   writeAccess,
 } from '../telegramSetup';
 
@@ -313,4 +319,54 @@ test('a masked token shows the bot number and a few characters of the secret onl
   assert.equal(maskToken('1:abc'), '1:abc••••••••');
   assert.equal(maskToken('nocolon'), '••••••••');
   assert.ok(!maskToken(`123456789:${'x'.repeat(10)}SECRETPART${'y'.repeat(15)}`).includes('SECRET'));
+});
+
+const BOT_B = `987654321:${'B'.repeat(35)}`;
+
+test('a bot is known by its number, which a new token keeps', () => {
+  assert.equal(botId(TOKEN), '123456789');
+  assert.equal(botId('nocolon'), '');
+});
+
+test('saving a bot puts it in use; saving it again replaces its token and keeps when it was used', () => {
+  let s: SavedBots = { bots: [] };
+  s = withBot(s, { id: '123456789', token: TOKEN, username: 'a_bot' });
+  s = withBot(s, { id: '987654321', token: BOT_B, username: 'b_bot', name: 'B' });
+  assert.equal(s.active, '987654321');
+  assert.equal(s.bots.length, 2);
+  s = { ...s, bots: s.bots.map((b) => (b.id === '123456789' ? { ...b, usedAt: 5 } : b)) };
+  const renewed = `123456789:${'C'.repeat(35)}`;
+  s = withBot(s, { id: '123456789', token: renewed, username: 'a_bot', name: 'A' });
+  assert.equal(s.active, '123456789');
+  assert.deepEqual(s.bots[0], { id: '123456789', token: renewed, username: 'a_bot', name: 'A', usedAt: 5 });
+  assert.equal(s.bots.length, 2);
+});
+
+test('removing the bot in use leaves none in use', () => {
+  const s: SavedBots = { active: '1', bots: [{ id: '1', token: TOKEN, username: 'a' }, { id: '2', token: BOT_B, username: 'b' }] };
+  assert.deepEqual(withoutBot(s, '1'), { active: undefined, bots: [s.bots[1]] });
+  assert.deepEqual(withoutBot(s, '2'), { active: '1', bots: [s.bots[0]] });
+});
+
+test('saved bots are read back, and the one bot kept before becomes the bot in use', () => {
+  const raw = JSON.stringify({ active: '987654321', bots: [{ token: TOKEN, username: 'a' }, { token: BOT_B, username: 'b', usedAt: 7 }, { token: 'bad', username: 'c' }] });
+  assert.deepEqual(parseBots(raw), {
+    active: '987654321',
+    bots: [
+      { id: '123456789', token: TOKEN, username: 'a', name: undefined, usedAt: undefined },
+      { id: '987654321', token: BOT_B, username: 'b', name: undefined, usedAt: 7 },
+    ],
+  });
+  assert.equal(parseBots(JSON.stringify({ active: 'gone', bots: [] })).active, undefined);
+  const legacy = JSON.stringify({ token: TOKEN, username: 'a', name: 'A' });
+  assert.deepEqual(parseBots(undefined, legacy), { active: '123456789', bots: [{ id: '123456789', token: TOKEN, username: 'a', name: 'A', usedAt: undefined }] });
+  assert.deepEqual(parseBots('{oops', '[]'), { bots: [] });
+  assert.deepEqual(parseBots(undefined, undefined), { bots: [] });
+});
+
+test('the first bot keeps the plugin folder, and every other bot has its own beside it', () => {
+  const env = { TELEGRAM_STATE_DIR: path.join('/s', 'telegram') };
+  assert.equal(botStateDir('1', '1', env), path.join('/s', 'telegram'));
+  assert.equal(botStateDir('1', undefined, env), path.join('/s', 'telegram'));
+  assert.equal(botStateDir('2', '1', env), `${path.join('/s', 'telegram')}-2`);
 });

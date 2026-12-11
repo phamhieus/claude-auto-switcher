@@ -79,7 +79,8 @@ Claude Code's `telegram` plugin (Channels, a research preview) connects a Telegr
 
 - The row's switch starts and stops the session. The bot answers only while the session runs; closing its terminal stops it too.
 - The row says what the session is doing (**Running a prompt…**, **Replied just now**), or what needs doing first, with a button for it: **Token rejected** (paste a new one), **Stopped with an error** (its terminal says why), **No one allowed yet**. **Runs in another window**: the switch offers to stop the other one.
-- Click the row's text for the bot's settings: who may message it (remove someone, or allow another account), its token, and **Remove this bot**.
+- Click the row's text for **Telegram bots**: the bot in use, with its switch, and every bot you saved. Click a bot for its settings: who may message it (remove someone, or allow another account), its token, and **Remove this bot**.
+- You can save several bots (say, one for home and one for work); one is in use at a time. **Use** puts another in use: a session running starts again on it, in the same chat. Each bot keeps its own list of who may message it.
 - The plugin runs on [Bun](https://bun.sh). If it is missing, starting the session offers to install it (winget on Windows).
 - Claude writes each answer in the session too, so you can read the chat in its terminal or in Claude Code's panel.
 - While Claude works on your message, the bot shows "typing…" until it answers, however long that takes.

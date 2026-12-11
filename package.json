@@ -194,7 +194,7 @@
       },
       {
         "command": "claudeAccounts.telegramConnect",
-        "title": "Telegram: Connect a Bot…",
+        "title": "Telegram: Add a Bot…",
         "category": "Claude Accounts"
       },
       {
@@ -214,7 +214,7 @@
       },
       {
         "command": "claudeAccounts.telegramDisconnect",
-        "title": "Telegram: Disconnect the Bot…",
+        "title": "Telegram: Remove the Bot in Use…",
         "category": "Claude Accounts"
       },
       {
