@@ -27,6 +27,8 @@ import {
   maskToken,
   parseBotCommand,
   parseBots,
+  patchPlugin,
+  pluginWithoutOwnCommands,
   pathWith,
   personName,
   pluginInstalled,
@@ -113,11 +115,56 @@ test('the buttons: usage and accounts, previous and next; then one per account, 
   for (const [text] of rows(k).slice(0, 4)) assert.equal(parseBotCommand(handed(text))?.command, 'switch');
 });
 
+test('the plugin’s own /start, /help and /status are turned off where the extension runs it, and only there', () => {
+  const server = [
+    "bot.command('start', async ctx => {",
+    '  await ctx.reply(`To pair: …`)',
+    '})',
+    '',
+    "bot.command('help', async ctx => {})",
+    "bot.command('status', async ctx => {})",
+    "bot.on('message:text', async ctx => {})",
+  ].join('\n');
+  const patched = pluginWithoutOwnCommands(server)!;
+  assert.match(patched, /^if \(!process\.env\.CLAUDE_ACCOUNTS_TELEGRAM\) bot\.command\('start', /);
+  assert.match(patched, /\nif \(!process\.env\.CLAUDE_ACCOUNTS_TELEGRAM\) bot\.command\('help', /);
+  assert.match(patched, /\nif \(!process\.env\.CLAUDE_ACCOUNTS_TELEGRAM\) bot\.command\('status', /);
+  assert.match(patched, /\nbot\.on\('message:text'/);
+  // Once only; and not at all when the code is not as expected.
+  assert.equal(pluginWithoutOwnCommands(patched), undefined);
+  assert.equal(pluginWithoutOwnCommands(server.replace("bot.command('help', ", "bot.command('aide', ")), undefined);
+  assert.equal(pluginWithoutOwnCommands(`${server}\nbot.command('start', async ctx => {})`), undefined);
+});
+
+test('patchPlugin patches each install of the plugin, once', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-acct-patch-'));
+  try {
+    assert.equal(patchPlugin(home), 'unknown');
+    const dir = path.join(home, 'plugins', 'cache', 'telegram', '0.0.7');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'server.ts'), "bot.command('start', a)\nbot.command('help', b)\nbot.command('status', c)\n");
+    fs.writeFileSync(path.join(home, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { [TELEGRAM_PLUGIN]: [{ installPath: dir }] } }));
+    assert.equal(patchPlugin(home), 'done');
+    assert.match(fs.readFileSync(path.join(dir, 'server.ts'), 'utf8'), /^if \(!process\.env\.CLAUDE_ACCOUNTS_TELEGRAM\) bot\.command\('start', a\)/);
+    assert.equal(patchPlugin(home), 'already');
+    // Code not as expected: left alone.
+    fs.writeFileSync(path.join(dir, 'server.ts'), "bot.command('start', a)\n");
+    assert.equal(patchPlugin(home), 'unknown');
+    assert.equal(fs.readFileSync(path.join(dir, 'server.ts'), 'utf8'), "bot.command('start', a)\n");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('anything else in a transcript is not a command', () => {
   assert.equal(parseBotCommand(handed('hi')), undefined);
   assert.equal(parseBotCommand(handed('/switching to tabs')), undefined);
   assert.equal(parseBotCommand(handed('please /switch')), undefined);
-  assert.equal(parseBotCommand(handed('/start')), undefined);
+  // The plugin's own commands, which the patched plugin passes on, get the extension's help.
+  assert.equal(parseBotCommand(handed('/start'))?.command, 'help');
+  assert.equal(parseBotCommand(handed('/help'))?.command, 'help');
+  assert.equal(parseBotCommand(handed('/status'))?.command, 'help');
+  assert.equal(parseBotCommand(handed('/started')), undefined);
   assert.equal(parseBotCommand(handed('/nextjs app')), undefined);
   assert.equal(parseBotCommand(handed('/switch', { isSidechain: true })), undefined);
   // The message quoted in a tool result, or written by Claude.

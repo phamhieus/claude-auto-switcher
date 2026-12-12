@@ -37,7 +37,7 @@ Only accounts you allow can use the bot. Everyone else is ignored.
 - **📋 Accounts**: the list of accounts, and a button for each: ✅ in use, 🔄 ready, ⏳ out of usage, ⛔ cannot be used. Tap one to switch to it; **« Back** brings the four buttons back.
 - **⬅️ Previous** / **Next ➡️**: switch to the previous or next ready account.
 
-The buttons appear with the bot's first answer after you are allowed, and after any command below. Send `/menu` to bring them back.
+The buttons appear with the bot's first answer after you are allowed, and after any command below. Send `/menu` to bring them back, or `/start` (or `/help`) for a short guide with them.
 
 **Or type a command:**
 
@@ -104,6 +104,7 @@ The session follows the account in use. After a switch it starts again on the ne
 - Anyone you allow can send Claude work to do on this computer and approve its commands. Allow only yourself and people you trust.
 - The bot token is kept in VS Code's encrypted SecretStorage and given only to the Telegram session's terminal.
 - A token found in the plugin's `.env` file (from `/telegram:configure`) is moved into VS Code. Otherwise every Claude chat would start the bot, and they would take each other's messages.
+- The plugin answers `/start`, `/help` and `/status` itself, with steps for pairing codes that this extension does not use. So the extension edits the plugin's `server.ts` on this computer: in the extension's Telegram session only, the plugin passes these commands on, and VS Code answers them. Run anywhere else, the plugin answers them as before. After a plugin update, the edit is made again when the session next starts.
 
 ## If something goes wrong
 

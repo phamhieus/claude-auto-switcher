@@ -81,6 +81,10 @@ const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 const USAGE_LOADING_CONTEXT = 'claudeAccounts.usageLoading';
 /** Errors older than this when first read are history, not news. */
 const RECENT_EVENT_MS = 10 * 60 * 1000;
+/** What the bot says to /start and /help, in place of the plugin's words about pairing codes. */
+const BOT_HELP =
+  'This bot talks to Claude Code in VS Code. Send a message to give Claude work; it asks here before it runs a command.\n\n' +
+  'The buttons below: 📊 Quota shows the usage left, 📋 Accounts lists your Claude accounts, ⬅️ Previous and Next ➡️ switch accounts.';
 /** A command to the bot older than this was answered before: a transcript's tail is read again at start. */
 const BOT_COMMAND_FRESH_MS = 2 * 60 * 1000;
 /** While a restart after a switch waits for Claude sessions to finish their turn, they are checked this often. */
@@ -1406,13 +1410,15 @@ class Controller implements vscode.Disposable {
     const answer: { text: string; keyboard?: ReplyKeyboard; run?: () => Promise<unknown> } =
       cmd.command === 'menu'
         ? { text: 'What do you want to do?' }
-        : cmd.command === 'accounts'
-          ? { text: this.accountsText(), keyboard: this.accountButtons() }
-          : cmd.command === 'quota'
-            ? { text: await this.quotaText() }
-            : cmd.command === 'switch'
-              ? this.botSwitch(cmd.arg)
-              : this.botSwitch('', cmd.command === 'previous' ? -1 : 1);
+        : cmd.command === 'help'
+          ? { text: BOT_HELP }
+          : cmd.command === 'accounts'
+            ? { text: this.accountsText(), keyboard: this.accountButtons() }
+            : cmd.command === 'quota'
+              ? { text: await this.quotaText() }
+              : cmd.command === 'switch'
+                ? this.botSwitch(cmd.arg)
+                : this.botSwitch('', cmd.command === 'previous' ? -1 : 1);
     await this.telegram.say(cmd.chatId, answer.text, answer.keyboard);
     await answer.run?.();
   }

@@ -89,6 +89,7 @@ Claude Code's `telegram` plugin (Channels, a research preview) connects a Telegr
 - Claude writes each answer in the session too, so you can read the chat in its terminal or in Claude Code's panel.
 - While Claude works on your message, the bot shows "typing…" until it answers, however long that takes.
 - After a switch of accounts the session starts again on the new account, in the same chat, once it is not mid-answer, and the bot tells you. If the old account ran out of usage, send "continue" to finish what was cut short.
+- `/start` and `/help` get a short guide with the buttons. To answer them in place of the plugin, whose answer explains pairing codes this extension does not use, the extension edits the plugin's `server.ts` so that, in its own Telegram session only, the plugin passes these commands on. Elsewhere the plugin is unchanged.
 - Only this session gets the bot token. A token in the plugin's `.env` (from `/telegram:configure`) is moved into VS Code, because every Claude session reads that file: each tab would start the bot, and they would take each other's messages.
 
 ## Shortcuts

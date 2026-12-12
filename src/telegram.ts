@@ -29,7 +29,9 @@ import {
   isPlausibleBotToken,
   livePoller,
   mainKeyboard,
+  OWN_COMMANDS_VAR,
   parseBots,
+  patchPlugin,
   ReplyKeyboard,
   pathWith,
   personName,
@@ -897,6 +899,13 @@ export class TelegramChannel implements vscode.Disposable {
     } catch (e) {
       this.host.log.warn(`Could not clear the Telegram plugin from Claude Code's mcp-needs-auth-cache.json: ${(e as Error).message}`);
     }
+    try {
+      const patched = patchPlugin(claudeHome());
+      if (patched === 'done') this.host.log.info('Patched the Telegram plugin: in this session, /start, /help and /status reach VS Code, which answers them.');
+      if (patched === 'unknown') this.host.log.warn('Could not patch the Telegram plugin (its code is not as expected): it answers /start, /help and /status itself.');
+    } catch (e) {
+      this.host.log.warn(`Could not patch the Telegram plugin: ${(e as Error).message}. It answers /start, /help and /status itself.`);
+    }
     const p = pathWith(process.env, bunDir);
     const windowsScript = process.platform === 'win32' && /\.(cmd|bat)$/i.test(claude);
     const args = sessionArgs(id, resume);
@@ -910,7 +919,7 @@ export class TelegramChannel implements vscode.Disposable {
       shellArgs: windowsScript ? ['/d', '/c', claude, ...args] : args,
       // Only this terminal gets the token. Other extensions can read a terminal's creation options; any program of the
       // user could read the plugin's .env just as well.
-      env: { [BOT_TOKEN_VAR]: bot.token, TELEGRAM_STATE_DIR: dir, [p.key]: p.value },
+      env: { [BOT_TOKEN_VAR]: bot.token, TELEGRAM_STATE_DIR: dir, [OWN_COMMANDS_VAR]: '1', [p.key]: p.value },
       // Not brought back by VS Code after a restart: it would come back as a shell, without claude.
       isTransient: true,
     });

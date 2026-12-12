@@ -121,6 +121,66 @@ export function pluginInstalled(home: string): boolean {
   }
 }
 
+// ------------------------------------------------------------------ the plugin's own commands
+
+/**
+ * Given to the Telegram session's terminal only. The plugin, patched by pluginWithoutOwnCommands, then leaves /start,
+ * /help and /status to the session as plain messages, which the extension answers: the plugin's answers explain
+ * pairing codes, which the extension does not use. Run anywhere else, the plugin answers them as before.
+ */
+export const OWN_COMMANDS_VAR = 'CLAUDE_ACCOUNTS_TELEGRAM';
+const OWN_COMMANDS = ['start', 'help', 'status'];
+const OWN_COMMANDS_OFF = `process.env.${OWN_COMMANDS_VAR}`;
+
+/**
+ * The plugin's server.ts with /start, /help and /status off where OWN_COMMANDS_VAR is set. Undefined when they are
+ * off already, or when its code is not as expected (each command registered once, as bot.command('start', …)).
+ */
+export function pluginWithoutOwnCommands(src: string): string | undefined {
+  if (src.includes(OWN_COMMANDS_OFF)) return undefined;
+  let out = src;
+  for (const c of OWN_COMMANDS) {
+    const from = `bot.command('${c}', `;
+    if (out.split(from).length !== 2) return undefined;
+    out = out.replace(from, `if (!${OWN_COMMANDS_OFF}) bot.command('${c}', `);
+  }
+  return out;
+}
+
+/**
+ * Turns the plugin's own commands off in each install of it (see pluginWithoutOwnCommands), once per version: an
+ * update brings a new folder, patched when the session next starts. 'done': patched now. 'already': it was.
+ * 'unknown': no install, or code not as expected; the plugin's own answers stay.
+ */
+export function patchPlugin(home: string): 'done' | 'already' | 'unknown' {
+  let installs: unknown;
+  try {
+    installs = (JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'installed_plugins.json'), 'utf8')) as { plugins?: Record<string, unknown> }).plugins?.[TELEGRAM_PLUGIN];
+  } catch {
+    return 'unknown';
+  }
+  const dirs = (Array.isArray(installs) ? installs : []).map((i) => (i as { installPath?: unknown })?.installPath).filter((p): p is string => typeof p === 'string');
+  let result: 'done' | 'already' | 'unknown' = 'unknown';
+  for (const dir of dirs) {
+    const file = path.join(dir, 'server.ts');
+    let src: string;
+    try {
+      src = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    if (src.includes(OWN_COMMANDS_OFF)) {
+      if (result === 'unknown') result = 'already';
+      continue;
+    }
+    const out = pluginWithoutOwnCommands(src);
+    if (!out) continue;
+    fs.writeFileSync(file, out);
+    result = 'done';
+  }
+  return result;
+}
+
 // ------------------------------------------------------------------ access.json
 
 /** Who may message the bot (access.json). The plugin keeps more in it; every key is kept as it is. */
@@ -450,7 +510,7 @@ export const ASK_IN_REPLIES =
 
 /** The commands the extension answers reach the session like any message: Claude leaves them be. */
 export const LEAVE_COMMANDS =
-  'A Telegram message that is only /switch, /next, /previous, /prev, /quota, /usage, /accounts or /menu, with or without words after it, ' +
+  'A Telegram message that is only /switch, /next, /previous, /prev, /quota, /usage, /accounts, /menu, /start, /help or /status, with or without words after it, ' +
   'or only the words of a button VS Code put under the message box, which are Quota, Accounts, Previous, Next, Back, or an account name, ' +
   'each with a symbol next to it, is answered by VS Code itself: do not reply to it, and do nothing about it.';
 
@@ -538,10 +598,11 @@ export function typingChat(tail: string): string | undefined {
 
 /**
  * A command to the bot that the extension answers itself, typed or sent with one of its buttons. /prev is read as
- * previous, /usage as quota, the Back button as menu.
+ * previous, /usage as quota, the Back button as menu; /start, /help and /status, which the patched plugin passes on
+ * (see OWN_COMMANDS_VAR), as help.
  */
 export interface BotCommand {
-  command: 'switch' | 'next' | 'previous' | 'quota' | 'accounts' | 'menu';
+  command: 'switch' | 'next' | 'previous' | 'quota' | 'accounts' | 'menu' | 'help';
   /** What follows the command: an account's number or name, or nothing. */
   arg: string;
   /** Sent with an account's button: arg is that account's whole name. */
@@ -607,8 +668,8 @@ export function accountsKeyboard(accounts: ReadonlyArray<{ label: string; mark: 
 
 /** A whole message from the plugin, as Claude Code writes it in a transcript. */
 const CHANNEL_WHOLE = /^<channel source="plugin:telegram:telegram"([^>]*)>\n?([\s\S]*?)\n?<\/channel>$/;
-const COMMAND = /^\/(switch|next|previous|prev|quota|usage|accounts|menu)(?:@\w+)?(?:\s+([\s\S]*))?$/i;
-const COMMAND_NAMES: Record<string, BotCommand['command']> = { prev: 'previous', usage: 'quota' };
+const COMMAND = /^\/(switch|next|previous|prev|quota|usage|accounts|menu|start|help|status)(?:@\w+)?(?:\s+([\s\S]*))?$/i;
+const COMMAND_NAMES: Record<string, BotCommand['command']> = { prev: 'previous', usage: 'quota', start: 'help', status: 'help' };
 const BUTTON_COMMANDS = new Map<string, BotCommand['command']>([
   [BUTTONS.quota, 'quota'],
   [BUTTONS.accounts, 'accounts'],
