@@ -74,7 +74,7 @@ Claude Code's `telegram` plugin (Channels, a research preview) connects a Telegr
 
 1. Find the **Telegram** row of the view, under **Auto-switch**, and turn its switch on. If this computer lacks something Telegram remote needs (Claude Code, Bun or the plugin), the box under it lists what is missing. **Install** installs it with the official installers; their output goes to **Log**. **Cancel**, or turning the switch off, closes the box and stops an install under way. With nothing missing, the next step opens at once.
 2. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token it gives you. Paste it in the popup that opens, and click **Next**.
-3. Send any message to your bot. It answers with a pairing code: check that the popup shows the same code, then click **Allow** (**Deny** waits for another message). Everyone else is ignored.
+3. Send any message to your bot. It answers with a pairing code: type it in the popup and click **Verify** (**Deny** waits for another message). Only the person in that chat gets the code, so someone else who messages the bot first cannot be allowed by mistake; after three wrong codes the popup waits for a new message. Everyone else is ignored.
 4. The popup closes and the session starts in a VS Code terminal, in the workspace folder; the first time, answer Claude Code's questions there.
 
 - The row's switch starts and stops the session. The bot answers only while the session runs; closing its terminal stops it too.

@@ -2256,24 +2256,63 @@ button {
   color: var(--muted);
 }
 
-.tg-code-row {
+/* The pairing code: six boxes in two groups of three, as the bot writes it. They shrink in a narrow side bar. */
+.tg-otp {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  justify-content: center;
+  gap: 6px;
 }
 
-.tg-code-label {
-  font-size: 12px;
-  color: var(--muted);
+.tg-otp.shake {
+  animation: shake 0.36s ease var(--t, 0ms) both;
 }
 
-.tg-code {
-  font-size: 16px;
+.tg-otp-gap {
+  flex: none;
+  width: 6px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--soft);
+}
+
+.tg-box {
+  flex: 0 1 34px;
+  min-width: 0;
+  height: 42px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--fg);
+  font-size: 18px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  text-align: center;
+  text-transform: uppercase;
+  caret-color: var(--accent);
+  transition: box-shadow 0.15s ease;
+}
+
+.tg-box:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.tg-otp.bad .tg-box {
+  box-shadow: inset 0 0 0 1.5px var(--err);
+}
+
+.tg-otp.bad .tg-box:focus {
+  box-shadow: inset 0 0 0 1.5px var(--err), 0 0 0 3px color-mix(in srgb, var(--err) 22%, transparent);
+}
+
+/* Why set-up waits again: the last sender typed too many wrong codes. */
+.tg-wait-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--warn);
+  text-wrap: pretty;
 }
 
 /* ------------------------------------------------------------ a narrow side bar */

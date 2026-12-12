@@ -698,7 +698,7 @@ class Controller implements vscode.Disposable {
       }
       if (!TELEGRAM_ACTIONS.has(m.action)) return;
       try {
-        await this.telegram.act(m.action as TelegramAction, { token: m.token, id: m.id });
+        await this.telegram.act(m.action as TelegramAction, { token: m.token, id: m.id, code: m.code });
       } catch (e) {
         this.log.error(`Telegram: ${(e as Error).message}`);
         void vscode.window.showErrorMessage(`Claude Accounts: ${(e as Error).message}`);

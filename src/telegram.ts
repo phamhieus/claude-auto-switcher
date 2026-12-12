@@ -27,10 +27,12 @@ import {
   installerCommand,
   isPlausibleBotToken,
   livePoller,
+  PAIR_TRIES,
   pairingCode,
   parseBots,
   pathWith,
   personName,
+  sameCode,
   pluginInstalled,
   readAccess,
   runInstaller,
@@ -159,9 +161,13 @@ export interface TelegramSetupView {
   bot?: { username: string; name?: string };
   /** waiting: no message came in time. */
   expired?: boolean;
-  /** confirm: who messaged the bot, what they sent, and the code the bot sent back to them. */
+  /** waiting: why it waits again (the last sender typed too many wrong codes). */
+  note?: string;
+  /**
+   * confirm: who messaged the bot, and what they sent. The bot sent them a pairing code, which they type in the view;
+   * the view never gets the code. error: the code typed did not match.
+   */
   person?: { id: string; name: string; username?: string; text?: string; at: number };
-  code?: string;
 }
 
 /** What the Telegram parts of the Accounts view ask for. */
@@ -228,8 +234,10 @@ interface Setup {
   bot?: SavedBot;
   /** Stops waiting for a message. */
   abort?: AbortController;
-  /** Who messaged the bot, while confirm asks about them. */
+  /** Who messaged the bot, while confirm asks for the code the bot sent them, and how many wrong codes were typed. */
   sender?: Sender;
+  code?: string;
+  tries?: number;
   /** The session ran before set-up stopped it: it starts again, in the same chat, when set-up ends. */
   resume?: boolean;
 }
@@ -386,8 +394,11 @@ export class TelegramChannel implements vscode.Disposable {
 
   // ---------------------------------------------------------------- the Accounts view
 
-  /** Runs what the Telegram parts of the Accounts view ask for. token: for 'token'. id: the bot for useBot, removeBot and openBot. */
-  async act(action: TelegramAction, arg: { token?: string; id?: string } = {}): Promise<void> {
+  /**
+   * Runs what the Telegram parts of the Accounts view ask for. token: for 'token'. id: the bot for useBot, removeBot and
+   * openBot. code: the pairing code typed, for 'allow'.
+   */
+  async act(action: TelegramAction, arg: { token?: string; id?: string; code?: string } = {}): Promise<void> {
     switch (action) {
       case 'setup':
         return this.connect();
@@ -400,7 +411,7 @@ export class TelegramChannel implements vscode.Disposable {
       case 'wait':
         return this.waitForPerson();
       case 'allow':
-        return this.allowPerson();
+        return this.allowPerson(arg.code ?? '');
       case 'notMe':
         if (this.setup) this.setup.sender = undefined;
         return this.waitForPerson();
@@ -717,10 +728,10 @@ export class TelegramChannel implements vscode.Disposable {
   }
 
   /**
-   * Waits for a direct message to the bot. Its sender gets a pairing code from the bot, and the view shows them with the
-   * same code, to be allowed or not.
+   * Waits for a direct message to the bot. Its sender gets a pairing code from the bot, which they type in the view to be
+   * allowed. note: why it waits again, shown while it waits.
    */
-  private async waitForPerson(): Promise<void> {
+  private async waitForPerson(note?: string): Promise<void> {
     const st = this.setup;
     const bot = st?.bot;
     const view = st?.view.bot;
@@ -729,11 +740,13 @@ export class TelegramChannel implements vscode.Disposable {
     const run = this.setupRun;
     const current = () => run === this.setupRun && this.setup === st;
     const base = { stage: 'waiting' as const, more: st.view.more, bot: view };
+    st.sender = undefined;
+    st.code = undefined;
     const other = livePoller(this.dir(bot.id));
     if (other !== undefined) {
       return this.show(st, { ...base, error: `Another Claude session runs @${bot.username} (process ${other}), maybe in another window. Stop it, then try again.` });
     }
-    this.show(st, base);
+    this.show(st, { ...base, note });
     const abort = new AbortController();
     st.abort = abort;
     try {
@@ -741,13 +754,17 @@ export class TelegramChannel implements vscode.Disposable {
       if (!current()) return;
       if (!sender) return this.show(st, { ...base, expired: true });
       const code = pairingCode();
-      await sendMessage(bot.token, sender.chatId, `Pairing code: ${code}\n\nCheck that VS Code shows the same code, then choose Allow there.`).catch((e) =>
-        this.host.log.warn(`Telegram: could not send the pairing code: ${(e as Error).message}`),
-      );
+      await sendMessage(
+        bot.token,
+        sender.chatId,
+        `Pairing code: ${code}\n\nType it in VS Code to allow this Telegram account. If you did not ask for it, ignore this message.`,
+      ).catch((e) => this.host.log.warn(`Telegram: could not send the pairing code: ${(e as Error).message}`));
       if (!current()) return;
       st.sender = sender;
+      st.code = code;
+      st.tries = 0;
       const u = sender.user;
-      this.show(st, { ...base, stage: 'confirm', code, person: { id: String(u.id), name: fullName(u), username: u.username, text: sender.text, at: Date.now() } });
+      this.show(st, { ...base, stage: 'confirm', person: { id: String(u.id), name: fullName(u), username: u.username, text: sender.text, at: Date.now() } });
     } catch (e) {
       if (abort.signal.aborted || !current()) return;
       const why =
@@ -759,15 +776,27 @@ export class TelegramChannel implements vscode.Disposable {
   }
 
   /**
-   * Allows whoever confirm shows: they are added to the bot's allowlist, and everyone else is turned away. That ends
-   * set-up: the popup closes, and a first connection starts the session.
+   * Allows whoever confirm shows, once the code typed is the one the bot sent them: they are added to the bot's
+   * allowlist, and everyone else is turned away. That ends set-up: the popup closes, and a first connection starts the
+   * session. A wrong code asks again; after PAIR_TRIES of them the sender is dropped, and set-up waits for a new message.
    */
-  private async allowPerson(): Promise<void> {
+  private async allowPerson(typed: string): Promise<void> {
     const st = this.setup;
     const s = st?.sender;
     const bot = st?.bot;
-    if (!st || !s || !bot || st.view.stage !== 'confirm') return;
+    if (!st || !s || !bot || !st.code || st.view.stage !== 'confirm') return;
+    if (!sameCode(typed, st.code)) {
+      const tries = (st.tries ?? 0) + 1;
+      st.tries = tries;
+      this.host.log.warn(`Telegram: a wrong pairing code for ${personName(s.user)} (${tries} of ${PAIR_TRIES}).`);
+      if (tries < PAIR_TRIES) {
+        const left = PAIR_TRIES - tries;
+        return this.show(st, { ...st.view, error: `That isn’t the code the bot sent. ${left} ${left === 1 ? 'try' : 'tries'} left.` });
+      }
+      return this.waitForPerson('Too many wrong codes. Send the bot a new message to get another code.');
+    }
     st.sender = undefined;
+    st.code = undefined;
     const dir = this.dir(bot.id);
     writeAccess(dir, allowSender(readAccess(dir), String(s.user.id)));
     await this.ctx.globalState.update(PEOPLE_KEY, { ...this.people(), [String(s.user.id)]: { name: fullName(s.user), username: s.user.username, addedAt: Date.now() } });
