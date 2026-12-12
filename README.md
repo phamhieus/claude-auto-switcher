@@ -17,7 +17,7 @@ Keep several Claude Code accounts in VS Code and switch to the next one automati
 - **Usage at a glance:** percent used and time to reset for every account, in the view and the status bar. A plan with only a weekly limit, such as Ultra, shows it as one large figure, with an **Ultra** tag.
 - **Remote Control at a glance:** under the account in use, **Remote ready** says new chats can use Remote Control; **Remote off** says they cannot, and clicking it switches to your `/login` account.
 - **Browser sign-in:** add an account without copying tokens by hand.
-- **Telegram:** chat with a Claude session from your phone and approve what it runs, through Claude Code's telegram plugin. The session follows the account in use.
+- **Telegram:** chat with a Claude session from your phone and approve what it runs, through Claude Code's telegram plugin. The session follows the account in use, and from your phone `/quota` shows its usage while `/next` and `/previous` switch accounts.
 - **All open chats reload:** after each account switch, every VS Code window restarts its extensions once Claude finishes its answer. Claude Code restores its chats on the new account, including chats in the side bar and unnamed tabs. While Claude is still answering, **Switch queued** says so.
 - **Picks up where it stopped:** a chat cut off by a usage limit carries on by itself on the new account, with no need to type "continue".
 - **Tokens stored encrypted** by your operating system.
@@ -85,6 +85,7 @@ Claude Code's `telegram` plugin (Channels, a research preview) connects a Telegr
 - You can save several bots (say, one for home and one for work); one is in use at a time. Picking another in the menu puts it in use: a session running starts again on it, in the same chat. Each bot keeps its own list of who may message it.
 - **Telegram…** in the view's **⋯** menu (or the Command Palette) has the rest: show or stop the session, open the bot in Telegram, **Allow Someone Else…** and **Remove Someone…**.
 - The plugin runs on [Bun](https://bun.sh). If Bun goes missing later, starting the session offers to install it (winget on Windows).
+- Buttons under the bot's message box show the usage left (**📊 Quota**), list the accounts with a button for each (**📋 Accounts**), and switch to the previous or next one. You can type commands too: `/quota` for the usage of the account in use, `/next` or `/previous` to move Claude to another ready account, `/switch 2` or `/switch work` for a given one, and `/accounts` to list them with their usage. VS Code answers these itself, so they work even when the account in use is out of usage.
 - Claude writes each answer in the session too, so you can read the chat in its terminal or in Claude Code's panel.
 - While Claude works on your message, the bot shows "typing…" until it answers, however long that takes.
 - After a switch of accounts the session starts again on the new account, in the same chat, once it is not mid-answer, and the bot tells you. If the old account ran out of usage, send "continue" to finish what was cut short.

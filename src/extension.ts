@@ -53,6 +53,7 @@ import { afterCheck, nextCheckAt, UsageVia } from './throttle';
 import { findVsCodeConsoleHost, LoginRun, setVsCodeConsoleHost, SetupTokenRun, SignInCancelled, SignInFailed } from './signin';
 import { AccountStore } from './store';
 import { TELEGRAM_ACTIONS, TelegramAction, TelegramChannel } from './telegram';
+import { AccountMark, accountsKeyboard, accountsNamed, BotCommand, ReplyKeyboard } from './telegramSetup';
 import { TerminalToken } from './terminalEnv';
 import { fetchLoginUsage, fetchUsage, loginStatus, logout, readStoredLogin, signInWithRefreshToken, UsageResult } from './usage';
 import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, Using, ViewMessage, ViewState } from './view';
@@ -80,6 +81,8 @@ const AUTO_SWITCH_CONTEXT = 'claudeAccounts.autoSwitchOn';
 const USAGE_LOADING_CONTEXT = 'claudeAccounts.usageLoading';
 /** Errors older than this when first read are history, not news. */
 const RECENT_EVENT_MS = 10 * 60 * 1000;
+/** A command to the bot older than this was answered before: a transcript's tail is read again at start. */
+const BOT_COMMAND_FRESH_MS = 2 * 60 * 1000;
 /** While a restart after a switch waits for Claude sessions to finish their turn, they are checked this often. */
 const RESTART_POLL_MS = 5_000;
 /** How long the claude process of a Claude tab just closed may take to end: looked at sooner, it seems still open. */
@@ -1376,8 +1379,120 @@ class Controller implements vscode.Disposable {
       log: (m) => this.log.info(m),
       currentAccount: () => this.currentId,
       onEvent: (ev, file) => void this.queued(() => this.onTranscriptEvent(ev, file)).catch((e) => this.log.error(String(e))),
+      onBotCommand: (cmd, file) => void this.onBotCommand(cmd, file).catch((e) => this.log.error(String(e))),
     });
     this.watcher.start();
+  }
+
+  // ---------------------------------------------------------------- /switch, /next, /previous, /quota, /accounts on Telegram
+
+  /** Telegram commands answered: a message queued while Claude was busy is in the transcript twice. */
+  private readonly botCommandsSeen = new Set<string>();
+
+  /**
+   * Answers the commands sent to the Telegram bot that the extension handles (see BotCommand). The plugin hands them to the session like any message;
+   * they are read in its transcript, so they work even when the account in use is out of usage and Claude cannot answer.
+   */
+  private async onBotCommand(cmd: BotCommand, file: string): Promise<void> {
+    if (Date.now() - cmd.at > BOT_COMMAND_FRESH_MS) return;
+    const key = `${cmd.chatId}:${cmd.messageId}`;
+    if (this.botCommandsSeen.has(key) || !this.telegram.commandFor(file, cmd.userId)) return;
+    this.botCommandsSeen.add(key);
+    if (this.botCommandsSeen.size > 200) this.botCommandsSeen.delete(this.botCommandsSeen.values().next().value!);
+    // A message that only looks like an account's button (a mark, then words that name no account) is Claude's.
+    const list = this.store.list();
+    if (cmd.button && !list.some((a) => a.label.trim().toLowerCase() === cmd.arg.toLowerCase())) return;
+    this.log.info(`Telegram: ${cmd.button ? 'the button of' : `/${cmd.command}`}${cmd.arg ? ` ${cmd.arg}` : ''} from ${cmd.userId}.`);
+    const answer: { text: string; keyboard?: ReplyKeyboard; run?: () => Promise<unknown> } =
+      cmd.command === 'menu'
+        ? { text: 'What do you want to do?' }
+        : cmd.command === 'accounts'
+          ? { text: this.accountsText(), keyboard: this.accountButtons() }
+          : cmd.command === 'quota'
+            ? { text: await this.quotaText() }
+            : cmd.command === 'switch'
+              ? this.botSwitch(cmd.arg)
+              : this.botSwitch('', cmd.command === 'previous' ? -1 : 1);
+    await this.telegram.say(cmd.chatId, answer.text, answer.keyboard);
+    await answer.run?.();
+  }
+
+  /** A button for each account, marked in use, ready, out of usage or not usable, then Back. */
+  private accountButtons(): ReplyKeyboard {
+    const now = Date.now();
+    const mark = (a: Account): AccountMark => (this.inUse(a.id) ? 'inUse' : !this.notReady(a, now) ? 'ready' : isLimited(a, now) ? 'limited' : 'off');
+    return accountsKeyboard(this.store.list().map((a) => ({ label: a.label, mark: mark(a) })));
+  }
+
+  /** The accounts, numbered as /switch takes them, each with its state and usage. */
+  private accountsText(): string {
+    const now = Date.now();
+    const list = this.store.list();
+    if (!list.length) return 'No accounts yet. Add them in VS Code, under Claude Accounts.';
+    const lines = list.map((a, i) => {
+      const usage = usageSummary(this.usageEntries()[a.id], now);
+      return `${i + 1}. ${a.label} · ${this.inUse(a.id) ? 'in use' : (this.notReady(a, now) ?? 'ready')}${usage ? ` · ${usage}` : ''}`;
+    });
+    return `Claude accounts:\n${lines.join('\n')}\n\nTap an account below to switch to it.`;
+  }
+
+  /** The usage of the account in use, read again first when the last reading is over a minute old. */
+  private async quotaText(): Promise<string> {
+    const id = this.inUseId();
+    const a = id ? this.store.get(id) : undefined;
+    if (!a) return 'The account in use is not in your list, so its usage is not known. Send /accounts to see the others.';
+    if (Date.now() - (this.usageEntries()[a.id]?.fetchedAt ?? 0) > 60_000) await this.refreshUsage(false, a.id);
+    const now = Date.now();
+    const e = this.usageEntries()[a.id];
+    const lines = [`${a.label} · in use`];
+    for (const w of liveWindows(e, now)) {
+      const reset = w.resetsAt !== undefined && w.resetsAt > now ? ` · resets in ${formatDuration(w.resetsAt - now)}` : '';
+      lines.push(`${usageLabel(w.key)}: ${Math.round(w.percent)}% used${reset}`);
+    }
+    if (isLimited(a, now)) lines.push(`Out of usage until ${formatTime(a.limitedUntil!, now)} (${limitLabel(a.limitType)}).`);
+    if (!e?.windows?.length) lines.push(e?.error ? `No usage reading: ${e.error}` : 'No usage reading yet.');
+    else if (e.fetchedAt) lines.push(now - e.fetchedAt < 60_000 ? 'Checked just now.' : `Checked ${formatDuration(now - e.fetchedAt)} ago.`);
+    return lines.join('\n');
+  }
+
+  /** Why an account cannot be switched to now, in a few words; undefined when it can. */
+  private notReady(a: Account, now: number): string | undefined {
+    if (!a.enabled) return 'turned off';
+    if (isLimited(a, now)) return `out of usage until ${formatTime(a.limitedUntil!, now)}`;
+    if (a.authFailedAt !== undefined && !this.usesLogin(a)) return 'token rejected';
+    return isAvailable(a, now) || this.usesLogin(a) ? undefined : 'needs signing in again';
+  }
+
+  /**
+   * What /switch, /next and /previous answer, and the switch to run once the answer is sent. arg: a number or name;
+   * empty or "next" for the next ready account (step -1: the one before).
+   */
+  private botSwitch(arg: string, step: 1 | -1 = 1): { text: string; run?: () => Promise<unknown> } {
+    const now = Date.now();
+    const list = this.store.list();
+    let target: Account | undefined;
+    if (!arg || /^next$/i.test(arg)) {
+      target = pickNext(list, this.inUseId(), now, step);
+      if (!target) {
+        const soonest = earliestReset(list, now);
+        const back = soonest ? ` “${soonest.label}” is back first, at ${formatTime(soonest.limitedUntil!, now)}.` : '';
+        return { text: `No other account has usage left.${back}` };
+      }
+    } else {
+      const hits = accountsNamed(list, arg);
+      if (hits.length > 1) return { text: `“${arg}” fits ${hits.length} accounts: ${hits.map((a) => a.label).join(', ')}. Send its number from /accounts.` };
+      target = hits[0];
+      if (!target) return { text: `No account is called “${arg}”. Send /accounts to see them.` };
+      if (this.inUse(target.id)) return { text: `“${target.label}” is already in use.` };
+      const why = this.notReady(target, now);
+      if (why) return { text: `“${target.label}” is ${why}. Send /accounts to see the others.` };
+    }
+    const to = target;
+    const usage = usageSummary(this.usageEntries()[to.id], now);
+    return {
+      text: `Switching to “${to.label}”${usage ? ` (${usage})` : ''}. Claude starts again on it, in this chat.`,
+      run: () => this.queued(() => (this.inUse(to.id) ? Promise.resolve(true) : this.switchTo(to, 'Asked on Telegram. '))),
+    };
   }
 
   /** Only the window that has the session's folder open reacts, so several windows do not switch at once. */

@@ -12,6 +12,7 @@ import {
   allowSender,
   anyoneAllowed,
   BOT_TOKEN_VAR,
+  BOT_MENU,
   botId,
   botStateDir,
   bunInstallCommand,
@@ -27,7 +28,9 @@ import {
   installerCommand,
   isPlausibleBotToken,
   livePoller,
+  mainKeyboard,
   parseBots,
+  ReplyKeyboard,
   pathWith,
   personName,
   pluginInstalled,
@@ -37,7 +40,9 @@ import {
   SavedBots,
   sendMessage,
   sendTyping,
+  sendWithKeyboard,
   sessionArgs,
+  setChatCommands,
   TELEGRAM_MARKETPLACE,
   TELEGRAM_NEEDS,
   TELEGRAM_PLUGIN,
@@ -766,7 +771,14 @@ export class TelegramChannel implements vscode.Disposable {
     writeAccess(dir, allowSender(readAccess(dir), String(s.user.id)));
     await this.ctx.globalState.update(PEOPLE_KEY, { ...this.people(), [String(s.user.id)]: { name: fullName(s.user), username: s.user.username, addedAt: Date.now() } });
     this.host.log.info(`Telegram: ${personName(s.user)} (${s.user.id}) may message @${bot.username}.`);
-    void sendMessage(bot.token, s.chatId, 'Connected. While Claude Code’s Telegram session runs in VS Code, what you send here goes to it.').catch(() => undefined);
+    void sendWithKeyboard(
+      bot.token,
+      s.chatId,
+      'Connected. While Claude Code’s Telegram session runs in VS Code, what you send here goes to it.\n\n' +
+        'The buttons below show the usage left and switch Claude accounts.',
+      mainKeyboard(),
+    ).catch(() => undefined);
+    void this.setMenu(bot);
     await this.endSetup(true);
   }
 
@@ -907,6 +919,7 @@ export class TelegramChannel implements vscode.Disposable {
     this.typing?.dispose();
     this.typing = new Typing(id, bot.token, this.host);
     this.terminal.show();
+    void this.setMenu(bot);
     this.host.log.info(`Started the Telegram session for @${bot.username} in ${cwd}${resume ? ', in the same chat as before' : ''}.`);
     await this.saveBots({ ...this.bots, bots: this.bots.bots.map((b) => (b.id === bot.id ? { ...b, usedAt: Date.now() } : b)) });
     for (const ms of START_CHECKS_MS) {
@@ -946,6 +959,41 @@ export class TelegramChannel implements vscode.Disposable {
       if (left !== undefined) await stopPoller(left, this.host.log);
     } finally {
       this.restarting = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- /switch, /next, /previous, /quota, /accounts
+
+  /**
+   * Whether a command read in a transcript is one for this window to answer: it is in the transcript of the session
+   * running here, and its sender may message the bot in use.
+   */
+  commandFor(file: string, userId: string): boolean {
+    const st = this.alive() ? this.session() : undefined;
+    const bot = this.active();
+    if (!st || !bot || this.sessionBot !== bot.id) return false;
+    const mine = transcriptFile(this.host.projectsDir(), st.id);
+    const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+    if (!mine || norm(mine) !== norm(file)) return false;
+    return allowedSenders(readAccess(this.dir(bot.id))).includes(userId);
+  }
+
+  /** Answers in a chat of the bot in use, with buttons under the message box. Failures are only logged. */
+  async say(chatId: string, text: string, keyboard: ReplyKeyboard = mainKeyboard()): Promise<void> {
+    const bot = this.active();
+    if (!bot) return;
+    await sendWithKeyboard(bot.token, chatId, text, keyboard).catch((e) =>
+      this.host.log.warn(`Telegram: could not answer in ${chatId}: ${(e as Error).message}`),
+    );
+  }
+
+  /**
+   * Puts the commands the extension answers in the bot's menu, in the chat of each person allowed: a chat's own menu comes before
+   * the one the plugin sets each time it starts. Failures are only logged.
+   */
+  private async setMenu(bot: SavedBot): Promise<void> {
+    for (const id of allowedSenders(readAccess(this.dir(bot.id)))) {
+      await setChatCommands(bot.token, id, BOT_MENU).catch((e) => this.host.log.warn(`Telegram: could not set the bot's menu for ${id}: ${(e as Error).message}`));
     }
   }
 

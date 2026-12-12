@@ -448,8 +448,14 @@ export const ASK_IN_REPLIES =
   'When you need the person on Telegram to choose, ask in a reply: number the options 1, 2, 3, say whether they may pick more than one, ' +
   'and take a number such as 2, several such as 1,3, or an answer in their own words. Then go on with what they chose.';
 
+/** The commands the extension answers reach the session like any message: Claude leaves them be. */
+export const LEAVE_COMMANDS =
+  'A Telegram message that is only /switch, /next, /previous, /prev, /quota, /usage, /accounts or /menu, with or without words after it, ' +
+  'or only the words of a button VS Code put under the message box, which are Quota, Accounts, Previous, Next, Back, or an account name, ' +
+  'each with a symbol next to it, is answered by VS Code itself: do not reply to it, and do nothing about it.';
+
 /** Plain words only: a claude.cmd install runs through cmd.exe, which would take quotes, <, >, &, |, ^, ! and % as its own. */
-export const SESSION_NOTE = `${SHOW_REPLIES} ${ASK_IN_REPLIES}`;
+export const SESSION_NOTE = `${SHOW_REPLIES} ${ASK_IN_REPLIES} ${LEAVE_COMMANDS}`;
 
 /** Whether a session with this id wrote a transcript (<projects>/<folder>/<id>.jsonl): only then can it be resumed. */
 export function transcriptExists(projectsDir: string, sessionId: string): boolean {
@@ -528,6 +534,153 @@ export function typingChat(tail: string): string | undefined {
   return undefined;
 }
 
+// ------------------------------------------------------------------ /switch, /next, /previous, /quota, /accounts, /menu
+
+/**
+ * A command to the bot that the extension answers itself, typed or sent with one of its buttons. /prev is read as
+ * previous, /usage as quota, the Back button as menu.
+ */
+export interface BotCommand {
+  command: 'switch' | 'next' | 'previous' | 'quota' | 'accounts' | 'menu';
+  /** What follows the command: an account's number or name, or nothing. */
+  arg: string;
+  /** Sent with an account's button: arg is that account's whole name. */
+  button?: boolean;
+  chatId: string;
+  messageId: string;
+  /** Who sent it: their Telegram id. */
+  userId: string;
+  /** When it was sent, epoch ms. */
+  at: number;
+}
+
+/**
+ * The bot's command menu: only the commands the extension answers. The plugin's own (/start, /help, /status) explain
+ * its pairing codes, which the extension does not use: a chat's own menu replaces the plugin's, so they do not show.
+ */
+export const BOT_MENU: ReadonlyArray<{ command: string; description: string }> = [
+  { command: 'menu', description: 'Show the buttons: usage, accounts, next, previous' },
+  { command: 'quota', description: 'Usage left on the Claude account in use' },
+  { command: 'next', description: 'Switch to the next Claude account' },
+  { command: 'previous', description: 'Switch to the previous Claude account' },
+  { command: 'switch', description: 'Switch Claude account: a number or name, or the next one' },
+  { command: 'accounts', description: 'List Claude accounts and their usage' },
+];
+
+/**
+ * The words on the bot's buttons. A button sends its words as a message, which reaches the session like any other:
+ * the plugin keeps button presses of its own kind (under a message) for itself, so these are keyboard buttons.
+ */
+export const BUTTONS = { quota: '📊 Quota', accounts: '📋 Accounts', previous: '⬅️ Previous', next: 'Next ➡️', back: '« Back' } as const;
+
+/** The mark before an account's name on its button: in use, ready, out of usage, cannot be used. */
+export const ACCOUNT_MARKS = { inUse: '✅', ready: '🔄', limited: '⏳', off: '⛔' } as const;
+export type AccountMark = keyof typeof ACCOUNT_MARKS;
+
+/** A keyboard of buttons under the message box, as Telegram's reply_markup takes it. */
+export interface ReplyKeyboard {
+  keyboard: Array<Array<{ text: string }>>;
+  resize_keyboard: true;
+  is_persistent: true;
+  input_field_placeholder: string;
+}
+
+const keyboard = (rows: string[][]): ReplyKeyboard => ({
+  keyboard: rows.map((r) => r.map((text) => ({ text }))),
+  resize_keyboard: true,
+  is_persistent: true,
+  input_field_placeholder: 'Message Claude',
+});
+
+/** The buttons that stay under the message box: usage and accounts, then previous and next. */
+export function mainKeyboard(): ReplyKeyboard {
+  return keyboard([
+    [BUTTONS.quota, BUTTONS.accounts],
+    [BUTTONS.previous, BUTTONS.next],
+  ]);
+}
+
+/** A button for each account, its state marked before its name, then Back. */
+export function accountsKeyboard(accounts: ReadonlyArray<{ label: string; mark: AccountMark }>): ReplyKeyboard {
+  return keyboard([...accounts.map((a) => [`${ACCOUNT_MARKS[a.mark]} ${a.label.trim()}`]), [BUTTONS.back]]);
+}
+
+/** A whole message from the plugin, as Claude Code writes it in a transcript. */
+const CHANNEL_WHOLE = /^<channel source="plugin:telegram:telegram"([^>]*)>\n?([\s\S]*?)\n?<\/channel>$/;
+const COMMAND = /^\/(switch|next|previous|prev|quota|usage|accounts|menu)(?:@\w+)?(?:\s+([\s\S]*))?$/i;
+const COMMAND_NAMES: Record<string, BotCommand['command']> = { prev: 'previous', usage: 'quota' };
+const BUTTON_COMMANDS = new Map<string, BotCommand['command']>([
+  [BUTTONS.quota, 'quota'],
+  [BUTTONS.accounts, 'accounts'],
+  [BUTTONS.previous, 'previous'],
+  [BUTTONS.next, 'next'],
+  [BUTTONS.back, 'menu'],
+]);
+const ACCOUNT_BUTTON = new RegExp(`^(?:${Object.values(ACCOUNT_MARKS).join('|')})\\s+(\\S[\\s\\S]*)$`, 'u');
+
+/** What a message to the bot asks of the extension: a command and what follows it, or undefined. */
+function commandIn(text: string): Pick<BotCommand, 'command' | 'arg' | 'button'> | undefined {
+  const t = text.trim();
+  const named = BUTTON_COMMANDS.get(t);
+  if (named) return { command: named, arg: '' };
+  const account = ACCOUNT_BUTTON.exec(t);
+  if (account) return { command: 'switch', arg: account[1].trim(), button: true };
+  const cmd = COMMAND.exec(t);
+  if (!cmd) return undefined;
+  return { command: COMMAND_NAMES[cmd[1].toLowerCase()] ?? (cmd[1].toLowerCase() as BotCommand['command']), arg: (cmd[2] ?? '').trim() };
+}
+
+/**
+ * A command to the bot that the extension answers (see BotCommand), from a line of the Telegram session's transcript:
+ * the line that queues it while Claude is busy, or the one that hands it to Claude (one message can have both).
+ * Undefined for anything else, tool results and the message's words quoted elsewhere included.
+ */
+export function parseBotCommand(line: string): BotCommand | undefined {
+  if (!line.includes('plugin:telegram:telegram')) return undefined;
+  let o: { type?: string; operation?: string; content?: unknown; isSidechain?: boolean; timestamp?: string; message?: { content?: unknown } };
+  try {
+    o = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!o || typeof o !== 'object' || o.isSidechain) return undefined;
+  let content: unknown;
+  if (o.type === 'queue-operation' && o.operation === 'enqueue') content = o.content;
+  else if (o.type === 'user') {
+    const c = o.message?.content;
+    const only = Array.isArray(c) && c.length === 1 ? (c[0] as { type?: string; text?: unknown }) : undefined;
+    content = typeof c === 'string' ? c : only?.type === 'text' ? only.text : undefined;
+  }
+  if (typeof content !== 'string') return undefined;
+  const m = CHANNEL_WHOLE.exec(content.trim());
+  const cmd = m ? commandIn(m[2]) : undefined;
+  if (!m || !cmd) return undefined;
+  const attrs: Record<string, string> = {};
+  for (const a of m[1].matchAll(/(\w+)="([^"]*)"/g)) attrs[a[1]] = a[2];
+  const at = Date.parse(attrs.ts ?? '') || Date.parse(o.timestamp ?? '');
+  if (!attrs.chat_id || !attrs.message_id || !attrs.user_id || Number.isNaN(at)) return undefined;
+  return { ...cmd, chatId: attrs.chat_id, messageId: attrs.message_id, userId: attrs.user_id, at };
+}
+
+/**
+ * The accounts /switch names: its number in the list (from 1), else the accounts whose name is it, else those whose
+ * name starts with it, else those whose name has it. Case does not matter. Several: the name was not clear enough.
+ */
+export function accountsNamed<T extends { label: string }>(accounts: readonly T[], arg: string): T[] {
+  const q = arg.trim().toLowerCase();
+  if (!q) return [];
+  if (/^\d+$/.test(q)) {
+    const a = accounts[Number(q) - 1];
+    return a ? [a] : [];
+  }
+  const tests = [(n: string) => n === q, (n: string) => n.startsWith(q), (n: string) => n.includes(q)];
+  for (const test of tests) {
+    const hit = accounts.filter((a) => test(a.label.trim().toLowerCase()));
+    if (hit.length) return hit;
+  }
+  return [];
+}
+
 // ------------------------------------------------------------------ Bot API
 
 export interface TgUser {
@@ -582,6 +735,14 @@ export const getUpdates = (token: string, offset: number, timeoutS: number, sign
 
 export const sendMessage = (token: string, chatId: number | string, text: string, signal?: AbortSignal) =>
   call<unknown>(token, 'sendMessage', { chat_id: chatId, text }, signal);
+
+/** A message with buttons under the message box, which stay until other buttons replace them. */
+export const sendWithKeyboard = (token: string, chatId: number | string, text: string, keyboard: ReplyKeyboard) =>
+  call<unknown>(token, 'sendMessage', { chat_id: chatId, text, reply_markup: keyboard });
+
+/** The bot's command menu in one chat. A chat's own menu comes before the one the plugin sets for all private chats. */
+export const setChatCommands = (token: string, chatId: number | string, commands: ReadonlyArray<{ command: string; description: string }>) =>
+  call<boolean>(token, 'setMyCommands', { commands, scope: { type: 'chat', chat_id: chatId } });
 
 /** Shows "typing…" in a chat for up to 5 seconds, or until the bot sends a message there. */
 export const sendTyping = (token: string, chatId: number | string, signal?: AbortSignal) =>

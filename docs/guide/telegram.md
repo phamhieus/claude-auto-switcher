@@ -25,6 +25,38 @@ Only accounts you allow can use the bot. Everyone else is ignored.
 - **Approve a command:** when Claude wants to run something, the bot asks with **Allow** and **Deny** buttons. Tap one.
 - **Read along in VS Code:** each answer is also in the session's terminal and in Claude Code's panel.
 
+## Check usage and switch accounts from your phone
+
+**With buttons.** Under the message box, the bot shows four buttons:
+
+| 📊 Quota | 📋 Accounts |
+| :---: | :---: |
+| **⬅️ Previous** | **Next ➡️** |
+
+- **📊 Quota**: the usage of the account in use.
+- **📋 Accounts**: the list of accounts, and a button for each: ✅ in use, 🔄 ready, ⏳ out of usage, ⛔ cannot be used. Tap one to switch to it; **« Back** brings the four buttons back.
+- **⬅️ Previous** / **Next ➡️**: switch to the previous or next ready account.
+
+The buttons appear with the bot's first answer after you are allowed, and after any command below. Send `/menu` to bring them back.
+
+**Or type a command:**
+
+| Send the bot | It does |
+| --- | --- |
+| `/quota` (or `/usage`) | Shows the usage of the account in use: 5-hour and weekly, and when each resets |
+| `/next` | Moves Claude to the next ready account (same as `/switch`) |
+| `/previous` (or `/prev`) | Moves Claude to the previous ready account |
+| `/switch 2` | Moves to account number 2, as `/accounts` numbers them |
+| `/switch work` | Moves to the account whose name is, starts with or contains "work" |
+| `/accounts` | Lists your accounts, with which is in use, which are ready, and their usage |
+
+`/quota` reads the usage again first when the last reading is over a minute old.
+
+- The bot answers at once (**Switching to “personal@example.com”…**). Once Claude has started again on the new account, in the same chat, it says **Claude Code switched to …**.
+- These commands work even when the account in use is out of usage and Claude cannot answer: VS Code reads them, not Claude.
+- An account that is out of usage, turned off or has a rejected token is not switched to; the bot says why.
+- They are all in the bot's **/** menu in Telegram.
+
 ## The Telegram row
 
 The switch starts and stops the session. The bot answers only while the session runs; closing its terminal stops it too.

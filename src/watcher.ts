@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseTranscriptLine, TranscriptEvent } from './core';
+import { BotCommand, parseBotCommand } from './telegramSetup';
 
 /** How much of an already-existing transcript to read the first time it changes. */
 const TAIL_BYTES = 64 * 1024;
@@ -25,6 +26,8 @@ export interface Owner {
 export interface WatcherOptions {
   dir: string;
   onEvent(ev: TranscriptEvent, file: string): void;
+  /** A command to the Telegram bot that the extension answers (/switch, /quota…), as a session's transcript has it. */
+  onBotCommand?(cmd: BotCommand, file: string): void;
   log(msg: string): void;
   /** The account in use now; a transcript seen for the first time is attributed to it. */
   currentAccount(): string | undefined;
@@ -191,6 +194,11 @@ export class TranscriptWatcher {
   }
 
   private handleLine(line: string, file: string): void {
+    const cmd = parseBotCommand(line.trim());
+    if (cmd) {
+      this.opts.onBotCommand?.(cmd, file);
+      return;
+    }
     const ev = parseTranscriptLine(line.trim());
     if (!ev) return;
     if (ev.uuid) {

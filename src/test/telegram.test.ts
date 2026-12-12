@@ -5,10 +5,13 @@ import * as os from 'os';
 import * as path from 'path';
 import { findClaude, findOnPath } from '../claudePath';
 import {
+  accountsKeyboard,
+  accountsNamed,
   allowedIds,
   allowedSenders,
   allowSender,
   anyoneAllowed,
+  BOT_MENU,
   botId,
   botStateDir,
   disallowSender,
@@ -20,7 +23,9 @@ import {
   installerCommand,
   isPlausibleBotToken,
   livePoller,
+  mainKeyboard,
   maskToken,
+  parseBotCommand,
   parseBots,
   pathWith,
   personName,
@@ -41,6 +46,107 @@ import {
   withoutBot,
   writeAccess,
 } from '../telegramSetup';
+
+// ------------------------------------------------------------------ /switch, /next, /previous, /quota, /accounts
+
+/** A message from the plugin as Claude Code writes it: handed to Claude (user), or queued while it is busy. */
+const channel = (text: string, attrs = 'chat_id="1082" message_id="44" user="an" user_id="1082" ts="2026-12-12T09:00:00.000Z"') =>
+  `<channel source="plugin:telegram:telegram" ${attrs}>\n${text}\n</channel>`;
+const handed = (text: string, extra: object = {}) =>
+  JSON.stringify({ type: 'user', isMeta: true, timestamp: '2026-12-12T09:00:01.000Z', message: { role: 'user', content: channel(text) }, ...extra });
+const queued = (text: string) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-12T09:00:01.000Z', content: channel(text) });
+
+test('commands the extension answers are read from the session transcript, with what follows them', () => {
+  const at = Date.parse('2026-12-12T09:00:00.000Z');
+  assert.deepEqual(parseBotCommand(handed('/switch')), { command: 'switch', arg: '', chatId: '1082', messageId: '44', userId: '1082', at });
+  assert.equal(parseBotCommand(handed('/switch 2'))?.arg, '2');
+  assert.equal(parseBotCommand(handed('/SWITCH  work@example.com '))?.arg, 'work@example.com');
+  assert.equal(parseBotCommand(handed('/switch@my_claude_bot personal'))?.arg, 'personal');
+  assert.equal(parseBotCommand(handed('/accounts'))?.command, 'accounts');
+  assert.equal(parseBotCommand(handed('/next'))?.command, 'next');
+  assert.equal(parseBotCommand(handed('/previous'))?.command, 'previous');
+  assert.equal(parseBotCommand(handed('/quota'))?.command, 'quota');
+  // Short and familiar names.
+  assert.equal(parseBotCommand(handed('/prev'))?.command, 'previous');
+  assert.equal(parseBotCommand(handed('/Usage'))?.command, 'quota');
+  // Queued while Claude was busy: the same message, which the caller answers once.
+  assert.deepEqual(parseBotCommand(queued('/switch')), parseBotCommand(handed('/switch')));
+  // Content as one text block.
+  const block = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: channel('/switch') }] } });
+  assert.equal(parseBotCommand(block)?.command, 'switch');
+});
+
+test('the bot’s buttons send words that are read as the commands they stand for', () => {
+  assert.equal(parseBotCommand(handed('📊 Quota'))?.command, 'quota');
+  assert.equal(parseBotCommand(handed('📋 Accounts'))?.command, 'accounts');
+  assert.equal(parseBotCommand(handed('⬅️ Previous'))?.command, 'previous');
+  assert.equal(parseBotCommand(handed('Next ➡️'))?.command, 'next');
+  assert.equal(parseBotCommand(handed('« Back'))?.command, 'menu');
+  assert.equal(parseBotCommand(handed('/menu'))?.command, 'menu');
+  // An account's button: its whole name, whatever its mark.
+  assert.deepEqual(
+    { ...parseBotCommand(handed('🔄 personal@example.com')) },
+    { ...parseBotCommand(handed('🔄 personal@example.com')), command: 'switch', arg: 'personal@example.com', button: true },
+  );
+  assert.equal(parseBotCommand(handed('⏳ Team 2'))?.arg, 'Team 2');
+  assert.equal(parseBotCommand(handed('✅')), undefined);
+  assert.equal(parseBotCommand(handed('Quota')), undefined);
+});
+
+test('the buttons: usage and accounts, previous and next; then one per account, marked, and Back', () => {
+  const rows = (k: { keyboard: Array<Array<{ text: string }>> }) => k.keyboard.map((r) => r.map((b) => b.text));
+  assert.deepEqual(rows(mainKeyboard()), [
+    ['📊 Quota', '📋 Accounts'],
+    ['⬅️ Previous', 'Next ➡️'],
+  ]);
+  assert.equal(mainKeyboard().is_persistent, true);
+  // The menu has the extension's commands only: the plugin's explain pairing codes, which are not used.
+  assert.deepEqual(BOT_MENU.map((c) => c.command), ['menu', 'quota', 'next', 'previous', 'switch', 'accounts']);
+  const k = accountsKeyboard([
+    { label: 'work@example.com', mark: 'inUse' },
+    { label: ' personal@example.com ', mark: 'ready' },
+    { label: 'team', mark: 'limited' },
+    { label: 'old', mark: 'off' },
+  ]);
+  assert.deepEqual(rows(k), [['✅ work@example.com'], ['🔄 personal@example.com'], ['⏳ team'], ['⛔ old'], ['« Back']]);
+  // Each account's button is read back as a switch to it.
+  for (const [text] of rows(k).slice(0, 4)) assert.equal(parseBotCommand(handed(text))?.command, 'switch');
+});
+
+test('anything else in a transcript is not a command', () => {
+  assert.equal(parseBotCommand(handed('hi')), undefined);
+  assert.equal(parseBotCommand(handed('/switching to tabs')), undefined);
+  assert.equal(parseBotCommand(handed('please /switch')), undefined);
+  assert.equal(parseBotCommand(handed('/start')), undefined);
+  assert.equal(parseBotCommand(handed('/nextjs app')), undefined);
+  assert.equal(parseBotCommand(handed('/switch', { isSidechain: true })), undefined);
+  // The message quoted in a tool result, or written by Claude.
+  const toolResult = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: channel('/switch') }] } });
+  assert.equal(parseBotCommand(toolResult), undefined);
+  const said = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: channel('/switch') }] } });
+  assert.equal(parseBotCommand(said), undefined);
+  // Not from the plugin, or without who sent it.
+  assert.equal(parseBotCommand(handed('/switch').replace('plugin:telegram:telegram', 'plugin:discord:discord')), undefined);
+  const noUser = JSON.stringify({ type: 'user', message: { content: channel('/switch', 'chat_id="1" message_id="2"') } });
+  assert.equal(parseBotCommand(noUser), undefined);
+  assert.equal(parseBotCommand('not json plugin:telegram:telegram'), undefined);
+  assert.equal(parseBotCommand(''), undefined);
+});
+
+test('/switch finds an account by its number, its name, the start of its name, or a part only one name has', () => {
+  const list = [{ label: 'work@example.com' }, { label: 'personal@example.com' }, { label: 'Team' }];
+  assert.deepEqual(accountsNamed(list, '2'), [list[1]]);
+  assert.deepEqual(accountsNamed(list, '4'), []);
+  assert.deepEqual(accountsNamed(list, '0'), []);
+  assert.deepEqual(accountsNamed(list, 'team'), [list[2]]);
+  assert.deepEqual(accountsNamed(list, 'PERS'), [list[1]]);
+  assert.deepEqual(accountsNamed(list, 'ork@'), [list[0]]);
+  assert.deepEqual(accountsNamed(list, 'example'), [list[0], list[1]]);
+  assert.deepEqual(accountsNamed(list, 'nobody'), []);
+  assert.deepEqual(accountsNamed(list, '  '), []);
+  // A whole name wins over names that only start with it.
+  assert.deepEqual(accountsNamed([{ label: 'Team' }, { label: 'Team 2' }], 'team'), [{ label: 'Team' }]);
+});
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-acct-telegram-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
