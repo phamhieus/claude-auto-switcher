@@ -21,8 +21,6 @@ import {
   isPlausibleBotToken,
   livePoller,
   maskToken,
-  pairingCode,
-  sameCode,
   parseBots,
   pathWith,
   personName,
@@ -312,22 +310,6 @@ test('the Telegram row warns about the first problem: token, failed session, oth
   assert.equal(telegramWarn({ ...ok, running: true, otherPid: 42 }), undefined);
 });
 
-test('a pairing code is two groups of three characters that cannot be mistaken for one another', () => {
-  assert.match(pairingCode(), /^[A-HJKMNP-Z2-9]{3} [A-HJKMNP-Z2-9]{3}$/);
-  assert.equal(pairingCode(() => 0), 'AAA AAA');
-  let i = 0;
-  const seq = [1, 2, 3, 30, 29, 28];
-  assert.equal(pairingCode(() => seq[i++]), 'BCD 987');
-});
-
-test('the pairing code typed matches whatever its case, spaces or dashes; nothing else does', () => {
-  assert.equal(sameCode('K7P 2QX', 'K7P 2QX'), true);
-  assert.equal(sameCode('k7p2qx', 'K7P 2QX'), true);
-  assert.equal(sameCode(' k7p-2qx ', 'K7P 2QX'), true);
-  assert.equal(sameCode('K7P 2QY', 'K7P 2QX'), false);
-  assert.equal(sameCode('K7P', 'K7P 2QX'), false);
-  assert.equal(sameCode('', ''), false);
-});
 
 test('a masked token shows the bot number and a few characters of the secret only', () => {
   assert.equal(maskToken(TOKEN), '123456789:AAA••••••••AAA');

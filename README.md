@@ -13,7 +13,7 @@ Keep several Claude Code accounts in VS Code and switch to the next one automati
 - **Switch before the limit**, if you want: at a percent of the 5-hour or weekly usage you choose.
 - **Terminals too:** `claude` run in VS Code's terminals uses the account in use.
 - **Usage at a glance:** percent used and time to reset for every account, in the view and the status bar. A plan with only a weekly limit, such as Ultra, shows it as one large figure, with an **Ultra** tag.
-- **Remote Control at a glance:** under the account in use, the remote mark says Remote Control works; struck through, it does not, and clicking it switches to your `/login` account.
+- **Remote Control at a glance:** under the account in use, **Remote ready** says new chats can use Remote Control; **Remote off** says they cannot, and clicking it switches to your `/login` account.
 - **Browser sign-in:** add an account without copying tokens by hand.
 - **Telegram:** chat with a Claude session from your phone and approve what it runs, through Claude Code's telegram plugin. The session follows the account in use.
 - **All open chats reload:** after each account switch, every VS Code window restarts its extensions once Claude finishes its answer. Claude Code restores its chats on the new account, including chats in the side bar and unnamed tabs. While Claude is still answering, **Switch queued** says so.
@@ -55,7 +55,7 @@ Is your browser signed in to a different Claude account? Choose **Add account â†
 
 ## Remote Control
 
-Remote Control does not work with `setup-token` tokens: it needs a login. Under the account in use, the remote mark shows whether new chats have Remote Control; struck through, they do not. There are two ways to get it.
+Remote Control does not work with `setup-token` tokens: it needs a login. Under the account in use, **Remote ready** shows that new chats have Remote Control; **Remote off**, that they do not. There are two ways to get it.
 
 **Save a login for each account** (Windows and Linux). Accounts added with the browser have one already. For accounts added with a token, choose **Save a login for Remote Control** in the account's **â‹¯** menu and sign in to that account in your browser. From then on, switching to the account, by hand or automatically, moves its login into Claude Code's own login (`/login`), so Remote Control works on it. The login that was in `/login` goes back to its own account first. Nothing opens in your browser when you switch.
 
@@ -74,7 +74,7 @@ Claude Code's `telegram` plugin (Channels, a research preview) connects a Telegr
 
 1. Find the **Telegram** row of the view, under **Auto-switch**, and turn its switch on. If this computer lacks something Telegram remote needs (Claude Code, Bun or the plugin), the box under it lists what is missing. **Install** installs it with the official installers; their output goes to **Log**. **Cancel**, or turning the switch off, closes the box and stops an install under way. With nothing missing, the next step opens at once.
 2. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token it gives you. Paste it in the popup that opens, and click **Next**.
-3. Send any message to your bot. It answers with a pairing code: type it in the popup and click **Verify** (**Deny** waits for another message). Only the person in that chat gets the code, so someone else who messages the bot first cannot be allowed by mistake; after three wrong codes the popup waits for a new message. Everyone else is ignored.
+3. Send any message to your bot. The popup shows who sent it: click **Allow** if it is you (**Deny** waits for another message). Everyone else is ignored.
 4. The popup closes and the session starts in a VS Code terminal, in the workspace folder; the first time, answer Claude Code's questions there.
 
 - The row's switch starts and stops the session. The bot answers only while the session runs; closing its terminal stops it too.
@@ -111,7 +111,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 
 ## Privacy
 
-- No telemetry and no server. The only network traffic goes through Claude Code to Anthropic, and, once you connect a Telegram bot, to Telegram's Bot API (checking the token when you connect it and when VS Code starts, waiting for a message when you allow someone, sending them a pairing code, and telling you about a switch).
+- No telemetry and no server. The only network traffic goes through Claude Code to Anthropic, and, once you connect a Telegram bot, to Telegram's Bot API (checking the token when you connect it and when VS Code starts, waiting for a message when you allow someone, and telling you about a switch).
 - The Telegram bot token is kept in VS Code SecretStorage, and given only to the Telegram session's terminal. Anyone you allow to message the bot can approve commands on this computer.
 - Tokens are kept in VS Code SecretStorage. The token in use is the exception: it is plain text in your user `settings.json`, so check whether Settings Sync syncs it.
 - Saved logins are kept by Claude Code itself, each in a Claude Code config folder of its own inside VS Code's storage for this extension. Claude Code keeps them the way it keeps `/login`: on Windows and Linux in a plain-text `.credentials.json` in your user folder.

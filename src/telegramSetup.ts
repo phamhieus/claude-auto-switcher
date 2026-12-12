@@ -1,5 +1,4 @@
 import { spawn } from 'child_process';
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -587,28 +586,6 @@ export const sendMessage = (token: string, chatId: number | string, text: string
 /** Shows "typing…" in a chat for up to 5 seconds, or until the bot sends a message there. */
 export const sendTyping = (token: string, chatId: number | string, signal?: AbortSignal) =>
   call<boolean>(token, 'sendChatAction', { chat_id: chatId, action: 'typing' }, signal);
-
-/** Letters and digits that cannot be taken for one another (no 0/O, 1/I/L). */
-const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-
-/**
- * A pairing code, "K7P 2QX": the bot sends it to whoever messaged it, and they type it in the Accounts view. Only the
- * person holding that Telegram account sees it, so a stranger who messages the bot first cannot be allowed by mistake.
- */
-export function pairingCode(randomInt: (max: number) => number = crypto.randomInt): string {
-  const c = () => CODE_CHARS[randomInt(CODE_CHARS.length)];
-  return `${c()}${c()}${c()} ${c()}${c()}${c()}`;
-}
-
-/** How many wrong pairing codes set-up takes before it drops the sender and waits for a new message. */
-export const PAIR_TRIES = 3;
-
-/** The code typed is the pairing code: letter case, spaces and dashes aside. */
-export function sameCode(typed: string, code: string): boolean {
-  const plain = (s: string) => s.toUpperCase().replace(/[\s-]/g, '');
-  const a = plain(typed);
-  return a.length > 0 && a === plain(code);
-}
 
 /** A bot token with its secret hidden but for a few characters at each end: "7012345678:AAH••••••••Qx4". */
 export function maskToken(token: string): string {

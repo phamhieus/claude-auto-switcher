@@ -20,7 +20,7 @@
    *   loginSignedOut?: boolean, version?: string, switching?: string | null, loginPlan?: string | null,
    *   telegram?: Telegram | null }} State
    * @typedef {{ stage: 'token'|'checking'|'waiting'|'confirm', more?: boolean, checking?: 'plugin'|'token', saved?: boolean,
-   *   error?: string, bot?: { username: string, name?: string }, expired?: boolean, note?: string,
+   *   error?: string, bot?: { username: string, name?: string }, expired?: boolean,
    *   person?: { id: string, name: string, username?: string, text?: string, at: number } }} TgSetup
    * @typedef {{ id: string, username: string, name?: string, active: boolean, rejected: boolean, allowed: number }} TgBot
    * @typedef {'claude'|'bun'|'plugin'} TgNeed
@@ -61,10 +61,6 @@
   let tgToken = '';
   /** The token typed does not look like one. */
   let tgBadToken = false;
-  /** The pairing code typed in set-up, a character a box; kept here only, and dropped once set-up moves on. */
-  let tgCode = ['', '', '', '', '', ''];
-  /** Who and which answer the boxes are for: a new sender, or a wrong code, empties them. */
-  let tgCodeFor = '';
   /** The bot picked in the menu, until it is in use. @type {string | null} */
   let tgSwitching = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -958,7 +954,7 @@
   }
 
   /**
-   * Set-up, in a popup over the view: the bot token, then a message to the bot and its pairing code.
+   * Set-up, in a popup over the view: the bot token, then a message to the bot and who sent it.
    * @param {TgSetup} su @param {Record<string, string> | null} open it pops while it opens
    * @param {Record<string, string> | null} step its content fades in while it moves to another step
    */
@@ -1093,30 +1089,19 @@
     ];
   }
 
-  /** A message to the bot from the account to allow, then its pairing code, to allow it or not. @param {TgSetup} su */
+  /** A message to the bot from the account to allow, then who sent it, to allow it or not. @param {TgSetup} su */
   function allowDialog(su) {
     const at = `@${su.bot?.username || ''}`;
     const more = !!su.more;
     const p = su.stage === 'confirm' ? su.person : undefined;
-    const link = h('button', { class: 'inline-link strong', 'data-key': 'tg-open-bot', title: `Open ${at} in Telegram`, onClick: () => tg('openBot') }, at);
-    if (p) {
-      return [
-        dialogHead(
-          more ? 'Verify their Telegram account' : 'Verify your Telegram account',
-          link,
-          ` sent a pairing code to ${p.name}. Type it here to allow ${more ? 'their' : 'your'} account.`,
-        ),
-        pairing(su, p),
-      ];
-    }
     return [
       dialogHead(
         more ? 'Allow another Telegram account' : 'Allow your Telegram account',
         more ? 'Ask them to open ' : 'Open ',
-        link,
+        h('button', { class: 'inline-link strong', 'data-key': 'tg-open-bot', title: `Open ${at} in Telegram`, onClick: () => tg('openBot') }, at),
         ' in Telegram and send it any message. Only allowed accounts can send prompts.',
       ),
-      waiting(su, more),
+      p ? pairing(p, more) : waiting(su, more),
     ];
   }
 
@@ -1127,7 +1112,6 @@
     const mv = moving('tg-wait', su.error ? `error:${su.error}` : su.expired ? 'expired' : 'waiting', 220);
     const cls = (/** @type {string} */ c) => `${c}${mv ? ' in' : ''}`;
     return [
-      su.note && !su.error ? h('p', { class: 'tg-wait-note', role: 'alert', text: su.note }) : null,
       su.error
         ? h('div', { class: cls('tg-wait err'), style: mv }, h('span', { class: 'tg-wait-text', role: 'alert', text: su.error }), again('Try again'))
         : su.expired
@@ -1142,106 +1126,11 @@
     ];
   }
 
-  /** How long a pairing code is, and the characters it is made of (pairingCode: no 0/O, 1/I/L). */
-  const CODE_LEN = 6;
-  const CODE_CHAR = /^[A-HJKMNP-Z2-9]$/;
-
-  /** Puts characters into the code boxes from box i on; once all are filled, the code is sent. @param {number} i @param {string} text */
-  function fillCode(i, text) {
-    for (const c of text.toUpperCase()) {
-      if (i >= CODE_LEN) break;
-      if (CODE_CHAR.test(c)) tgCode[i++] = c;
-    }
-    syncCode();
-    if (tgCode.every(Boolean)) sendCode();
-    else focusKey(`tg-c${Math.min(i, CODE_LEN - 1)}`);
-  }
-
-  /** Shows tgCode in the boxes without a redraw (focus and caret stay), and lets Verify be clicked once all are filled. */
-  function syncCode() {
-    tgCode.forEach((c, i) => {
-      const box = document.querySelector(`[data-key="tg-c${i}"]`);
-      if (box instanceof HTMLInputElement && box.value !== c) box.value = c;
-    });
-    const verify = document.querySelector('[data-key="tg-allow"]');
-    if (verify instanceof HTMLButtonElement) verify.disabled = !tgCode.every(Boolean);
-  }
-
-  /** Sends the code typed, for the extension to check against the one the bot sent; a box left empty gets focus. */
-  function sendCode() {
-    const empty = tgCode.findIndex((c) => !c);
-    if (empty >= 0) return focusKey(`tg-c${empty}`);
-    tg('allow', { code: tgCode.join('') });
-  }
-
-  /** One box of the pairing code. @param {number} i @param {boolean} first the first empty box, which gets focus */
-  function codeBox(i, first) {
-    return h('input', {
-      class: 'tg-box mono',
-      type: 'text',
-      inputmode: 'text',
-      autocomplete: i === 0 ? 'one-time-code' : 'off',
-      autocapitalize: 'characters',
-      spellcheck: 'false',
-      maxlength: '2',
-      value: tgCode[i],
-      id: i === 0 ? 'tg-c0' : null,
-      'aria-label': `Pairing code, character ${i + 1} of ${CODE_LEN}`,
-      'data-key': `tg-c${i}`,
-      'data-autofocus': first || null,
-      onFocus: (/** @type {FocusEvent} */ e) => /** @type {HTMLInputElement} */ (e.currentTarget).select(),
-      onInput: (/** @type {InputEvent} */ e) => {
-        const box = /** @type {HTMLInputElement} */ (e.currentTarget);
-        const c = box.value.toUpperCase().slice(-1);
-        if (!c) {
-          tgCode[i] = '';
-          syncCode();
-        } else if (CODE_CHAR.test(c)) {
-          fillCode(i, c);
-        } else {
-          box.value = tgCode[i];
-        }
-      },
-      onKeydown: (/** @type {KeyboardEvent} */ e) => {
-        if (e.key === 'Backspace' && !tgCode[i] && i > 0) {
-          e.preventDefault();
-          tgCode[i - 1] = '';
-          syncCode();
-          focusKey(`tg-c${i - 1}`);
-        } else if (e.key === 'ArrowLeft' && i > 0) {
-          e.preventDefault();
-          focusKey(`tg-c${i - 1}`);
-        } else if (e.key === 'ArrowRight' && i < CODE_LEN - 1) {
-          e.preventDefault();
-          focusKey(`tg-c${i + 1}`);
-        } else if (e.key === 'Enter') {
-          sendCode();
-        }
-      },
-      onPaste: (/** @type {ClipboardEvent} */ e) => {
-        e.preventDefault();
-        fillCode(i, e.clipboardData?.getData('text') || '');
-      },
-    });
-  }
-
   /**
-   * Who messaged the bot, and six boxes for the pairing code the bot sent them: the second step that proves the account
-   * is theirs. A wrong code empties the boxes, and says how many tries are left. Deny waits for another message.
-   * @param {TgSetup} su @param {NonNullable<TgSetup['person']>} p
+   * Who messaged the bot: Allow lets them message it, Deny waits for another message.
+   * @param {NonNullable<TgSetup['person']>} p @param {boolean} more
    */
-  function pairing(su, p) {
-    // A new sender, or an answer to the code sent, starts the boxes over.
-    const key = `${p.id}:${p.at}:${su.error || ''}`;
-    if (key !== tgCodeFor) {
-      tgCodeFor = key;
-      tgCode = Array(CODE_LEN).fill('');
-      // After a wrong code, typing starts again in the first box (the redraw would put focus back in the last one).
-      if (su.error) queueMicrotask(() => focusKey('tg-c0'));
-    }
-    const err = moving('tg-code-error', su.error || '', 360);
-    const first = tgCode.findIndex((c) => !c);
-    const box = (/** @type {number} */ i) => codeBox(i, i === first);
+  function pairing(p, more) {
     return [
       h(
         'div',
@@ -1258,29 +1147,12 @@
           ),
         ),
       ),
-      h(
-        'div',
-        { class: 'tg-fieldset' },
-        h('label', { class: 'tg-label', for: 'tg-c0', text: 'Pairing code' }),
-        h(
-          'div',
-          { class: `tg-otp${su.error ? ' bad' : ''}${su.error && err ? ' shake' : ''}`, style: su.error ? err : null, role: 'group', 'aria-label': 'Pairing code' },
-          box(0),
-          box(1),
-          box(2),
-          h('span', { class: 'tg-otp-gap', 'aria-hidden': 'true' }),
-          box(3),
-          box(4),
-          box(5),
-        ),
-        su.error ? h('span', { class: `tg-error${err ? ' in' : ''}`, style: err, role: 'alert', text: su.error }) : null,
-        h('p', { class: 'tg-note' }, icon('lock'), h('span', { text: 'Only the person in this chat gets the code, so no one else can be allowed by mistake.' })),
-      ),
+      h('p', { class: 'dialog-desc', text: `Allow it only if this is ${more ? 'them' : 'you'}: this account can then send Claude Code work to do on this computer.` }),
       h(
         'div',
         { class: 'dialog-actions' },
-        h('button', { class: 'btn secondary', 'data-key': 'tg-notme', title: 'Not you: wait for another message', onClick: () => tg('notMe') }, 'Deny'),
-        h('button', { class: 'btn primary', 'data-key': 'tg-allow', disabled: !tgCode.every(Boolean), onClick: sendCode }, 'Verify'),
+        h('button', { class: 'btn secondary', 'data-key': 'tg-notme', title: 'Not this account: wait for another message', onClick: () => tg('notMe') }, 'Deny'),
+        h('button', { class: 'btn primary', 'data-key': 'tg-allow', 'data-autofocus': true, onClick: () => tg('allow') }, 'Allow'),
       ),
     ];
   }
@@ -1344,19 +1216,24 @@
    * @param {boolean} on @param {boolean} [canSwitch]
    */
   function remoteChip(on, canSwitch = true) {
-    // On, its text goes when the row of chips would not fit on one line (see fitChips). Off, it is an icon alone. The
-    // text stays for screen readers, and in the title.
     const text = (/** @type {string} */ t) => h('span', { class: 'chip-text', text: t });
-    if (on) return h('span', { class: 'chip ok chip-remote', title: "Remote Control works: new sessions use Claude Code's own login." }, icon('remote'), text('Remote Control'));
+    if (on) {
+      return h(
+        'span',
+        { class: 'chip ok chip-remote', title: "Remote ready: new sessions can be controlled with Remote Control, as they use Claude Code's own login." },
+        icon('remote'),
+        text('Remote ready'),
+      );
+    }
     if (!canSwitch) {
-      return h('span', { class: 'chip chip-remote icon-only', title: 'Remote Control does not work: nobody is signed in to Claude Code.' }, icon('remoteOff'), text('Remote off'));
+      return h('span', { class: 'chip chip-remote', title: 'Remote Control does not work: nobody is signed in to Claude Code.' }, icon('remoteOff'), text('Remote off'));
     }
     const to = switchingTo();
     const toLogin = to !== null && (to === '/login' || state?.accounts.some((a) => a.id === to && a.login) === true);
     return h(
       'button',
       {
-        class: `chip chip-btn chip-remote icon-only${toLogin ? ' is-switching' : ''}`,
+        class: `chip chip-btn chip-remote${toLogin ? ' is-switching' : ''}`,
         'data-key': 'use-login',
         title: toLogin
           ? "Switching to Claude Code's own login…"
@@ -1369,16 +1246,6 @@
       toLogin ? [icon('loader'), text('Switching…')] : [icon('remoteOff'), text('Remote off')],
     );
   }
-
-  /** Keeps each row of chips on one line: one that would wrap shows the Remote chip as its icon alone. */
-  function fitChips() {
-    for (const row of document.querySelectorAll('.chips')) {
-      row.classList.remove('compact');
-      const chips = /** @type {HTMLElement[]} */ (Array.from(row.children));
-      if (chips.some((c) => c.offsetTop !== chips[0].offsetTop)) row.classList.add('compact');
-    }
-  }
-  window.addEventListener('resize', fitChips);
 
   /** An account from the list in use, through its token. @param {Card} cur */
   function accountHero(cur) {
@@ -2154,11 +2021,6 @@
       tgToken = '';
       tgBadToken = false;
     }
-    // So is the pairing code, once set-up is no longer asking for it.
-    if (su?.stage !== 'confirm') {
-      tgCode = tgCode.map(() => '');
-      tgCodeFor = '';
-    }
     const bots = t?.bots || [];
     if (tgSwitching && !bots.some((b) => b.id === tgSwitching && !b.active)) {
       tgSwitching = null;
@@ -2191,7 +2053,6 @@
     } finally {
       rendering = false;
     }
-    fitChips();
     updateClocks();
     const byKey = (/** @type {string} */ k) => /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(k)}"]`));
     // The box of what this computer lacks closed under focus (Cancel): its switch has it.
