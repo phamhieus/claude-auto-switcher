@@ -6,6 +6,8 @@ Keep several Claude Code accounts in VS Code and switch to the next one automati
 
 > An independent, unofficial extension. Not made by or affiliated with Anthropic.
 
+**User guide:** [a page for each feature](docs/guide/README.md), with steps, what each label means and fixes.
+
 ## Features
 
 - **Auto-switch** when the account in use hits its 5-hour or weekly limit, or its token is rejected.
