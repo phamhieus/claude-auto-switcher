@@ -79,14 +79,21 @@ test('a permission prompt on Telegram: the tool, what it is for, its input, and 
   assert.match(html, /1\. Yes\n2\. Yes, and don't ask again for Bash\(npm test:\*\) in this project\n3\. No$/);
   const two = permissionHtml(artifact, permissionChoices(artifact, false));
   assert.doesNotMatch(two, /1\. Yes/);
-  // Yes and No side by side; longer lists one a row.
+  // Yes in green and No in red, side by side; longer lists one a row, the other ways of saying yes in blue.
   assert.deepEqual(permissionButtons('ab12', permissionChoices(artifact, false)), [
     [
-      { text: '1. Yes', callback_data: 'vsc:ab12:0:0' },
-      { text: '2. No', callback_data: 'vsc:ab12:0:1' },
+      { text: '✅ Yes', callback_data: 'vsc:ab12:0:0', style: 'success' },
+      { text: '❌ No', callback_data: 'vsc:ab12:0:1', style: 'danger' },
     ],
   ]);
-  assert.equal(permissionButtons('ab12', permissionChoices(bash, true)).length, 3);
+  assert.deepEqual(
+    permissionButtons('ab12', permissionChoices(bash, true)).map((r) => [r[0].text, r[0].style]),
+    [
+      ['✅ Yes', 'success'],
+      ["✅ Yes, and don't ask again for Bash(npm test:*) in this pro…", 'primary'],
+      ['❌ No', 'danger'],
+    ],
+  );
 });
 
 test('a question on Telegram: each option with its description and its preview, and buttons to pick one or several', () => {
@@ -95,11 +102,29 @@ test('a question on Telegram: each option with its description and its preview, 
   assert.match(html, /<b>1\. Red<\/b>\n<pre>\+-----\+\n\| &lt;R&gt; \|\n\+-----\+<\/pre>/);
   assert.match(html, /<b>2\. Blue<\/b> — Calm/);
   assert.match(html, /Pick one\. Or send your own answer as a message\.$/);
-  assert.deepEqual(questionButtons('q1', 0, color).map((r) => r[0].text), ['1. Red', '2. Blue', '3. Green']);
+  // Options in blue, numbered; the one Claude recommends in green.
+  const recommended = { ...color, options: [{ label: 'Deploy now (Recommended)' }, { label: 'Wait' }] };
+  assert.deepEqual(
+    questionButtons('q1', 0, recommended).map((r) => [r[0].text, r[0].style]),
+    [
+      ['1️⃣ Deploy now (Recommended)', 'success'],
+      ['2️⃣ Wait', 'primary'],
+    ],
+  );
+  assert.deepEqual(questionButtons('q1', 0, color).map((r) => r[0].text), ['1️⃣ Red', '2️⃣ Blue', '3️⃣ Green']);
+  // Several allowed: the ones picked turn green, and ✅ Done sends them.
   const multi = questionButtons('q1', 1, sizes, new Set([1]));
-  assert.deepEqual(multi.map((r) => r[0].text), ['☐ 1. S', '☑ 2. M', '☐ 3. L', 'Done ✓']);
+  assert.deepEqual(
+    multi.map((r) => [r[0].text, r[0].style]),
+    [
+      ['☐ 1️⃣ S', 'primary'],
+      ['☑ 2️⃣ M', 'success'],
+      ['☐ 3️⃣ L', 'primary'],
+      ['✅ Done', 'success'],
+    ],
+  );
   assert.equal(multi[3][0].callback_data, 'vsc:q1:1:d');
-  assert.match(questionHtml(sizes, 1, 2), /Pick one or more, then tap Done\./);
+  assert.match(questionHtml(sizes, 1, 2), /Pick one or more, then tap ✅ Done\./);
   // Long previews are shortened so that the message fits.
   const big = { ...color, options: color.options.map((o) => ({ ...o, preview: 'x'.repeat(5_000) })) };
   assert.ok(questionHtml(big, 0, 1).length < 4_096);
@@ -210,7 +235,7 @@ test('a question with one choice and one with several are answered from Telegram
     assert.equal(await t.press(q2.buttons[3][0].callback_data), 'Pick at least one first, or send your own answer.');
     assert.equal(await t.press(q2.buttons[2][0].callback_data), '☑ L');
     assert.equal(await t.press(q2.buttons[0][0].callback_data), '☑ S');
-    assert.deepEqual(t.edits.at(-1)!.buttons.map((r) => r[0].text), ['☑ 1. S', '☐ 2. M', '☑ 3. L', 'Done ✓']);
+    assert.deepEqual(t.edits.at(-1)!.buttons.map((r) => r[0].text), ['☑ 1️⃣ S', '☐ 2️⃣ M', '☑ 3️⃣ L', '✅ Done']);
     assert.equal(await t.press(q2.buttons[3][0].callback_data), '✅ S, L');
     const d = await decision(await hook);
     assert.equal(d.behavior, 'allow');

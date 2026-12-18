@@ -894,6 +894,8 @@ export const sendWithKeyboard = (token: string, chatId: number | string, text: s
 export interface InlineButton {
   text: string;
   callback_data: string;
+  /** Its colour: green, blue or red. Without one, the app's own, which can be hard to see on a chat's background. */
+  style?: 'success' | 'primary' | 'danger';
 }
 
 /** A message in Telegram's HTML (<b>, <i>, <pre>), with buttons under it. */

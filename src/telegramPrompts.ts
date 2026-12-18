@@ -154,9 +154,19 @@ export function permissionHtml(input: HookInput, choices: Choice[]): string {
   return parts.join('\n\n');
 }
 
-/** A button for each choice: Yes and No side by side, longer lists one a row. */
+/**
+ * A button for each choice, coloured as the demo shows them: ✅ Yes in green, the other ways of saying yes in blue, ❌ No in
+ * red. Yes and No side by side; longer lists one a row.
+ */
 export function permissionButtons(id: string, choices: Choice[]): InlineButton[][] {
-  const buttons = choices.map((c, i) => ({ text: cut(`${i + 1}. ${c.label}`, BUTTON_MAX), callback_data: buttonData(id, 0, i) }));
+  const buttons = choices.map((c, i): InlineButton => {
+    const no = 'behavior' in c.answer && c.answer.behavior === 'deny';
+    return {
+      text: cut(`${no ? '❌' : '✅'} ${c.label}`, BUTTON_MAX),
+      callback_data: buttonData(id, 0, i),
+      style: no ? 'danger' : i === 0 ? 'success' : 'primary',
+    };
+  });
   return buttons.length <= 2 ? [buttons] : buttons.map((b) => [b]);
 }
 
@@ -166,7 +176,7 @@ export function permissionButtons(id: string, choices: Choice[]): InlineButton[]
  */
 export function questionHtml(q: Question, index: number, total: number): string {
   const head = `❓ <b>${esc(q.header?.trim() || 'Question')}</b>${total > 1 ? ` · ${index + 1} of ${total}` : ''}`;
-  const how = `${q.multiSelect ? 'Pick one or more, then tap Done.' : 'Pick one.'} Or send your own answer as a message.`;
+  const how = `${q.multiSelect ? 'Pick one or more, then tap ✅ Done.' : 'Pick one.'} Or send your own answer as a message.`;
   const option = (o: Question['options'][number], n: number) => `<b>${n + 1}. ${esc(o.label)}</b>${o.description ? ` — ${esc(o.description)}` : ''}`;
   const plain = [head, q.question, ...q.options.map(option), how].join('\n\n').length;
   const previews = q.options.filter((o) => o.preview?.trim()).length;
@@ -175,13 +185,23 @@ export function questionHtml(q: Question, index: number, total: number): string 
   return [head, esc(q.question), ...options, how].join('\n\n');
 }
 
-/** A button for each option; with several allowed, each marked ☑ when picked, then Done. */
+/**
+ * A button for each option, numbered as the message lists them, in blue; one Claude marks (Recommended) in green. With
+ * several allowed, each picked one turns green with ☑, and ✅ Done sends them.
+ */
 export function questionButtons(id: string, index: number, q: Question, picked: ReadonlySet<number> = new Set()): InlineButton[][] {
-  const rows = q.options.map((o, n) => [
-    { text: cut(`${q.multiSelect ? (picked.has(n) ? '☑ ' : '☐ ') : ''}${n + 1}. ${o.label}`, BUTTON_MAX), callback_data: buttonData(id, index, n) },
-  ]);
-  return q.multiSelect ? [...rows, [{ text: 'Done ✓', callback_data: buttonData(id, index, 'd') }]] : rows;
+  const rows = q.options.map((o, n): InlineButton[] => {
+    const on = picked.has(n);
+    const mark = q.multiSelect ? (on ? '☑ ' : '☐ ') : '';
+    const green = q.multiSelect ? on : RECOMMENDED.test(o.label);
+    return [{ text: cut(`${mark}${KEYCAPS[n] ?? `${n + 1}.`} ${o.label}`, BUTTON_MAX), callback_data: buttonData(id, index, n), style: green ? 'success' : 'primary' }];
+  });
+  return q.multiSelect ? [...rows, [{ text: '✅ Done', callback_data: buttonData(id, index, 'd'), style: 'success' }]] : rows;
 }
+
+/** Numbers that read as icons on a button. AskUserQuestion has at most 4 options. */
+const KEYCAPS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+const RECOMMENDED = /\(recommended\)/i;
 
 /** The questions of AskUserQuestion, if its input has them as expected. */
 export function readQuestions(input: Record<string, unknown> | undefined): Question[] | undefined {
