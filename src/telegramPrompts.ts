@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
 import * as http from 'http';
 import { AddressInfo } from 'net';
-import { editHtml, InlineButton, isBotCommandText, PROMPT_BUTTON_PREFIX, sendHtml } from './telegramSetup';
+import { editHtml, editRich, InlineButton, isBotCommandText, PROMPT_BUTTON_PREFIX, sendHtml, sendRich } from './telegramSetup';
 
 // The Telegram session's permission prompts and questions, on Telegram, with every choice they have.
 //
@@ -15,6 +15,9 @@ import { editHtml, InlineButton, isBotCommandText, PROMPT_BUTTON_PREFIX, sendHtm
 // question, and each prompt Claude Code relays to it, so that it does not send its own Allow and Deny as well. A prompt
 // Claude Code does not relay is one that a hook may refuse but not allow (an MCP tool that requires the user's own
 // interaction): its Yes is typed into the terminal, as the person on Telegram would at the keyboard.
+//
+// A question, and a permission prompt with more than Yes and No, goes as a rich message, its buttons in it, on the left,
+// each option with what it says under it; if Telegram does not take one, as a plain message with buttons under it.
 
 /** How long a permission prompt waits to see whether Claude Code relays it to the plugin too. */
 export const RELAY_WAIT_MS = 2_000;
@@ -31,6 +34,8 @@ const MAX_BODY = 2 * 1024 * 1024;
 /** Telegram takes 4096 characters a message; what is left over goes to option previews. */
 const TEXT_BUDGET = 3_600;
 const BUTTON_MAX = 60;
+/** A button in a rich message is as wide as the message, so a choice can read whole. */
+const RICH_BUTTON_MAX = 120;
 
 /** What a PermissionRequest hook gets: the parts used here. */
 export interface HookInput {
@@ -158,11 +163,11 @@ export function permissionHtml(input: HookInput, choices: Choice[]): string {
  * A button for each choice, coloured as the demo shows them: ✅ Yes in green, the other ways of saying yes in blue, ❌ No in
  * red. Yes and No side by side; longer lists one a row.
  */
-export function permissionButtons(id: string, choices: Choice[]): InlineButton[][] {
+export function permissionButtons(id: string, choices: Choice[], max = BUTTON_MAX): InlineButton[][] {
   const buttons = choices.map((c, i): InlineButton => {
     const no = 'behavior' in c.answer && c.answer.behavior === 'deny';
     return {
-      text: cut(`${no ? '❌' : '✅'} ${c.label}`, BUTTON_MAX),
+      text: cut(`${no ? '❌' : '✅'} ${c.label}`, max),
       callback_data: buttonData(id, 0, i),
       style: no ? 'danger' : i === 0 ? 'success' : 'primary',
     };
@@ -171,35 +176,105 @@ export function permissionButtons(id: string, choices: Choice[]): InlineButton[]
 }
 
 /**
+ * A permission prompt as a rich message: the tool, what it is for and its input, then a button for each choice, one a
+ * line, on the left, each in full. end: what it shows once answered, in place of the buttons.
+ */
+export function permissionRich(id: string, input: HookInput, choices: Choice[], end?: string): string {
+  const desc = input.tool_input?.description;
+  const fields = inputLines(input.tool_input);
+  const parts = [`<h4>🔐 Claude asks to use ${esc(toolTitle(input))}</h4>`];
+  if (typeof desc === 'string' && desc.trim()) parts.push(`<p><i>${esc(cut(desc.trim(), 300))}</i></p>`);
+  if (fields) parts.push(`<pre>${esc(fields)}</pre>`);
+  if (end !== undefined) parts.push(`<p>${end}</p>`);
+  else parts.push(...permissionButtons(id, choices, RICH_BUTTON_MAX).flat().map((b) => richRow([b])));
+  return parts.join('\n');
+}
+
+/**
  * One question of AskUserQuestion as a Telegram message (HTML): what to pick, each option with its description and its
  * preview (a sketch, a diagram, code), shortened to fit one message.
  */
 export function questionHtml(q: Question, index: number, total: number): string {
   const head = `❓ <b>${esc(q.header?.trim() || 'Question')}</b>${total > 1 ? ` · ${index + 1} of ${total}` : ''}`;
-  const how = `${q.multiSelect ? 'Pick one or more, then tap Done.' : 'Pick one.'} Or send your own answer as a message.`;
-  const option = (o: Question['options'][number], n: number) => `<b>${n + 1}. ${esc(o.label)}</b>${o.description ? ` — ${esc(o.description)}` : ''}`;
-  const plain = [head, q.question, ...q.options.map(option), how].join('\n\n').length;
-  const previews = q.options.filter((o) => o.preview?.trim()).length;
-  const room = previews ? Math.max(200, Math.floor((TEXT_BUDGET - plain) / previews) - 15) : 0;
-  const options = q.options.map((o, n) => (o.preview?.trim() ? `${option(o, n)}\n<pre>${esc(cut(o.preview.replace(/\s+$/, ''), room))}</pre>` : option(o, n)));
-  return [head, esc(q.question), ...options, how].join('\n\n');
+  const option = (o: Question['options'][number], n: number) => `<b>${esc(optionName(o.label, n))}</b>${o.description ? ` — ${esc(o.description)}` : ''}`;
+  const room = previewRoom(q, index, total);
+  const options = q.options.map((o, n) => (o.preview?.trim() ? `${option(o, n)}\n<pre>${previewText(o.preview, room)}</pre>` : option(o, n)));
+  return [head, esc(q.question), ...options, howToAnswer(q)].join('\n\n');
 }
 
 /**
- * A button for each option, its label alone. One choice: each in blue, the one Claude marks (Recommended) in green with
- * ⭐. Several: the ones not picked plain, the ones picked in green with ✓, and Done in blue, with how many are picked.
+ * One question of AskUserQuestion as a rich message, read as a list of options: the options numbered, each with its
+ * description and its preview, when any has one; under them a button for each option, together, on the left, then Done
+ * when several may be picked (the buttons of questionButtons). end: what it shows once answered or no longer asked: the
+ * options as a list, the ones in picked ticked, and end under them unless it is empty.
+ */
+export function questionRich(id: string, index: number, total: number, q: Question, picked: ReadonlySet<number> = new Set(), end?: string): string {
+  const parts = [`<h4>❓ ${esc(questionTitle(q, index, total))}</h4>`, paragraphs(q.question)];
+  if (end !== undefined) {
+    parts.push(`<ul>${q.options.map((o, n) => `<li><input type="checkbox"${picked.has(n) ? ' checked' : ''}>${esc(o.label)}</li>`).join('')}</ul>`);
+    if (end) parts.push(`<p>${end}</p>`);
+    return parts.join('\n');
+  }
+  if (q.options.some((o) => o.description?.trim() || o.preview?.trim())) {
+    const room = previewRoom(q, index, total);
+    for (const [n, o] of q.options.entries()) {
+      parts.push(`<p><b>${esc(optionName(o.label, n))}</b>${o.description?.trim() ? ` — <i>${esc(o.description.trim())}</i>` : ''}</p>`);
+      if (o.preview?.trim()) parts.push(`<pre>${previewText(o.preview, room)}</pre>`);
+    }
+  }
+  parts.push(...questionButtons(id, index, q, picked).map(richRow));
+  parts.push(`<footer>${esc(howToAnswer(q))}</footer>`);
+  return parts.join('\n');
+}
+
+const questionTitle = (q: Question, index: number, total: number) => `${q.header?.trim() || 'Question'}${total > 1 ? ` · ${index + 1} of ${total}` : ''}`;
+const howToAnswer = (q: Question) => `${q.multiSelect ? 'Pick one or more, then tap Done.' : 'Pick one.'} Or send your own answer as a message.`;
+
+/** How many characters each option's preview may take, for the question to fit in one message. */
+function previewRoom(q: Question, index: number, total: number): number {
+  const previews = q.options.filter((o) => o.preview?.trim()).length;
+  if (!previews) return 0;
+  const plain = [questionTitle(q, index, total), q.question, ...q.options.map((o, n) => `${n + 1}. ${o.label} — ${o.description ?? ''}`), howToAnswer(q)].join('\n\n').length;
+  return Math.max(200, Math.floor((TEXT_BUDGET - plain) / previews) - 15);
+}
+
+const previewText = (preview: string, room: number) => esc(cut(preview.replace(/\s+$/, ''), room));
+
+/** Text as paragraphs of a rich message, a line each. */
+function paragraphs(text: string): string {
+  return text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => `<p>${esc(l)}</p>`)
+    .join('\n');
+}
+
+/** Buttons in a line of their own in a rich message, on the left. */
+function richRow(buttons: InlineButton[]): string {
+  const button = (b: InlineButton) => `<tg-button type="callback_data"${b.style ? ` style="${b.style}"` : ''} data="${esc(b.callback_data)}">${esc(b.text)}</tg-button>`;
+  return `<tg-button-row align="left">${buttons.map(button).join('')}</tg-button-row>`;
+}
+
+/**
+ * A button for each option, one a line, numbered as the options are listed, all alike, as options look: plain, the one
+ * Claude recommends with ⭐ (not in colour, which would read as picked). Picked (when several may be): green, with ✓.
+ * Then Done in blue, with how many are picked.
  */
 export function questionButtons(id: string, index: number, q: Question, picked: ReadonlySet<number> = new Set()): InlineButton[][] {
   const rows = q.options.map((o, n): InlineButton[] => {
-    const data = buttonData(id, index, n);
-    if (q.multiSelect) {
-      return [picked.has(n) ? { text: cut(`✓ ${o.label}`, BUTTON_MAX), callback_data: data, style: 'success' } : { text: cut(o.label, BUTTON_MAX), callback_data: data }];
-    }
-    const label = o.label.replace(RECOMMENDED, '').trim() || o.label;
-    return [label !== o.label ? { text: cut(`⭐ ${label}`, BUTTON_MAX), callback_data: data, style: 'success' } : { text: cut(o.label, BUTTON_MAX), callback_data: data, style: 'primary' }];
+    const name = optionName(o.label, n);
+    const text = picked.has(n) ? `✓ ${name}` : name;
+    return [{ text: cut(text, BUTTON_MAX), callback_data: buttonData(id, index, n), ...(picked.has(n) ? { style: 'success' as const } : {}) }];
   });
   if (!q.multiSelect) return rows;
   return [...rows, [{ text: picked.size ? `Done (${picked.size})` : 'Done', callback_data: buttonData(id, index, 'd'), style: 'primary' }]];
+}
+
+/** "2. Blue", and "1. Deploy now ⭐" for "Deploy now (Recommended)". */
+export function optionName(label: string, n: number): string {
+  const plain = label.replace(RECOMMENDED, ' ').trim();
+  return plain && plain !== label.trim() ? `${n + 1}. ${cut(plain, BUTTON_MAX - 6)} ⭐` : `${n + 1}. ${label}`;
 }
 
 const RECOMMENDED = /\s*\(recommended\)\s*/i;
@@ -264,6 +339,8 @@ export interface PromptRelayDeps {
   /** Telegram, replaced in tests. */
   send?: typeof sendHtml;
   edit?: typeof editHtml;
+  sendRich?: typeof sendRich;
+  editRich?: typeof editRich;
   relayWaitMs?: number;
   keysWaitMs?: number;
   keepAliveMs?: number;
@@ -274,15 +351,26 @@ interface Sent {
   chat: string;
   id: number;
   part: number;
-  html: string;
+  /** Sent as a rich message (its buttons in it), not a plain one. */
+  rich: boolean;
   /** Shows the answer already: left as it is. */
   final?: boolean;
 }
 
+/** What a message of a prompt shows: as a rich message, when it is one, and as a plain one with its buttons. */
+interface View {
+  rich?: string;
+  html: string;
+  buttons: InlineButton[][];
+}
+
 interface QuestionState {
   q: Question;
+  /** The options picked; the one, when only one may be. */
   picked: Set<number>;
   answer?: string;
+  /** The answer is words sent on Telegram, not an option. */
+  typed?: boolean;
   preview?: string;
 }
 
@@ -317,10 +405,14 @@ export class PromptRelay {
   private readonly asks = new Map<string, Ask>();
   private readonly send: typeof sendHtml;
   private readonly edit: typeof editHtml;
+  private readonly sendRich: typeof sendRich;
+  private readonly editRich: typeof editRich;
 
   constructor(private readonly deps: PromptRelayDeps) {
     this.send = deps.send ?? sendHtml;
     this.edit = deps.edit ?? editHtml;
+    this.sendRich = deps.sendRich ?? sendRich;
+    this.editRich = deps.editRich ?? editRich;
   }
 
   /**
@@ -404,11 +496,11 @@ export class PromptRelay {
 
     if (questions) {
       ask.questions = questions.map((q) => ({ q, picked: new Set<number>() }));
-      for (const [i, q] of questions.entries()) await this.sendAll(ask, target, i, questionHtml(q, i, questions.length), questionButtons(ask.id, i, q));
+      for (const i of questions.keys()) await this.sendAll(ask, target, i);
     } else {
       ask.relayed = await this.relayOf(ask);
       ask.choices = permissionChoices(input, ask.relayed);
-      if (!ask.done) await this.sendAll(ask, target, 0, permissionHtml(input, ask.choices), permissionButtons(ask.id, ask.choices));
+      if (!ask.done) await this.sendAll(ask, target, 0);
     }
     if (!ask.sent.length && !ask.done) {
       // Telegram took none of the messages: the terminal alone asks.
@@ -473,9 +565,10 @@ export class PromptRelay {
     if (s.q.multiSelect) {
       if (s.picked.has(n)) s.picked.delete(n);
       else s.picked.add(n);
-      await this.editPart(ask, part, questionButtons(ask.id, part, s.q, s.picked));
+      await this.editPart(ask, part);
       return `${s.picked.has(n) ? '✓' : '○'} ${o.label}`;
     }
+    s.picked = new Set([n]);
     s.answer = o.label;
     s.preview = o.preview;
     await this.answered(ask, part);
@@ -493,6 +586,7 @@ export class PromptRelay {
     if (!ask?.questions) return false;
     const part = ask.questions.findIndex((s) => s.answer === undefined);
     ask.questions[part].answer = text;
+    ask.questions[part].typed = true;
     await this.answered(ask, part);
     return true;
   }
@@ -500,7 +594,7 @@ export class PromptRelay {
   /** A question got its answer: its messages show it, and once all have one, the hook answers with them. */
   private async answered(ask: Ask, part: number): Promise<void> {
     const s = ask.questions![part];
-    await this.editPart(ask, part, [], `✅ <b>${esc(cut(s.answer ?? '', 500))}</b>`);
+    await this.editPart(ask, part, `✅ <b>${esc(cut(s.answer ?? '', 500))}</b>`);
     if (ask.questions!.every((x) => x.answer !== undefined)) {
       const answers = ask.questions!.map((x) => ({ question: x.q.question, answer: x.answer!, preview: x.preview }));
       this.finish(ask, { behavior: 'allow', updatedInput: withAnswers(ask.input.tool_input, answers) });
@@ -554,31 +648,69 @@ export class PromptRelay {
   private async finalize(ask: Ask, s: Sent): Promise<void> {
     if (s.final || !ask.outcome) return;
     s.final = true;
-    await this.edit(ask.token, s.chat, s.id, `${s.html}\n\n${ask.outcome}`).catch((e) => this.deps.log.warn(`Telegram prompts: could not update a message: ${(e as Error).message}`));
+    await this.show(ask, s, ask.outcome);
   }
 
-  /** New buttons on the messages of one question, or, with outcome, its answer under them and no buttons. */
-  private async editPart(ask: Ask, part: number, buttons: InlineButton[][], outcome?: string): Promise<void> {
+  /** The messages of one question show its picks, or, with outcome, its answer, and no buttons. */
+  private async editPart(ask: Ask, part: number, outcome?: string): Promise<void> {
     for (const s of ask.sent) {
       if (s.part !== part || s.final) continue;
       if (outcome) s.final = true;
-      await this.edit(ask.token, s.chat, s.id, outcome ? `${s.html}\n\n${outcome}` : s.html, buttons).catch((e) => {
-        if (!/not modified/i.test((e as Error).message)) this.deps.log.warn(`Telegram prompts: could not update a message: ${(e as Error).message}`);
-      });
+      await this.show(ask, s, outcome);
     }
   }
 
-  /** Sends a message to each chat. One sent after the ask was done gets its outcome at once. */
-  private async sendAll(ask: Ask, target: PromptTarget, part: number, html: string, buttons: InlineButton[][]): Promise<void> {
+  /** Puts on a message sent what it shows now. */
+  private async show(ask: Ask, s: Sent, end?: string): Promise<void> {
+    const v = this.view(ask, s.part, end);
+    const edited = s.rich && v.rich ? this.editRich(ask.token, s.chat, s.id, v.rich) : this.edit(ask.token, s.chat, s.id, v.html, v.buttons);
+    await edited.catch((e) => {
+      if (!/not modified/i.test((e as Error).message)) this.deps.log.warn(`Telegram prompts: could not update a message: ${(e as Error).message}`);
+    });
+  }
+
+  /**
+   * What a message of the ask shows for one part: its buttons, or, with end, what it shows once answered or no longer
+   * asked. A question that was answered with its buttons shows the options picked, ticked, not end.
+   */
+  private view(ask: Ask, part: number, end?: string): View {
+    const s = ask.questions?.[part];
+    if (s) {
+      const total = ask.questions!.length;
+      const html = questionHtml(s.q, part, total);
+      if (end === undefined) return { rich: questionRich(ask.id, part, total, s.q, s.picked), html, buttons: questionButtons(ask.id, part, s.q, s.picked) };
+      const picked = s.answer !== undefined && !s.typed;
+      return { rich: questionRich(ask.id, part, total, s.q, picked ? s.picked : new Set(), picked ? '' : end), html: `${html}\n\n${end}`, buttons: [] };
+    }
+    const choices = ask.choices ?? [];
+    const html = permissionHtml(ask.input, choices);
+    const rich = choices.length > 2 ? permissionRich(ask.id, ask.input, choices, end) : undefined;
+    return end === undefined ? { rich, html, buttons: permissionButtons(ask.id, choices) } : { rich, html: `${html}\n\n${end}`, buttons: [] };
+  }
+
+  /**
+   * Sends a part of the ask to each chat: as a rich message when it is one, else, or if Telegram does not take that, as a
+   * plain one. One sent after the ask was done gets its outcome at once.
+   */
+  private async sendAll(ask: Ask, target: PromptTarget, part: number): Promise<void> {
     for (const chat of target.chats) {
+      const v = this.view(ask, part);
+      let s: Sent | undefined;
+      if (v.rich) {
+        try {
+          s = { chat, id: (await this.sendRich(ask.token, chat, v.rich)).message_id, part, rich: true };
+        } catch (e) {
+          this.deps.log.warn(`Telegram prompts: Telegram did not take a rich message (${(e as Error).message}); sending a plain one.`);
+        }
+      }
       try {
-        const m = await this.send(ask.token, chat, html, buttons);
-        const s: Sent = { chat, id: m.message_id, part, html };
-        ask.sent.push(s);
-        if (ask.done) await this.finalize(ask, s);
+        s ??= { chat, id: (await this.send(ask.token, chat, v.html, v.buttons)).message_id, part, rich: false };
       } catch (e) {
         this.deps.log.warn(`Telegram prompts: could not message ${chat}: ${(e as Error).message}`);
+        continue;
       }
+      ask.sent.push(s);
+      if (ask.done) await this.finalize(ask, s);
     }
   }
 }

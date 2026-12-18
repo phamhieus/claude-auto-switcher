@@ -919,6 +919,17 @@ export const editHtml = (token: string, chatId: number | string, messageId: numb
     reply_markup: { inline_keyboard: buttons },
   });
 
+/**
+ * A rich message (Bot API 10.3): blocks in Telegram's rich HTML (<h4>, <p>, <pre>, <ul>…), and buttons in it, in rows
+ * of their own that can sit on the left (<tg-button-row align="left">), where buttons under a message are centred.
+ */
+export const sendRich = (token: string, chatId: number | string, html: string) =>
+  call<{ message_id: number }>(token, 'sendRichMessage', { chat_id: chatId, rich_message: { html, skip_entity_detection: true } });
+
+/** Puts new content on a message sendRich sent: its buttons are part of it. */
+export const editRich = (token: string, chatId: number | string, messageId: number, html: string) =>
+  call<unknown>(token, 'editMessageText', { chat_id: chatId, message_id: messageId, rich_message: { html, skip_entity_detection: true } });
+
 /** The bot's command menu in one chat. A chat's own menu comes before the one the plugin sets for all private chats. */
 export const setChatCommands = (token: string, chatId: number | string, commands: ReadonlyArray<{ command: string; description: string }>) =>
   call<boolean>(token, 'setMyCommands', { commands, scope: { type: 'chat', chat_id: chatId } });

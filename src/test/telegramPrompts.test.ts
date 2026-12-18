@@ -8,9 +8,11 @@ import {
   permissionButtons,
   permissionChoices,
   permissionHtml,
+  permissionRich,
   PromptRelay,
   questionButtons,
   questionHtml,
+  questionRich,
   readQuestions,
   suggestionLabel,
   toolTitle,
@@ -102,24 +104,25 @@ test('a question on Telegram: each option with its description and its preview, 
   assert.match(html, /<b>1\. Red<\/b>\n<pre>\+-----\+\n\| &lt;R&gt; \|\n\+-----\+<\/pre>/);
   assert.match(html, /<b>2\. Blue<\/b> — Calm/);
   assert.match(html, /Pick one\. Or send your own answer as a message\.$/);
-  // Options in blue, numbered; the one Claude recommends in green.
+  // Options all alike, numbered; the one Claude recommends with ⭐, not in colour.
   const recommended = { ...color, options: [{ label: 'Deploy now (Recommended)' }, { label: 'Wait' }] };
   assert.deepEqual(
     questionButtons('q1', 0, recommended).map((r) => [r[0].text, r[0].style]),
     [
-      ['⭐ Deploy now', 'success'],
-      ['Wait', 'primary'],
+      ['1. Deploy now ⭐', undefined],
+      ['2. Wait', undefined],
     ],
   );
-  assert.deepEqual(questionButtons('q1', 0, color).map((r) => r[0].text), ['Red', 'Blue', 'Green']);
-  // Several allowed: the ones not picked plain, the ones picked green with ✓, and Done in blue with how many.
+  assert.match(questionHtml(recommended, 0, 1), /<b>1\. Deploy now ⭐<\/b>/);
+  assert.deepEqual(questionButtons('q1', 0, color).map((r) => r[0].text), ['1. Red', '2. Blue', '3. Green']);
+  // Several allowed: the ones picked green with ✓, and Done in blue with how many.
   const multi = questionButtons('q1', 1, sizes, new Set([1]));
   assert.deepEqual(
     multi.map((r) => [r[0].text, r[0].style]),
     [
-      ['S', undefined],
-      ['✓ M', 'success'],
-      ['L', undefined],
+      ['1. S', undefined],
+      ['✓ 2. M', 'success'],
+      ['3. L', undefined],
       ['Done (1)', 'primary'],
     ],
   );
@@ -129,6 +132,49 @@ test('a question on Telegram: each option with its description and its preview, 
   // Long previews are shortened so that the message fits.
   const big = { ...color, options: color.options.map((o) => ({ ...o, preview: 'x'.repeat(5_000) })) };
   assert.ok(questionHtml(big, 0, 1).length < 4_096);
+});
+
+test('as a rich message, a question lists its options, then has a button for each together, on the left', () => {
+  const rich = questionRich('q1', 0, 2, color);
+  assert.equal(
+    rich,
+    [
+      '<h4>❓ Color · 1 of 2</h4>',
+      '<p>Which color?</p>',
+      '<p><b>1. Red</b></p>',
+      '<pre>+-----+\n| &lt;R&gt; |\n+-----+</pre>',
+      '<p><b>2. Blue</b> — <i>Calm</i></p>',
+      '<p><b>3. Green</b></p>',
+      '<tg-button-row align="left"><tg-button type="callback_data" data="vsc:q1:0:0">1. Red</tg-button></tg-button-row>',
+      '<tg-button-row align="left"><tg-button type="callback_data" data="vsc:q1:0:1">2. Blue</tg-button></tg-button-row>',
+      '<tg-button-row align="left"><tg-button type="callback_data" data="vsc:q1:0:2">3. Green</tg-button></tg-button-row>',
+      '<footer>Pick one. Or send your own answer as a message.</footer>',
+    ].join('\n'),
+  );
+  // Several: no list when no option says more than its name; the ones picked green with ✓; Done after them.
+  const multi = questionRich('q1', 1, 2, sizes, new Set([1]));
+  assert.equal(
+    multi,
+    [
+      '<h4>❓ Sizes · 2 of 2</h4>',
+      '<p>Which sizes?</p>',
+      '<tg-button-row align="left"><tg-button type="callback_data" data="vsc:q1:1:0">1. S</tg-button></tg-button-row>',
+      '<tg-button-row align="left"><tg-button type="callback_data" style="success" data="vsc:q1:1:1">✓ 2. M</tg-button></tg-button-row>',
+      '<tg-button-row align="left"><tg-button type="callback_data" data="vsc:q1:1:2">3. L</tg-button></tg-button-row>',
+      '<tg-button-row align="left"><tg-button type="callback_data" style="primary" data="vsc:q1:1:d">Done (1)</tg-button></tg-button-row>',
+      '<footer>Pick one or more, then tap Done. Or send your own answer as a message.</footer>',
+    ].join('\n'),
+  );
+  // Answered: the options as a list, the ones picked ticked, and no buttons.
+  const done = questionRich('q1', 1, 2, sizes, new Set([0, 2]), '');
+  assert.match(done, /<ul><li><input type="checkbox" checked>S<\/li><li><input type="checkbox">M<\/li><li><input type="checkbox" checked>L<\/li><\/ul>$/);
+  assert.doesNotMatch(done, /tg-button/);
+  assert.match(questionRich('q1', 0, 1, color, new Set(), '✅ <b>Teal</b>'), /^<h4>❓ Color<\/h4>[^]*<\/ul>\n<p>✅ <b>Teal<\/b><\/p>$/);
+  // A permission prompt with more than Yes and No: its choices whole, one a line.
+  const perm = permissionRich('ab12', bash, permissionChoices(bash, true));
+  assert.match(perm, /^<h4>🔐 Claude asks to use Bash<\/h4>\n<p><i>Run the tests<\/i><\/p>\n<pre>command: npm test<\/pre>\n/);
+  assert.match(perm, /style="primary" data="vsc:ab12:0:1">✅ Yes, and don't ask again for Bash\(npm test:\*\) in this project<\/tg-button><\/tg-button-row>\n<tg-button-row align="left"><tg-button type="callback_data" style="danger" data="vsc:ab12:0:2">❌ No<\/tg-button><\/tg-button-row>$/);
+  assert.match(permissionRich('ab12', bash, permissionChoices(bash, true), '❌ No'), /<\/pre>\n<p>❌ No<\/p>$/);
 });
 
 test('the answers go back in the tool input, with the preview of the option picked', () => {
@@ -187,24 +233,45 @@ interface Sent {
   id: number;
   html: string;
   buttons: InlineButton[][];
+  rich: boolean;
 }
 
-/** A relay on a free port with Telegram faked: sent and edited messages are kept. */
-async function relay(opts: { chats?: string[]; press?: (keys: string) => boolean } = {}) {
+/** The buttons of a rich message, a line of them a row. */
+const rowsOf = (html: string): InlineButton[][] =>
+  [...html.matchAll(/<tg-button-row align="left">(.*?)<\/tg-button-row>/g)].map((row) =>
+    [...row[1].matchAll(/<tg-button type="callback_data"(?: style="(\w+)")? data="([^"]+)">(.*?)<\/tg-button>/g)].map((b) => ({
+      text: b[3].replace(/&#39;|&apos;/g, "'"),
+      callback_data: b[2],
+      ...(b[1] ? { style: b[1] as InlineButton['style'] } : {}),
+    })),
+  );
+
+/** A relay on a free port with Telegram faked: sent and edited messages are kept. rich: false, Telegram takes no rich message. */
+async function relay(opts: { chats?: string[]; press?: (keys: string) => boolean; rich?: boolean } = {}) {
   const sent: Sent[] = [];
   const edits: Sent[] = [];
+  const warnings: string[] = [];
   let next = 100;
   const r = new PromptRelay({
     target: () => ({ token: 't', chats: opts.chats ?? ['1082'] }),
     press: opts.press ?? (() => true),
-    log: { info: () => undefined, warn: () => undefined },
+    log: { info: () => undefined, warn: (m) => void warnings.push(m) },
     send: async (_t, chat, html, buttons = []) => {
-      const m = { chat: String(chat), id: next++, html, buttons };
+      const m = { chat: String(chat), id: next++, html, buttons, rich: false };
       sent.push(m);
       return { message_id: m.id };
     },
     edit: async (_t, chat, id, html, buttons = []) => {
-      edits.push({ chat: String(chat), id, html, buttons });
+      edits.push({ chat: String(chat), id, html, buttons, rich: false });
+    },
+    sendRich: async (_t, chat, html) => {
+      if (opts.rich === false) throw new Error('Bad Request: method not found');
+      const m = { chat: String(chat), id: next++, html, buttons: rowsOf(html), rich: true };
+      sent.push(m);
+      return { message_id: m.id };
+    },
+    editRich: async (_t, chat, id, html) => {
+      edits.push({ chat: String(chat), id, html, buttons: rowsOf(html), rich: true });
     },
     relayWaitMs: 300,
     keysWaitMs: 300,
@@ -217,7 +284,7 @@ async function relay(opts: { chats?: string[]; press?: (keys: string) => boolean
     for (let i = 0; i < 100 && sent.length < n; i++) await new Promise((res) => setTimeout(res, 20));
     assert.ok(sent.length >= n, `expected ${n} messages, got ${sent.length}`);
   };
-  return { r, sent, edits, post, press, untilSent };
+  return { r, sent, edits, warnings, post, press, untilSent };
 }
 
 /** The decision a hook's answer carries (spaces written while it waited come first). */
@@ -229,14 +296,15 @@ test('a question with one choice and one with several are answered from Telegram
     const hook = t.post('hook', ask([color, sizes]));
     await t.untilSent(2);
     const [q1, q2] = t.sent;
+    assert.ok(q1.rich && q2.rich);
     assert.match(q1.html, /Which color\?/);
     assert.equal(await t.press(q1.buttons[1][0].callback_data), '✅ Blue');
-    assert.match(t.edits.at(-1)!.html, /✅ <b>Blue<\/b>$/);
+    assert.match(t.edits.at(-1)!.html, /<li><input type="checkbox">Red<\/li><li><input type="checkbox" checked>Blue<\/li>/);
     assert.deepEqual(t.edits.at(-1)!.buttons, []);
     assert.equal(await t.press(q2.buttons[3][0].callback_data), 'Pick at least one first, or send your own answer.');
     assert.equal(await t.press(q2.buttons[2][0].callback_data), '✓ L');
     assert.equal(await t.press(q2.buttons[0][0].callback_data), '✓ S');
-    assert.deepEqual(t.edits.at(-1)!.buttons.map((r) => r[0].text), ['✓ S', 'M', '✓ L', 'Done (2)']);
+    assert.deepEqual(t.edits.at(-1)!.buttons.map((r) => r[0].text), ['✓ 1. S', '2. M', '✓ 3. L', 'Done (2)']);
     assert.equal(await t.press(q2.buttons[3][0].callback_data), '✅ S, L');
     const d = await decision(await hook);
     assert.equal(d.behavior, 'allow');
@@ -273,7 +341,11 @@ test('a relayed prompt is answered by the hook with the option picked, and the p
     const hook = t.post('hook', bash);
     assert.equal((await t.post('relay', { request_id: 'abcde', tool_name: 'Bash' })).status, 200);
     await t.untilSent(1);
-    assert.match(t.sent[0].html, /2\. Yes, and don't ask again for Bash\(npm test:\*\) in this project/);
+    assert.ok(t.sent[0].rich);
+    assert.deepEqual(
+      t.sent[0].buttons.map((r) => r[0].text),
+      ['✅ Yes', "✅ Yes, and don't ask again for Bash(npm test:*) in this project", '❌ No'],
+    );
     // Only the people allowed may answer.
     assert.equal(await t.press(t.sent[0].buttons[1][0].callback_data, '999'), 'You may not answer this.');
     assert.equal(await t.press(t.sent[0].buttons[1][0].callback_data), "✅ Yes, and don't ask again for Bash(npm test:*) in this project");
@@ -290,6 +362,8 @@ test('No denies through the hook, with words that tell Claude to ask on Telegram
   try {
     const hook = t.post('hook', artifact);
     await t.untilSent(1);
+    // Yes and No: under the message, side by side.
+    assert.equal(t.sent[0].rich, false);
     assert.equal(await t.press(t.sent[0].buttons[0][1].callback_data), '❌ No');
     assert.deepEqual(await decision(await hook), { behavior: 'deny', message: DENIED });
     assert.match(t.edits.at(-1)!.html, /❌ No$/);
@@ -346,9 +420,28 @@ test('a prompt answered in the terminal shows so on Telegram, and its buttons go
     abort.abort();
     await hook;
     for (let i = 0; i < 50 && !t.edits.length; i++) await new Promise((res) => setTimeout(res, 20));
-    assert.match(t.edits[0].html, /⏹ Answered in VS Code\.$/);
+    assert.match(t.edits[0].html, /<li><input type="checkbox">Red<\/li>[^]*<p>⏹ Answered in VS Code\.<\/p>$/);
     assert.deepEqual(t.edits[0].buttons, []);
     assert.equal(await t.press(t.sent[0].buttons[0][0].callback_data), 'This was answered already.');
+  } finally {
+    t.r.dispose();
+  }
+});
+
+test('when Telegram takes no rich message, a question goes as a plain one, with its buttons under it', async () => {
+  const t = await relay({ rich: false });
+  try {
+    const hook = t.post('hook', ask([sizes]));
+    await t.untilSent(1);
+    assert.equal(t.sent[0].rich, false);
+    assert.match(t.sent[0].html, /^❓ <b>Sizes<\/b>/);
+    assert.match(t.warnings[0], /did not take a rich message \(Bad Request: method not found\)/);
+    assert.equal(await t.press(t.sent[0].buttons[1][0].callback_data), '✓ M');
+    assert.deepEqual(t.edits.at(-1)!.buttons.map((r) => r[0].text), ['1. S', '✓ 2. M', '3. L', 'Done (1)']);
+    assert.equal(await t.press(t.sent[0].buttons[3][0].callback_data), '✅ M');
+    assert.match(t.edits.at(-1)!.html, /\n\n✅ <b>M<\/b>$/);
+    assert.equal(t.edits.at(-1)!.rich, false);
+    assert.deepEqual((await decision(await hook)).updatedInput, withAnswers(ask([sizes]).tool_input, [{ question: 'Which sizes?', answer: 'M' }]));
   } finally {
     t.r.dispose();
   }

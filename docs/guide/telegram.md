@@ -22,8 +22,8 @@ Only accounts you allow can use the bot. Everyone else is ignored.
 ## Use it from your phone
 
 - **Send a prompt:** write to the bot as you would in a Claude chat. While Claude works, the bot shows "typing…".
-- **Approve a command:** when Claude needs your permission, the bot sends the prompt with a button for each choice the terminal shows, such as **1. Yes**, **2. Yes, and don't ask again for …** and **3. No**. Tap one.
-- **Answer a question:** when Claude asks you to choose, the bot sends each question with a button for each option. With **Pick one**, tap it. With **Pick one or more**, tap each option you want (it turns green with ✓), then **Done**. The option Claude recommends is green, with ⭐. An option with a preview (a sketch, a diagram, code) shows it under its name. To answer in your own words, send them as a message.
+- **Approve a command:** when Claude needs your permission, the bot sends the prompt with a button for each choice the terminal shows, such as **✅ Yes**, **✅ Yes, and don't ask again for …** and **❌ No**. Tap one.
+- **Answer a question:** when Claude asks you to choose, the bot sends each question with its options numbered, what each means, and under them a button for each, on the left. With **Pick one**, tap it. With **Pick one or more**, tap each option you want (it turns green with ✓), then **Done**. The option Claude recommends has ⭐. An option with a preview (a sketch, a diagram, code) shows it under its name. To answer in your own words, send them as a message.
 - **Answer in VS Code instead:** the prompt stays open in the session's terminal too. Whichever answer comes first counts, and the bot's message then says **Answered in VS Code**.
 - **Read along in VS Code:** each answer is also in the session's terminal and in Claude Code's panel.
 
