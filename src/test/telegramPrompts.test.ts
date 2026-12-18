@@ -107,24 +107,25 @@ test('a question on Telegram: each option with its description and its preview, 
   assert.deepEqual(
     questionButtons('q1', 0, recommended).map((r) => [r[0].text, r[0].style]),
     [
-      ['1️⃣ Deploy now (Recommended)', 'success'],
-      ['2️⃣ Wait', 'primary'],
+      ['⭐ Deploy now', 'success'],
+      ['Wait', 'primary'],
     ],
   );
-  assert.deepEqual(questionButtons('q1', 0, color).map((r) => r[0].text), ['1️⃣ Red', '2️⃣ Blue', '3️⃣ Green']);
-  // Several allowed: the ones picked turn green, and ✅ Done sends them.
+  assert.deepEqual(questionButtons('q1', 0, color).map((r) => r[0].text), ['Red', 'Blue', 'Green']);
+  // Several allowed: the ones not picked plain, the ones picked green with ✓, and Done in blue with how many.
   const multi = questionButtons('q1', 1, sizes, new Set([1]));
   assert.deepEqual(
     multi.map((r) => [r[0].text, r[0].style]),
     [
-      ['☐ 1️⃣ S', 'primary'],
-      ['☑ 2️⃣ M', 'success'],
-      ['☐ 3️⃣ L', 'primary'],
-      ['✅ Done', 'success'],
+      ['S', undefined],
+      ['✓ M', 'success'],
+      ['L', undefined],
+      ['Done (1)', 'primary'],
     ],
   );
   assert.equal(multi[3][0].callback_data, 'vsc:q1:1:d');
-  assert.match(questionHtml(sizes, 1, 2), /Pick one or more, then tap ✅ Done\./);
+  assert.equal(questionButtons('q1', 1, sizes).at(-1)![0].text, 'Done');
+  assert.match(questionHtml(sizes, 1, 2), /Pick one or more, then tap Done\./);
   // Long previews are shortened so that the message fits.
   const big = { ...color, options: color.options.map((o) => ({ ...o, preview: 'x'.repeat(5_000) })) };
   assert.ok(questionHtml(big, 0, 1).length < 4_096);
@@ -233,9 +234,9 @@ test('a question with one choice and one with several are answered from Telegram
     assert.match(t.edits.at(-1)!.html, /✅ <b>Blue<\/b>$/);
     assert.deepEqual(t.edits.at(-1)!.buttons, []);
     assert.equal(await t.press(q2.buttons[3][0].callback_data), 'Pick at least one first, or send your own answer.');
-    assert.equal(await t.press(q2.buttons[2][0].callback_data), '☑ L');
-    assert.equal(await t.press(q2.buttons[0][0].callback_data), '☑ S');
-    assert.deepEqual(t.edits.at(-1)!.buttons.map((r) => r[0].text), ['☑ 1️⃣ S', '☐ 2️⃣ M', '☑ 3️⃣ L', '✅ Done']);
+    assert.equal(await t.press(q2.buttons[2][0].callback_data), '✓ L');
+    assert.equal(await t.press(q2.buttons[0][0].callback_data), '✓ S');
+    assert.deepEqual(t.edits.at(-1)!.buttons.map((r) => r[0].text), ['✓ S', 'M', '✓ L', 'Done (2)']);
     assert.equal(await t.press(q2.buttons[3][0].callback_data), '✅ S, L');
     const d = await decision(await hook);
     assert.equal(d.behavior, 'allow');

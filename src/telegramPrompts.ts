@@ -176,7 +176,7 @@ export function permissionButtons(id: string, choices: Choice[]): InlineButton[]
  */
 export function questionHtml(q: Question, index: number, total: number): string {
   const head = `❓ <b>${esc(q.header?.trim() || 'Question')}</b>${total > 1 ? ` · ${index + 1} of ${total}` : ''}`;
-  const how = `${q.multiSelect ? 'Pick one or more, then tap ✅ Done.' : 'Pick one.'} Or send your own answer as a message.`;
+  const how = `${q.multiSelect ? 'Pick one or more, then tap Done.' : 'Pick one.'} Or send your own answer as a message.`;
   const option = (o: Question['options'][number], n: number) => `<b>${n + 1}. ${esc(o.label)}</b>${o.description ? ` — ${esc(o.description)}` : ''}`;
   const plain = [head, q.question, ...q.options.map(option), how].join('\n\n').length;
   const previews = q.options.filter((o) => o.preview?.trim()).length;
@@ -186,22 +186,23 @@ export function questionHtml(q: Question, index: number, total: number): string 
 }
 
 /**
- * A button for each option, numbered as the message lists them, in blue; one Claude marks (Recommended) in green. With
- * several allowed, each picked one turns green with ☑, and ✅ Done sends them.
+ * A button for each option, its label alone. One choice: each in blue, the one Claude marks (Recommended) in green with
+ * ⭐. Several: the ones not picked plain, the ones picked in green with ✓, and Done in blue, with how many are picked.
  */
 export function questionButtons(id: string, index: number, q: Question, picked: ReadonlySet<number> = new Set()): InlineButton[][] {
   const rows = q.options.map((o, n): InlineButton[] => {
-    const on = picked.has(n);
-    const mark = q.multiSelect ? (on ? '☑ ' : '☐ ') : '';
-    const green = q.multiSelect ? on : RECOMMENDED.test(o.label);
-    return [{ text: cut(`${mark}${KEYCAPS[n] ?? `${n + 1}.`} ${o.label}`, BUTTON_MAX), callback_data: buttonData(id, index, n), style: green ? 'success' : 'primary' }];
+    const data = buttonData(id, index, n);
+    if (q.multiSelect) {
+      return [picked.has(n) ? { text: cut(`✓ ${o.label}`, BUTTON_MAX), callback_data: data, style: 'success' } : { text: cut(o.label, BUTTON_MAX), callback_data: data }];
+    }
+    const label = o.label.replace(RECOMMENDED, '').trim() || o.label;
+    return [label !== o.label ? { text: cut(`⭐ ${label}`, BUTTON_MAX), callback_data: data, style: 'success' } : { text: cut(o.label, BUTTON_MAX), callback_data: data, style: 'primary' }];
   });
-  return q.multiSelect ? [...rows, [{ text: '✅ Done', callback_data: buttonData(id, index, 'd'), style: 'success' }]] : rows;
+  if (!q.multiSelect) return rows;
+  return [...rows, [{ text: picked.size ? `Done (${picked.size})` : 'Done', callback_data: buttonData(id, index, 'd'), style: 'primary' }]];
 }
 
-/** Numbers that read as icons on a button. AskUserQuestion has at most 4 options. */
-const KEYCAPS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
-const RECOMMENDED = /\(recommended\)/i;
+const RECOMMENDED = /\s*\(recommended\)\s*/i;
 
 /** The questions of AskUserQuestion, if its input has them as expected. */
 export function readQuestions(input: Record<string, unknown> | undefined): Question[] | undefined {
@@ -473,7 +474,7 @@ export class PromptRelay {
       if (s.picked.has(n)) s.picked.delete(n);
       else s.picked.add(n);
       await this.editPart(ask, part, questionButtons(ask.id, part, s.q, s.picked));
-      return `${s.picked.has(n) ? '☑' : '☐'} ${o.label}`;
+      return `${s.picked.has(n) ? '✓' : '○'} ${o.label}`;
     }
     s.answer = o.label;
     s.preview = o.preview;
