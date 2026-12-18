@@ -22,7 +22,9 @@ Only accounts you allow can use the bot. Everyone else is ignored.
 ## Use it from your phone
 
 - **Send a prompt:** write to the bot as you would in a Claude chat. While Claude works, the bot shows "typing…".
-- **Approve a command:** when Claude wants to run something, the bot asks with **Allow** and **Deny** buttons. Tap one.
+- **Approve a command:** when Claude needs your permission, the bot sends the prompt with a button for each choice the terminal shows, such as **1. Yes**, **2. Yes, and don't ask again for …** and **3. No**. Tap one.
+- **Answer a question:** when Claude asks you to choose, the bot sends each question with a button for each option. With **Pick one**, tap it. With **Pick one or more**, tap each option you want (☑), then **Done ✓**. An option with a preview (a sketch, a diagram, code) shows it under its name. To answer in your own words, send them as a message.
+- **Answer in VS Code instead:** the prompt stays open in the session's terminal too. Whichever answer comes first counts, and the bot's message then says **Answered in VS Code**.
 - **Read along in VS Code:** each answer is also in the session's terminal and in Claude Code's panel.
 
 ## Check usage and switch accounts from your phone
@@ -104,11 +106,13 @@ The session follows the account in use. After a switch it starts again on the ne
 - Anyone you allow can send Claude work to do on this computer and approve its commands. Allow only yourself and people you trust.
 - The bot token is kept in VS Code's encrypted SecretStorage and given only to the Telegram session's terminal.
 - A token found in the plugin's `.env` file (from `/telegram:configure`) is moved into VS Code. Otherwise every Claude chat would start the bot, and they would take each other's messages.
-- The plugin answers `/start`, `/help` and `/status` itself, with steps for pairing codes that this extension does not use. So the extension edits the plugin's `server.ts` on this computer: in the extension's Telegram session only, the plugin passes these commands on, and VS Code answers them. Run anywhere else, the plugin answers them as before. After a plugin update, the edit is made again when the session next starts.
+- Prompts and questions reach Telegram through a hook given to the Telegram session only. It calls VS Code on this computer (127.0.0.1) with a key of its own. Some prompts, such as reading an artifact someone else wrote, can only be answered at the keyboard: when you tap **Yes** on one of those, VS Code types it into the session's terminal for you. It does so only when that prompt is the only one open.
+- The plugin answers `/start`, `/help` and `/status` itself, with steps for pairing codes that this extension does not use. So the extension edits the plugin's `server.ts` on this computer: in the extension's Telegram session only, the plugin passes these commands on, and VS Code answers them. Run anywhere else, the plugin answers them as before. The same edit lets the plugin hand VS Code the prompts and questions above, the taps on their buttons, and a message that answers a question. After a plugin update, the edit is made again when the session next starts.
 
 ## If something goes wrong
 
 - **The bot does not answer:** check the Telegram row. The switch must be on, and the line under it must name the bot. Amber or red text says what is wrong.
 - **Two windows fight over the bot:** two sessions running the same bot take each other's messages. The row says **Runs in another window**; let the switch stop the other one.
 - **Other Claude chats say the telegram plugin failed to start:** expected. The plugin is on for every chat, but only the Telegram session gets the bot token.
+- **A prompt reached Telegram with only Allow and Deny, or a question came as a numbered list:** the plugin could not be edited (**Log** says so), for example after an update that changed its code. Prompts then work as Claude Code relays them, and you answer a question by sending a number.
 - **Bun went missing:** starting the session offers to install it (with winget on Windows).

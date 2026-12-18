@@ -147,12 +147,94 @@ export function pluginWithoutOwnCommands(src: string): string | undefined {
   return out;
 }
 
+// ------------------------------------------------------------------ prompts and questions on Telegram
+
+/**
+ * Given to the Telegram session's terminal only, when VS Code shows the session's permission prompts and questions on
+ * Telegram (see telegramPrompts.ts): the address of VS Code's prompt server, and the key it asks for. The plugin,
+ * patched by pluginWithVsCodePrompts, then hands VS Code the prompts Claude Code relays to it, the presses of VS Code's
+ * buttons, and a message that answers a question. Run anywhere else, the plugin works as before.
+ */
+export const PROMPTS_VAR = 'CLAUDE_ACCOUNTS_PROMPTS';
+export const PROMPTS_KEY_VAR = 'CLAUDE_ACCOUNTS_PROMPTS_KEY';
+const PROMPTS_ON = `process.env.${PROMPTS_VAR}`;
+/** The data of VS Code's buttons starts with this; the plugin's own start with perm:. */
+export const PROMPT_BUTTON_PREFIX = 'vsc:';
+
+/** Where each piece goes in the plugin's server.ts: after (or before) a line that must be there once. */
+const PROMPT_HOOKS: ReadonlyArray<{ at: string; before?: true; add: string }> = [
+  // A prompt Claude Code relays: VS Code shows it with every choice. The plugin's Allow and Deny only if VS Code does not.
+  { at: '    const { request_id, tool_name, description, input_preview } = params\n', add: `    if (${PROMPTS_ON} && await vscodeTakes('relay', params)) return\n` },
+  // A press of one of VS Code's buttons.
+  {
+    at: '  const data = ctx.callbackQuery.data\n',
+    add:
+      `  if (${PROMPTS_ON} && data.startsWith('${PROMPT_BUTTON_PREFIX}')) {\n` +
+      `    await ctx.answerCallbackQuery({ text: await vscodeSays('button', { data, from: String(ctx.from.id) }) }).catch(() => {})\n` +
+      `    return\n` +
+      `  }\n`,
+  },
+  // A message while a question waits: it is the answer, and does not reach Claude a second time.
+  {
+    at: '  const permMatch = PERMISSION_REPLY_RE.exec(text)\n',
+    before: true,
+    add: `  if (${PROMPTS_ON} && !downloadImage && !attachment && await vscodeTakes('text', { from: String(from.id), chat: chat_id, text })) return\n`,
+  },
+];
+
+const PROMPT_HELPERS = [
+  '',
+  '// Added by Claude Auto Switcher (VS Code). Only where CLAUDE_ACCOUNTS_PROMPTS is set, which VS Code gives its Telegram',
+  "// session alone: VS Code shows that session's permission prompts and questions here, with all their choices.",
+  'function vscodeCall(what: string, body: unknown): Promise<Response | undefined> {',
+  `  return fetch(${PROMPTS_ON} + '/' + what, {`,
+  "    method: 'POST',",
+  `    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.${PROMPTS_KEY_VAR} },`,
+  '    body: JSON.stringify(body),',
+  '    signal: AbortSignal.timeout(10000),',
+  '  }).catch(() => undefined)',
+  '}',
+  'async function vscodeTakes(what: string, body: unknown): Promise<boolean> {',
+  '  return (await vscodeCall(what, body))?.status === 200',
+  '}',
+  'async function vscodeSays(what: string, body: unknown): Promise<string> {',
+  '  const res = await vscodeCall(what, body)',
+  "  return res ? (await res.text().catch(() => '')).slice(0, 190) : 'VS Code did not answer.'",
+  '}',
+  '',
+].join('\n');
+
+/**
+ * The plugin's server.ts handing prompts, button presses and answers to VS Code where PROMPTS_VAR is set (see there).
+ * Undefined when it does already, or when its code is not as expected: then nothing is changed, as one piece missing
+ * would leave prompts that nobody can answer on Telegram.
+ */
+export function pluginWithVsCodePrompts(src: string): string | undefined {
+  if (src.includes(PROMPTS_ON)) return undefined;
+  let out = src;
+  for (const p of PROMPT_HOOKS) {
+    if (out.split(p.at).length !== 2) return undefined;
+    out = out.replace(p.at, p.before ? p.add + p.at : p.at + p.add);
+  }
+  return out.replace(/\n*$/, '\n') + PROMPT_HELPERS;
+}
+
 /**
  * Turns the plugin's own commands off in each install of it (see pluginWithoutOwnCommands), once per version: an
  * update brings a new folder, patched when the session next starts. 'done': patched now. 'already': it was.
  * 'unknown': no install, or code not as expected; the plugin's own answers stay.
  */
 export function patchPlugin(home: string): 'done' | 'already' | 'unknown' {
+  return patchInstalls(home, OWN_COMMANDS_OFF, pluginWithoutOwnCommands);
+}
+
+/** Lets VS Code show the session's prompts and questions (see pluginWithVsCodePrompts), as patchPlugin does. */
+export function patchPluginPrompts(home: string): 'done' | 'already' | 'unknown' {
+  return patchInstalls(home, PROMPTS_ON, pluginWithVsCodePrompts);
+}
+
+/** Applies patch to the server.ts of each install of the plugin that lacks marker. */
+function patchInstalls(home: string, marker: string, patch: (src: string) => string | undefined): 'done' | 'already' | 'unknown' {
   let installs: unknown;
   try {
     installs = (JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'installed_plugins.json'), 'utf8')) as { plugins?: Record<string, unknown> }).plugins?.[TELEGRAM_PLUGIN];
@@ -169,11 +251,11 @@ export function patchPlugin(home: string): 'done' | 'already' | 'unknown' {
     } catch {
       continue;
     }
-    if (src.includes(OWN_COMMANDS_OFF)) {
+    if (src.includes(marker)) {
       if (result === 'unknown') result = 'already';
       continue;
     }
-    const out = pluginWithoutOwnCommands(src);
+    const out = patch(src);
     if (!out) continue;
     fs.writeFileSync(file, out);
     result = 'done';
@@ -477,20 +559,15 @@ export function runInstaller(
 
 /**
  * The arguments of claude for the Telegram session: the channel, and its own session id, so that after a switch it
- * starts again in the same chat (resume: the chat has a transcript to go on from). Without AskUserQuestion: its
- * choices show only in the terminal, where nobody on Telegram sees them, and the session would wait there.
+ * starts again in the same chat (resume: the chat has a transcript to go on from). promptsSettings: the settings file
+ * with the hook that hands VS Code each permission prompt and question (see telegramPrompts.ts), which then shows them
+ * on Telegram. Without it, no AskUserQuestion: its choices would show only in the terminal, where nobody on Telegram
+ * sees them, and the session would wait there.
  */
-export function sessionArgs(sessionId: string, resume: boolean): string[] {
-  return [
-    '--channels',
-    TELEGRAM_CHANNEL,
-    resume ? '--resume' : '--session-id',
-    sessionId,
-    '--disallowedTools',
-    'AskUserQuestion',
-    '--append-system-prompt',
-    SESSION_NOTE,
-  ];
+export function sessionArgs(sessionId: string, resume: boolean, promptsSettings?: string): string[] {
+  const chat = ['--channels', TELEGRAM_CHANNEL, resume ? '--resume' : '--session-id', sessionId];
+  if (promptsSettings) return [...chat, '--settings', promptsSettings, '--append-system-prompt', PROMPTS_SESSION_NOTE];
+  return [...chat, '--disallowedTools', 'AskUserQuestion', '--append-system-prompt', SESSION_NOTE];
 }
 
 /**
@@ -501,8 +578,8 @@ export const SHOW_REPLIES =
   'When you answer a Telegram message with the reply tool, also write the same answer as plain text in this chat, so it can be read here too.';
 
 /**
- * The plugin passes on permission prompts (Allow and Deny buttons) but not questions with choices: Claude asks those in
- * a reply, numbered, and takes a number back.
+ * Where VS Code does not show the session's questions on Telegram, the plugin passes on only the permission prompts
+ * Claude Code relays to it, with Allow and Deny: Claude asks its questions in a reply, numbered, and takes a number back.
  */
 export const ASK_IN_REPLIES =
   'When you need the person on Telegram to choose, ask in a reply: number the options 1, 2, 3, say whether they may pick more than one, ' +
@@ -514,8 +591,15 @@ export const LEAVE_COMMANDS =
   'or only the words of a button VS Code put under the message box, which are Quota, Accounts, Previous, Next, Back, or an account name, ' +
   'each with a symbol next to it, is answered by VS Code itself: do not reply to it, and do nothing about it.';
 
+/** Where VS Code shows the session's questions on Telegram, with a button for each choice. */
+export const ASK_WITH_BUTTONS =
+  'When you need the person on Telegram to choose, use AskUserQuestion: VS Code shows the question on Telegram, with a button for each choice, ' +
+  'and brings back what they pick or type.';
+
 /** Plain words only: a claude.cmd install runs through cmd.exe, which would take quotes, <, >, &, |, ^, ! and % as its own. */
 export const SESSION_NOTE = `${SHOW_REPLIES} ${ASK_IN_REPLIES} ${LEAVE_COMMANDS}`;
+/** SESSION_NOTE for a session whose prompts and questions VS Code shows on Telegram. Plain words only, as SESSION_NOTE. */
+export const PROMPTS_SESSION_NOTE = `${SHOW_REPLIES} ${ASK_WITH_BUTTONS} ${LEAVE_COMMANDS}`;
 
 /** Whether a session with this id wrote a transcript (<projects>/<folder>/<id>.jsonl): only then can it be resumed. */
 export function transcriptExists(projectsDir: string, sessionId: string): boolean {
@@ -691,6 +775,11 @@ function commandIn(text: string): Pick<BotCommand, 'command' | 'arg' | 'button'>
   return { command: COMMAND_NAMES[cmd[1].toLowerCase()] ?? (cmd[1].toLowerCase() as BotCommand['command']), arg: (cmd[2] ?? '').trim() };
 }
 
+/** Whether a message to the bot is a command the extension answers, or the words of one of its keyboard buttons. */
+export function isBotCommandText(text: string): boolean {
+  return commandIn(text) !== undefined;
+}
+
 /**
  * A command to the bot that the extension answers (see BotCommand), from a line of the Telegram session's transcript:
  * the line that queues it while Claude is busy, or the one that hands it to Claude (one message can have both).
@@ -800,6 +889,33 @@ export const sendMessage = (token: string, chatId: number | string, text: string
 /** A message with buttons under the message box, which stay until other buttons replace them. */
 export const sendWithKeyboard = (token: string, chatId: number | string, text: string, keyboard: ReplyKeyboard) =>
   call<unknown>(token, 'sendMessage', { chat_id: chatId, text, reply_markup: keyboard });
+
+/** A button under one message. Pressing it hands data to the plugin, which passes VS Code's (vsc:…) on to VS Code. */
+export interface InlineButton {
+  text: string;
+  callback_data: string;
+}
+
+/** A message in Telegram's HTML (<b>, <i>, <pre>), with buttons under it. */
+export const sendHtml = (token: string, chatId: number | string, html: string, buttons: InlineButton[][] = []) =>
+  call<{ message_id: number }>(token, 'sendMessage', {
+    chat_id: chatId,
+    text: html,
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    ...(buttons.length ? { reply_markup: { inline_keyboard: buttons } } : {}),
+  });
+
+/** Puts new text and buttons on a message sendHtml sent. No buttons takes them away. */
+export const editHtml = (token: string, chatId: number | string, messageId: number, html: string, buttons: InlineButton[][] = []) =>
+  call<unknown>(token, 'editMessageText', {
+    chat_id: chatId,
+    message_id: messageId,
+    text: html,
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    reply_markup: { inline_keyboard: buttons },
+  });
 
 /** The bot's command menu in one chat. A chat's own menu comes before the one the plugin sets for all private chats. */
 export const setChatCommands = (token: string, chatId: number | string, commands: ReadonlyArray<{ command: string; description: string }>) =>

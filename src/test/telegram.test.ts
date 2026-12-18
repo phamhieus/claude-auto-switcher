@@ -28,6 +28,7 @@ import {
   parseBotCommand,
   parseBots,
   patchPlugin,
+  patchPluginPrompts,
   pluginWithoutOwnCommands,
   pathWith,
   personName,
@@ -35,6 +36,7 @@ import {
   readAccess,
   runInstaller,
   SavedBots,
+  PROMPTS_SESSION_NOTE,
   SESSION_NOTE,
   sessionArgs,
   TELEGRAM_CHANNEL,
@@ -146,6 +148,9 @@ test('patchPlugin patches each install of the plugin, once', () => {
     fs.writeFileSync(path.join(home, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { [TELEGRAM_PLUGIN]: [{ installPath: dir }] } }));
     assert.equal(patchPlugin(home), 'done');
     assert.match(fs.readFileSync(path.join(dir, 'server.ts'), 'utf8'), /^if \(!process\.env\.CLAUDE_ACCOUNTS_TELEGRAM\) bot\.command\('start', a\)/);
+    assert.equal(patchPlugin(home), 'already');
+    // The prompts patch needs code this one has not: it is left alone, and the commands patch stays.
+    assert.equal(patchPluginPrompts(home), 'unknown');
     assert.equal(patchPlugin(home), 'already');
     // Code not as expected: left alone.
     fs.writeFileSync(path.join(dir, 'server.ts'), "bot.command('start', a)\n");
@@ -371,12 +376,26 @@ test('the session starts with the channel and its own id, and resumes that id la
   const rest = ['--disallowedTools', 'AskUserQuestion', '--append-system-prompt', SESSION_NOTE];
   assert.deepEqual(sessionArgs('id-1', false), ['--channels', TELEGRAM_CHANNEL, '--session-id', 'id-1', ...rest]);
   assert.deepEqual(sessionArgs('id-1', true), ['--channels', TELEGRAM_CHANNEL, '--resume', 'id-1', ...rest]);
+  // With VS Code showing prompts and questions on Telegram: its hook, and AskUserQuestion allowed.
+  assert.deepEqual(sessionArgs('id-1', true, 'C:\\store\\telegram-prompts.json'), [
+    '--channels',
+    TELEGRAM_CHANNEL,
+    '--resume',
+    'id-1',
+    '--settings',
+    'C:\\store\\telegram-prompts.json',
+    '--append-system-prompt',
+    PROMPTS_SESSION_NOTE,
+  ]);
 });
 
 test('the session notes: replies shown here too, choices asked as a numbered list; they pass through cmd.exe unchanged', () => {
   assert.match(SESSION_NOTE, /also write the same answer as plain text in this chat/);
   assert.match(SESSION_NOTE, /number the options 1, 2, 3/);
   assert.doesNotMatch(SESSION_NOTE, /["<>&|^%!]/);
+  assert.match(PROMPTS_SESSION_NOTE, /use AskUserQuestion: VS Code shows the question on Telegram/);
+  assert.doesNotMatch(PROMPTS_SESSION_NOTE, /number the options/);
+  assert.doesNotMatch(PROMPTS_SESSION_NOTE, /["<>&|^%!]/);
 });
 
 test('a session can be resumed once it wrote a transcript, in any project folder', () => {

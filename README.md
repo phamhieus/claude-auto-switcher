@@ -72,7 +72,7 @@ Remote Control does not work with `setup-token` tokens: it needs a login. Under 
 
 ## Telegram
 
-Claude Code's `telegram` plugin (Channels, a research preview) connects a Telegram bot to a running `claude` session: what you send the bot goes to the session, Claude answers in Telegram, and permission prompts come with **Allow** and **Deny** buttons. The extension runs that session for you, in a VS Code terminal.
+Claude Code's `telegram` plugin (Channels, a research preview) connects a Telegram bot to a running `claude` session: what you send the bot goes to the session, and Claude answers in Telegram. The extension runs that session for you, in a VS Code terminal, and sends its permission prompts and questions to Telegram with a button for each choice (one or several, with previews), so you can answer from your phone.
 
 1. Find the **Telegram** row of the view, under **Auto-switch**, and turn its switch on. If this computer lacks something Telegram remote needs (Claude Code, Bun or the plugin), the box under it lists what is missing. **Install** installs it with the official installers; their output goes to **Log**. **Cancel**, or turning the switch off, closes the box and stops an install under way. With nothing missing, the next step opens at once.
 2. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token it gives you. Paste it in the popup that opens, and click **Next**.
@@ -116,7 +116,7 @@ All commands are in the Command Palette under **Claude Accounts**.
 ## Privacy
 
 - No telemetry and no server. The only network traffic goes through Claude Code to Anthropic, and, once you connect a Telegram bot, to Telegram's Bot API (checking the token when you connect it and when VS Code starts, waiting for a message when you allow someone, and telling you about a switch).
-- The Telegram bot token is kept in VS Code SecretStorage, and given only to the Telegram session's terminal. Anyone you allow to message the bot can approve commands on this computer.
+- The Telegram bot token is kept in VS Code SecretStorage, and given only to the Telegram session's terminal. Anyone you allow to message the bot can approve commands on this computer. The session's prompts reach VS Code through a hook on 127.0.0.1, with a key of their own.
 - Tokens are kept in VS Code SecretStorage. The token in use is the exception: it is plain text in your user `settings.json`, so check whether Settings Sync syncs it.
 - Saved logins are kept by Claude Code itself, each in a Claude Code config folder of its own inside VS Code's storage for this extension. Claude Code keeps them the way it keeps `/login`: on Windows and Linux in a plain-text `.credentials.json` in your user folder.
 - The token in use is also in the environment of VS Code's terminals, where any program you run there can read it. VS Code is told not to save it. Turn `claudeAccounts.useInTerminals` off if you do not want that.

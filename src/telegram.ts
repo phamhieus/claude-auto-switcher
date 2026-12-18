@@ -32,6 +32,9 @@ import {
   OWN_COMMANDS_VAR,
   parseBots,
   patchPlugin,
+  patchPluginPrompts,
+  PROMPTS_KEY_VAR,
+  PROMPTS_VAR,
   ReplyKeyboard,
   pathWith,
   personName,
@@ -61,6 +64,7 @@ import {
   withoutBot,
   writeAccess,
 } from './telegramSetup';
+import { hookSettings, PromptRelay } from './telegramPrompts';
 import { runClaude } from './usage';
 
 /** The saved bots (SavedBots), kept in SecretStorage: shared by every window, and onDidChange tells them all. */
@@ -102,6 +106,8 @@ interface SessionState {
   cwd: string;
   /** Set just before the window reloads for a switch: the session comes back on its own afterwards. */
   reopenAt?: number;
+  /** Where the session's hook calls VS Code with its prompts and questions, when it does (see telegramPrompts.ts). */
+  prompts?: { port: number; key: string };
 }
 
 /** Someone allowed to message a bot, as they were when they were allowed. */
@@ -279,6 +285,8 @@ export class TelegramChannel implements vscode.Disposable {
   /** Watches the state folder of the bot in use. */
   private watcher?: vscode.Disposable;
   private watching?: string;
+  /** Shows the session's permission prompts and questions on Telegram, and answers them from there. */
+  private readonly prompts: PromptRelay;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -287,6 +295,19 @@ export class TelegramChannel implements vscode.Disposable {
   ) {
     // After an extension host restart the session's terminal is still open: find it again.
     this.terminal = vscode.window.terminals.find(isOurs);
+    this.prompts = new PromptRelay({
+      target: () => {
+        const bot = this.active();
+        if (!bot || !this.terminal || this.sessionBot !== bot.id) return undefined;
+        return { token: bot.token, chats: allowedSenders(readAccess(this.dir(bot.id))) };
+      },
+      press: (keys) => {
+        if (!this.terminal) return false;
+        this.terminal.sendText(keys, false);
+        return true;
+      },
+      log: this.host.log,
+    });
     this.disposables.push(
       vscode.window.onDidCloseTerminal((t) => {
         if (t !== this.terminal) return;
@@ -307,6 +328,7 @@ export class TelegramChannel implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.prompts.dispose();
     this.typing?.dispose();
     this.setup?.abort?.abort();
     this.watcher?.dispose();
@@ -329,6 +351,16 @@ export class TelegramChannel implements vscode.Disposable {
     if (this.terminal && st && bot && !this.typing) {
       this.sessionBot = bot.id;
       this.typing = new Typing(st.id, bot.token, this.host);
+      // Its hook still calls the port and key it was started with.
+      if (st.prompts) {
+        const was = st.prompts;
+        await this.prompts.listen(was).then(
+          (at) => {
+            if (at.port !== was.port) this.host.log.warn('The Telegram session cannot reach VS Code with its prompts until it starts again: they show only in its terminal.');
+          },
+          (e) => this.host.log.warn(`Could not take the Telegram session's prompts: ${(e as Error).message}`),
+        );
+      }
     }
   }
 
@@ -906,9 +938,10 @@ export class TelegramChannel implements vscode.Disposable {
     } catch (e) {
       this.host.log.warn(`Could not patch the Telegram plugin: ${(e as Error).message}. It answers /start, /help and /status itself.`);
     }
+    const prompts = await this.promptsFor(prev?.prompts);
     const p = pathWith(process.env, bunDir);
     const windowsScript = process.platform === 'win32' && /\.(cmd|bat)$/i.test(claude);
-    const args = sessionArgs(id, resume);
+    const args = sessionArgs(id, resume, prompts?.settings);
     this.terminal = vscode.window.createTerminal({
       name: TERMINAL_NAME,
       iconPath: new vscode.ThemeIcon('comment-discussion'),
@@ -919,12 +952,18 @@ export class TelegramChannel implements vscode.Disposable {
       shellArgs: windowsScript ? ['/d', '/c', claude, ...args] : args,
       // Only this terminal gets the token. Other extensions can read a terminal's creation options; any program of the
       // user could read the plugin's .env just as well.
-      env: { [BOT_TOKEN_VAR]: bot.token, TELEGRAM_STATE_DIR: dir, [OWN_COMMANDS_VAR]: '1', [p.key]: p.value },
+      env: {
+        [BOT_TOKEN_VAR]: bot.token,
+        TELEGRAM_STATE_DIR: dir,
+        [OWN_COMMANDS_VAR]: '1',
+        [p.key]: p.value,
+        ...(prompts ? { [PROMPTS_VAR]: `http://127.0.0.1:${prompts.port}`, [PROMPTS_KEY_VAR]: prompts.key } : {}),
+      },
       // Not brought back by VS Code after a restart: it would come back as a shell, without claude.
       isTransient: true,
     });
     this.sessionBot = bot.id;
-    await this.saveSession({ id, cwd });
+    await this.saveSession({ id, cwd, ...(prompts ? { prompts: { port: prompts.port, key: prompts.key } } : {}) });
     this.typing?.dispose();
     this.typing = new Typing(id, bot.token, this.host);
     this.terminal.show();
@@ -937,6 +976,30 @@ export class TelegramChannel implements vscode.Disposable {
         this.host.render();
       }, ms);
       this.checks.add(t);
+    }
+  }
+
+  /**
+   * Gets VS Code ready to show the session's permission prompts and questions on Telegram (see telegramPrompts.ts): the
+   * plugin patched to hand them over, the server listening, and the settings file with the hook. Undefined when one of
+   * these fails: then the plugin passes on only the prompts Claude Code relays to it, and Claude asks in replies.
+   */
+  private async promptsFor(saved?: { port: number; key: string }): Promise<{ port: number; key: string; settings: string } | undefined> {
+    try {
+      const patched = patchPluginPrompts(claudeHome());
+      if (patched === 'unknown') {
+        this.host.log.warn('Could not patch the Telegram plugin to show prompts and questions (its code is not as expected): Telegram gets only the prompts Claude Code relays, with Allow and Deny.');
+        return undefined;
+      }
+      if (patched === 'done') this.host.log.info('Patched the Telegram plugin: in this session, VS Code shows permission prompts and questions on Telegram, with all their choices.');
+      const at = await this.prompts.listen(saved);
+      fs.mkdirSync(this.host.storageDir, { recursive: true });
+      const settings = path.join(this.host.storageDir, 'telegram-prompts.json');
+      fs.writeFileSync(settings, JSON.stringify(hookSettings(at.port, at.key), null, 2), { mode: 0o600 });
+      return { ...at, settings };
+    } catch (e) {
+      this.host.log.warn(`Could not get prompts and questions ready for Telegram: ${(e as Error).message}. Telegram gets only the prompts Claude Code relays.`);
+      return undefined;
     }
   }
 
