@@ -28,12 +28,14 @@ import {
   normalizeToken,
   oldUsageLogins,
   overUntil,
+  overWindow,
   parseLoginInfo,
   parseSignInUrl,
   parseTranscriptLine,
   parseProbeOutput,
   parseResetTime,
   parseStoredLogin,
+  parseSwitchAt,
   parseUsageCommand,
   pickBeforeLimit,
   pickNext,
@@ -43,6 +45,10 @@ import {
   sameQuota,
   sameTabSession,
   SESSIONS_SCOPE,
+  switchAtFrom,
+  switchAtShort,
+  switchAtWords,
+  switchesEarly,
   TOKEN_VAR,
   withoutToken,
   withToken,
@@ -334,21 +340,52 @@ test('pickNext takes only the accounts accept takes', () => {
   assert.equal(pickNext(list, 'a', now, 1, () => false), undefined);
 });
 
-test('overUntil: the latest reset of the plan windows at the percent or more', () => {
+/** The same threshold for the 5-hour and the weekly window. */
+const both = (p: number) => ({ five_hour: p, seven_day: p });
+
+test('switchAtFrom: each window its own percent, else the old single percent, else 100% (the usage limit)', () => {
+  assert.deepEqual(switchAtFrom(undefined, undefined, undefined), both(100));
+  assert.deepEqual(switchAtFrom(undefined, undefined, 0), both(100), 'the old setting at 0 was off');
+  assert.deepEqual(switchAtFrom(undefined, undefined, 80), both(80), 'the old setting counts for both');
+  assert.deepEqual(switchAtFrom(70, undefined, 80), { five_hour: 70, seven_day: 80 });
+  assert.deepEqual(switchAtFrom(85, 75, 80), { five_hour: 85, seven_day: 75 });
+  assert.deepEqual(switchAtFrom(150, 87.4, undefined), { five_hour: 100, seven_day: 87 }, 'whole numbers up to 100');
+  assert.deepEqual(switchAtFrom('90', -5, undefined), both(100), 'not a percent: the default');
+  assert.equal(switchesEarly(both(100)), false);
+  assert.equal(switchesEarly({ five_hour: 100, seven_day: 90 }), true);
+});
+
+test('switchAtWords and switchAtShort: a window at 100% waits for the usage limit', () => {
+  assert.equal(switchAtWords({ five_hour: 95, seven_day: 90 }), '95% of the 5-hour usage or 90% of the weekly usage');
+  assert.equal(switchAtWords({ five_hour: 100, seven_day: 90 }), '90% of the weekly usage');
+  assert.equal(switchAtWords(both(100)), '');
+  assert.equal(switchAtShort({ five_hour: 100, seven_day: 90 }), '5h 100% · 7d 90%');
+  assert.equal(switchAtShort(both(100)), 'at the usage limit');
+});
+
+test('overUntil: the latest reset of the plan windows at their threshold or more', () => {
   const now = 1_000_000;
   const five = (percent: number, resetsAt?: number) => ({ key: 'five_hour', percent, resetsAt });
   const week = (percent: number, resetsAt?: number) => ({ key: 'seven_day', percent, resetsAt });
-  assert.equal(overUntil([five(91, now + 100), week(40, now + 900)], 90, now), now + 100);
-  assert.equal(overUntil([five(95, now + 100), week(92, now + 900)], 90, now), now + 900, 'both over: the later reset');
-  assert.equal(overUntil([five(90, now + 100)], 90, now), now + 100, 'at the percent counts');
-  assert.equal(overUntil([five(89.9, now + 100), week(20, now + 900)], 90, now), undefined);
-  assert.equal(overUntil([five(99, now - 1)], 90, now), undefined, 'a window that has reset is unused');
-  assert.equal(overUntil([five(95)], 90, now), now + 5 * 3600_000, 'no reset time: 5 hours');
-  assert.equal(overUntil([{ key: 'seven_day_opus', percent: 99, resetsAt: now + 900 }], 90, now), undefined, 'per-model windows do not count');
-  assert.equal(overUntil(undefined, 90, now), undefined);
+  assert.equal(overUntil([five(91, now + 100), week(40, now + 900)], both(90), now), now + 100);
+  assert.equal(overUntil([five(95, now + 100), week(92, now + 900)], both(90), now), now + 900, 'both over: the later reset');
+  assert.equal(overUntil([five(90, now + 100)], both(90), now), now + 100, 'at the threshold counts');
+  assert.equal(overUntil([five(89.9, now + 100), week(20, now + 900)], both(90), now), undefined);
+  assert.equal(overUntil([five(99, now - 1)], both(90), now), undefined, 'a window that has reset is unused');
+  assert.equal(overUntil([five(95)], both(90), now), now + 5 * 3600_000, 'no reset time: 5 hours');
+  assert.equal(overUntil([{ key: 'seven_day_opus', percent: 99, resetsAt: now + 900 }], both(90), now), undefined, 'per-model windows do not count');
+  assert.equal(overUntil(undefined, both(90), now), undefined);
+  // Each window against its own threshold.
+  const at = { five_hour: 95, seven_day: 80 };
+  assert.equal(overUntil([five(92, now + 100), week(40, now + 900)], at, now), undefined, '5-hour under 95%');
+  assert.equal(overUntil([five(92, now + 100), week(81, now + 900)], at, now), now + 900, 'weekly over 80%');
+  assert.deepEqual(overWindow([five(96, now + 100), week(81, now + 900)], at, now), week(81, now + 900), 'the one that resets last');
+  assert.deepEqual(overWindow([five(96, now + 100), week(70, now + 900)], at, now), five(96, now + 100));
+  assert.equal(overUntil([five(100, now + 100), week(100, now + 900)], both(100), now), undefined, 'at 100%: wait for the limit');
+  assert.equal(overUntil([five(100, now + 100), week(91, now + 900)], { five_hour: 100, seven_day: 90 }, now), now + 900);
 });
 
-test('pickBeforeLimit: past the percent, the next account with a recent reading under it', () => {
+test('pickBeforeLimit: past a threshold, the next account with a recent reading under them', () => {
   const now = 10_000_000;
   const maxAge = 30 * 60_000;
   const read = (five: number, week: number, age = 60_000) => ({
@@ -360,14 +397,30 @@ test('pickBeforeLimit: past the percent, the next account with a recent reading 
   });
   const list = [acc('a'), acc('b'), acc('c'), acc('d'), acc('e', { limitedUntil: now + 1 })];
   const readings = { a: read(92, 30), b: read(50, 95), c: read(10, 10, maxAge + 1), d: read(60, 60), e: read(0, 0) };
-  assert.equal(pickBeforeLimit(list, 'a', readings, 90, now, maxAge)?.id, 'd', 'skips b (weekly past it) and c (reading too old)');
-  assert.equal(pickBeforeLimit(list, 'd', readings, 90, now, maxAge), undefined, 'd is under the percent: stays');
-  assert.equal(pickBeforeLimit(list, 'a', { ...readings, d: read(91, 10) }, 90, now, maxAge), undefined, 'no account under it');
-  assert.equal(pickBeforeLimit(list, 'a', { a: read(92, 30) }, 90, now, maxAge), undefined, 'others unread: not chosen');
-  assert.equal(pickBeforeLimit(list, 'a', { ...readings, a: undefined }, 90, now, maxAge), undefined, 'no reading of the one in use');
-  assert.equal(pickBeforeLimit(list, 'a', readings, 95, now, maxAge), undefined, 'a at 92% is under 95%');
+  assert.equal(pickBeforeLimit(list, 'a', readings, both(90), now, maxAge)?.id, 'd', 'skips b (weekly past it) and c (reading too old)');
+  assert.equal(pickBeforeLimit(list, 'd', readings, both(90), now, maxAge), undefined, 'd is under the thresholds: stays');
+  assert.equal(pickBeforeLimit(list, 'a', { ...readings, d: read(91, 10) }, both(90), now, maxAge), undefined, 'no account under them');
+  assert.equal(pickBeforeLimit(list, 'a', { a: read(92, 30) }, both(90), now, maxAge), undefined, 'others unread: not chosen');
+  assert.equal(pickBeforeLimit(list, 'a', { ...readings, a: undefined }, both(90), now, maxAge), undefined, 'no reading of the one in use');
+  assert.equal(pickBeforeLimit(list, 'a', readings, both(95), now, maxAge), undefined, 'a at 92% is under 95%');
+  assert.equal(pickBeforeLimit(list, 'a', readings, { five_hour: 95, seven_day: 25 }, now, maxAge), undefined, 'every other account is past 25% weekly');
+  assert.equal(pickBeforeLimit(list, 'a', readings, { five_hour: 90, seven_day: 96 }, now, maxAge)?.id, 'b', 'b at 95% weekly is under 96%');
+  assert.equal(pickBeforeLimit(list, 'a', { ...readings, a: read(100, 100) }, both(100), now, maxAge), undefined, 'at the defaults: no switch before the limit');
   const old = { a: { fetchedAt: now - 5 * 3600_000, windows: [{ key: 'five_hour', percent: 97, resetsAt: now + 60_000 }] }, b: read(5, 5) };
-  assert.equal(pickBeforeLimit(list, 'a', old, 90, now, maxAge)?.id, 'b', 'an old reading of the one in use still counts until its reset');
+  assert.equal(pickBeforeLimit(list, 'a', old, both(90), now, maxAge)?.id, 'b', 'an old reading of the one in use still counts until its reset');
+});
+
+test('parseSwitchAt: a whole percent from 1 to 100', () => {
+  assert.equal(parseSwitchAt('90'), 90);
+  assert.equal(parseSwitchAt(' 85% '), 85);
+  assert.equal(parseSwitchAt('100'), 100);
+  assert.equal(parseSwitchAt('0'), undefined, 'under 1');
+  assert.equal(parseSwitchAt('Off'), undefined);
+  assert.equal(parseSwitchAt('101'), undefined, 'over 100');
+  assert.equal(parseSwitchAt('-5'), undefined);
+  assert.equal(parseSwitchAt('90.5'), undefined, 'whole numbers only');
+  assert.equal(parseSwitchAt(''), undefined);
+  assert.equal(parseSwitchAt('ninety'), undefined);
 });
 
 test('earliestReset finds the enabled limited account that resets first', () => {
@@ -673,7 +726,7 @@ test('briefUsage shows the window closest to its limit, with the time to its res
       ],
       now,
     ),
-    { text: '38% 2h 10m', percent: 38.4, key: 'five_hour', left: '2h 10m' },
+    { text: '38% 2h 10m', percent: 38.4, key: 'five_hour', left: '2h 10m', resetsAt: now + 2 * h + 10 * 60_000 },
   );
   assert.deepEqual(
     briefUsage(
@@ -683,7 +736,7 @@ test('briefUsage shows the window closest to its limit, with the time to its res
       ],
       now,
     ),
-    { text: '91% 3d 4h', percent: 91, key: 'seven_day', left: '3d 4h' },
+    { text: '91% 3d 4h', percent: 91, key: 'seven_day', left: '3d 4h', resetsAt: now + 76 * h },
   );
   // A tie goes to the 5-hour window; no countdown without a reset time.
   assert.deepEqual(briefUsage([{ key: 'five_hour', percent: 50 }, { key: 'seven_day', percent: 50, resetsAt: now + h }], now), {
@@ -691,5 +744,6 @@ test('briefUsage shows the window closest to its limit, with the time to its res
     percent: 50,
     key: 'five_hour',
     left: undefined,
+    resetsAt: undefined,
   });
 });

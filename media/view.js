@@ -15,9 +15,12 @@
    * @typedef {{ until: number, label: string, type?: string | null, windowMs: number | null }} LoginLimit
    * @typedef {{ type?: string | null, until: number }} Limit
    * @typedef {{ title: string, stage: 'starting'|'waiting', url?: string, hint?: string }} SignIn
-   * @typedef {{ accounts: Card[], autoSwitch: boolean, signIn: SignIn | null, usageLoading?: boolean,
-   *   using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null, loginName?: string | null,
-   *   loginSignedOut?: boolean, version?: string, switching?: string | null, loginPlan?: string | null,
+   * @typedef {{ five_hour: number, seven_day: number }} SwitchAt
+   * @typedef {{ from: string, to: string, why: 'early'|'limit', window?: string, windowLabel?: string | null, percent?: number,
+   *   resetsAt?: number, limit?: string, at: number }} SwitchNote
+   * @typedef {{ accounts: Card[], autoSwitch: boolean, switchAt?: SwitchAt, switched?: SwitchNote | null, signIn: SignIn | null,
+   *   usageLoading?: boolean, using?: 'account'|'login'|'other', loginLimit?: LoginLimit | null, loginEmail?: string | null,
+   *   loginName?: string | null, loginSignedOut?: boolean, version?: string, switching?: string | null, loginPlan?: string | null,
    *   telegram?: Telegram | null }} State
    * @typedef {{ stage: 'token'|'checking'|'waiting'|'confirm', more?: boolean, checking?: 'plugin'|'token', saved?: boolean,
    *   error?: string, bot?: { username: string, name?: string }, expired?: boolean,
@@ -55,6 +58,27 @@
   const TOKEN_NOTE_MS = 6000;
   /** The bot menu under the Telegram row is open. */
   let tgMenu = false;
+  /** The auto-switch thresholds out of the box (SWITCH_AT_DEFAULT in core.ts), as Reset in their popup sets them: the usage limit. */
+  const AT_DEFAULT = { five_hour: 100, seven_day: 100 };
+  /** The windows that have a threshold, in the order of the popup's sliders, and what the sliders call them. */
+  const AT_WINDOWS = /** @type {const} */ ([
+    ['five_hour', '5-hour usage reaches'],
+    ['seven_day', 'Weekly usage reaches'],
+  ]);
+  /**
+   * The thresholds as the sliders of their popup under Auto-switch have them, while it is open: saved when it closes.
+   * @type {SwitchAt | null}
+   */
+  let atDraft = null;
+  /**
+   * A slider's figure in that popup was clicked: a box to type the percent in takes its place. Which window, and what
+   * is typed (kept across a redraw).
+   * @type {{ key: 'five_hour'|'seven_day', text: string } | null}
+   */
+  let atTyping = null;
+  /** A slider of that popup is being dragged: a redraw would drop it, so a new state waits until it is let go. */
+  let sliding = false;
+  let renderLater = false;
   /** The bot whose trash button was clicked: its row of the menu asks whether to remove it. @type {string | null} */
   let tgAskRemove = null;
   /** What is typed in set-up's token box: kept here, never in the saved state, and dropped once set-up moves on. */
@@ -260,11 +284,27 @@
     return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
   }
 
-  /** "14:30" today, "Tue 14:30" otherwise */
-  function clock(ts) {
+  /** "14:30" @param {number} ts */
+  function hhmm(ts) {
     const d = new Date(ts);
-    const t = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${t}`;
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  /** The day of a time: "today", or "Sat, Jan 2" another day. @param {number} ts */
+  function dayOf(ts) {
+    const d = new Date(ts);
+    return d.toDateString() === new Date().toDateString() ? 'today' : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  }
+
+  /** "14:30" today, "Sat, Jan 2, 14:30" another day @param {number} ts */
+  function clock(ts) {
+    const day = dayOf(ts);
+    return day === 'today' ? hhmm(ts) : `${day}, ${hhmm(ts)}`;
+  }
+
+  /** "Saturday, January 2, 2027, 14:30": for a tooltip. @param {number} ts */
+  function fullTime(ts) {
+    return `${new Date(ts).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}, ${hhmm(ts)}`;
   }
 
   /** @param {string} label */
@@ -298,6 +338,49 @@
   /** @param {number} p 0–100 */
   const level = (p) => (p >= 90 ? 'high' : p >= 70 ? 'mid' : 'low');
 
+  /** The thresholds in use: as the sliders have them while their popup is open. A state saved by an older build has none. */
+  const thresholds = () => atDraft || (typeof state?.switchAt === 'object' && state.switchAt) || AT_DEFAULT;
+
+  /**
+   * The auto-switch threshold of a usage window, while auto-switch is on: only the plan's 5-hour and weekly windows have
+   * one. Null otherwise, and at 100%, which waits for the usage limit (overWindow in core.ts).
+   * @param {string} key @returns {number | null}
+   */
+  function thresholdOf(key) {
+    if (!state?.autoSwitch || (key !== 'five_hour' && key !== 'seven_day')) return null;
+    const at = thresholds()[key];
+    return at < 100 ? at : null;
+  }
+
+  /** How full a window is: against its threshold where it has one (red from it, amber 10 points under it). @param {UsageWindow} w */
+  function windowLevel(w) {
+    const at = thresholdOf(w.key);
+    if (at === null) return level(w.percent);
+    return w.percent >= at ? 'high' : w.percent >= at - 10 ? 'mid' : 'low';
+  }
+
+  /**
+   * The window of a ready account at its threshold or over it that resets last (overWindow in core.ts): auto-switch
+   * leaves the account, or passes it over, until then. Null when there is none, or auto-switch is off.
+   * @param {Card} a @returns {UsageWindow | null}
+   */
+  function overOf(a) {
+    if (a.health !== 'ready') return null;
+    /** @type {UsageWindow | null} */
+    let over = null;
+    let until = -Infinity;
+    for (const w of a.usage?.windows || []) {
+      const at = thresholdOf(w.key);
+      if (at === null || w.percent < at) continue;
+      const end = w.resetsAt ?? Date.now() + 5 * 3600_000;
+      if (end > until) {
+        over = w;
+        until = end;
+      }
+    }
+    return over;
+  }
+
   /** @param {Card} a */
   function statusText(a) {
     if (a.health === 'limited' && a.limitedUntil) return `${a.limitLabel}, back in ${rel(a.limitedUntil - Date.now())}`;
@@ -325,7 +408,7 @@
 
   /** A countdown that updateClocks keeps current. @param {number} at @param {string} prefix */
   function countdown(at, prefix) {
-    return h('span', { class: 'js-count', 'data-at': at, 'data-prefix': prefix });
+    return h('span', { class: 'js-count', 'data-at': at, 'data-prefix': prefix, title: fullTime(at) });
   }
 
   /**
@@ -363,19 +446,32 @@
     if (!u || !u.windows.length) return h('div', { class: 'usage-empty', text: usageProblem(u) || 'No usage data yet' });
     const read = u.fetchedAt ? `. Read at ${clock(u.fetchedAt)}` : '';
     /** @param {UsageWindow} w */
-    const title = (w) => `${w.label}: ${Math.round(w.percent)}% used${w.resetsAt ? `, resets ${clock(w.resetsAt)}` : ''}${read}`;
+    const title = (w) => {
+      const at = thresholdOf(w.key);
+      return `${w.label}: ${Math.round(w.percent)}% used${w.resetsAt ? `, resets ${clock(w.resetsAt)}` : ''}${at !== null ? `. Auto-switch at ${at}%` : ''}${read}`;
+    };
+    /** Its bar, with a mark where auto-switch moves on (none at 100%: that is the limit). @param {UsageWindow} w @param {string} cls */
+    const bar = (w, cls) => {
+      const at = thresholdOf(w.key);
+      return h(
+        'div',
+        { class: cls },
+        h('div', { class: 'bar-fill', style: { '--p': `${w.percent}%` } }),
+        at !== null && at < 100 ? h('span', { class: 'bar-at', 'data-win': w.key, style: { '--at': `${at}%` }, title: `Auto-switch at ${at}%` }) : null,
+      );
+    };
     if (u.windows.length === 1) {
       const w = u.windows[0];
       return h(
         'div',
-        { class: `win-one lvl-${level(w.percent)}`, title: title(w) },
+        { class: `win-one lvl-${windowLevel(w)}`, title: title(w) },
         h(
           'div',
           { class: 'win-one-top' },
           h('span', { class: 'win-big' }, String(Math.round(w.percent)), h('span', { class: 'win-big-unit', text: '%' })),
           h('div', { class: 'win-one-side' }, h('span', { class: 'win-one-label', text: `${w.label} usage` }), winFoot(w, lim)),
         ),
-        h('div', { class: 'bar bar-big' }, h('div', { class: 'bar-fill', style: { '--p': `${w.percent}%` } })),
+        bar(w, 'bar bar-big'),
       );
     }
     return h(
@@ -384,43 +480,77 @@
       u.windows.map((w) =>
         h(
           'div',
-          { class: `win lvl-${level(w.percent)}`, title: title(w) },
+          { class: `win lvl-${windowLevel(w)}`, title: title(w) },
           h('span', { class: 'win-label', text: w.label }),
           h('span', { class: 'win-value' }, String(Math.round(w.percent)), h('span', { class: 'win-unit', text: '%' })),
-          h('div', { class: 'bar' }, h('div', { class: 'bar-fill', style: { '--p': `${w.percent}%` } })),
+          bar(w, 'bar'),
           winFoot(w, lim),
         ),
       ),
     );
   }
 
-  /** When a window resets, or for the window whose limit was reached, when usage comes back. @param {UsageWindow} w @param {Limit | null} lim */
+  /**
+   * When a window resets, as a time of day, or for the window whose limit was reached, how long until usage comes back.
+   * @param {UsageWindow} w @param {Limit | null} lim
+   */
   function winFoot(w, lim) {
     const back = lim && lim.type === w.key ? lim.until : 0;
     return h(
       'span',
       { class: `win-foot${back ? ' back' : ''}` },
-      back ? countdown(back, 'Back in ') : w.resetsAt ? countdown(w.resetsAt, 'Resets in ') : w.percent > 0 ? 'Reset time unknown' : 'Not started',
+      back ? countdown(back, 'Back in ') : w.resetsAt ? resetTime(w.resetsAt) : w.percent > 0 ? 'Reset time unknown' : 'Not started',
     );
   }
 
-  /** One line under an account's name: its usage ("5h 62% · 7d 24%"), what is wrong with it, or the switch to it under way. @param {Card} a */
+  /**
+   * When a window resets, day and time: "Resets today 14:00", "Resets Sat, Jan 2, 10:29" (the line may break before the
+   * time). Its tooltip, which updateClocks keeps current, says how long until then, and the full date.
+   * @param {number} at
+   */
+  function resetTime(at) {
+    const day = dayOf(at);
+    return h(
+      'span',
+      { class: 'js-reset', 'data-at': at },
+      'Resets ',
+      h('span', { class: 'reset-day', text: day === 'today' ? 'today' : `${day},` }),
+      ' ',
+      h('span', { class: 'reset-time', text: hhmm(at) }),
+    );
+  }
+
+  /**
+   * One line under an account's name: its usage ("5h 62% · 7d 24%"), what keeps it from taking over, with a dot in the
+   * colour of its status ("Over 95% · resets 14:00", "5-hour limit · back in 1h 12m"), or the switch to it under way.
+   * @param {Card} a
+   */
   function rowStatus(a) {
     if (switchingTo() === a.id) return h('div', { class: 'row-sub switching' }, icon('loader'), h('span', { class: 'row-sub-text', text: 'Switching…' }));
-    if (a.health === 'limited' && a.limitedUntil) {
-      return h('div', { class: 'row-sub warn' }, `${cap(a.limitLabel || 'limited')} · `, countdown(a.limitedUntil, 'back in '));
-    }
-    if (a.health === 'rejected') return h('div', { class: 'row-sub err', title: a.authError || REJECTED, text: 'Token rejected · update it from ⋯' });
-    if (a.health === 'disabled') return h('div', { class: 'row-sub', text: 'Off' });
+    /** @param {string} tone @param {string | null} title @param {...any} text */
+    const dotted = (tone, title, ...text) =>
+      h('div', { class: 'row-sub dotted', title }, h('span', { class: `row-dot ${tone}`, 'aria-hidden': 'true' }), h('span', { class: 'row-sub-text' }, ...text));
+    if (a.health === 'limited' && a.limitedUntil) return dotted('warn', null, `${cap(a.limitLabel || 'limited')} · `, countdown(a.limitedUntil, 'back in '));
+    if (a.health === 'rejected') return dotted('err', a.authError || REJECTED, 'Token rejected · update it from ⋯');
+    if (a.health === 'disabled') return dotted('muted', null, 'Off');
     const u = a.usage;
     if (!u || !u.windows.length) return h('div', { class: 'row-sub', text: usageProblem(u) || 'Ready' });
+    const over = overOf(a);
+    if (over) {
+      const at = thresholdOf(over.key);
+      return dotted(
+        'warn',
+        `${over.label}: ${Math.round(over.percent)}% used, past the auto-switch threshold of ${at}%${over.resetsAt ? `. Resets ${clock(over.resetsAt)}` : ''}`,
+        `Over ${at}%${over.resetsAt ? ` · resets ${clock(over.resetsAt)}` : ''}`,
+      );
+    }
     return h(
       'div',
       { class: 'row-sub' },
       u.windows.map((w, i) => [
         i ? h('span', { class: 'sep', 'aria-hidden': 'true', text: '·' }) : null,
         h('span', {
-          class: `u lvl-${level(w.percent)}`,
+          class: `u lvl-${windowLevel(w)}`,
           title: `${w.label}: ${Math.round(w.percent)}% used${w.resetsAt ? `, resets ${clock(w.resetsAt)}` : ''}`,
           text: `${SHORT[w.key] || w.label} ${Math.round(w.percent)}%`,
         }),
@@ -433,6 +563,10 @@
     for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.js-count'))) {
       const left = Number(el.dataset.at) - now;
       el.textContent = left > 0 ? `${el.dataset.prefix || ''}${rel(left)}` : 'any moment now';
+    }
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.js-reset'))) {
+      const left = Number(el.dataset.at) - now;
+      el.title = left > 0 ? `Resets in ${rel(left)}: ${fullTime(Number(el.dataset.at))}` : 'Resets any moment now';
     }
     for (const m of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.limit'))) {
       const span = Number(m.dataset.window);
@@ -707,6 +841,8 @@
   }
 
   function openTgMenu() {
+    saveAt();
+    atDraft = null;
     tgMenu = true;
     tgAskRemove = null;
     render();
@@ -1379,31 +1515,48 @@
     return `${ready} of ${n} other accounts ready to take over`;
   }
 
-  /** The switch, and a dot for each account that could take over, coloured by its status. @param {State} s @param {Card[]} others */
+  /**
+   * The auto-switch switch. The line under its name, after a dot for each account that could take over (coloured by its
+   * status), says where auto-switch moves on, and opens the thresholds popup.
+   * @param {State} s @param {Card[]} others
+   */
   function autoSwitch(s, others) {
     const on = s.autoSwitch;
-    const ready = others.filter((a) => a.health === 'ready').length;
     const toggle = () => {
       moved('auto', !on);
       send(on ? 'autoSwitchOff' : 'autoSwitchOn');
     };
-    const desc = on ? takeOver(ready, others.length) : 'Asks you before switching';
+    const desc = atDesc(on);
     const descMove = moving('auto-desc', desc, 220);
     const knob = moving('auto', on, 180);
+    // The chevron turns, and the popup pops, as it opens or closes.
+    const popMove = moving('at-pop', !!atDraft, 180);
     return h(
       'div',
-      { class: 'auto' },
+      { class: 'auto at' },
       h(
         'div',
-        { class: 'auto-text', onClick: toggle },
-        h('div', { class: 'auto-title', text: 'Auto-switch' }),
+        { class: 'auto-text' },
+        h('div', { class: 'auto-title', onClick: toggle, text: 'Auto-switch' }),
         h(
-          'div',
-          { class: 'auto-sub' },
-          others.length ? h('span', { class: 'backups', 'aria-hidden': 'true' }, others.map((a) => h('span', { class: `backup ${a.health}` }))) : null,
+          'button',
+          {
+            class: `auto-sub tg-pick at-pick${popMove ? ' turn' : ''}`,
+            style: popMove,
+            'data-key': 'at-pick',
+            title: 'Choose when auto-switch moves on to the next account',
+            'aria-haspopup': 'dialog',
+            'aria-expanded': String(!!atDraft),
+            'aria-label': `Auto-switch thresholds. ${desc}`,
+            onClick: () => (atDraft ? closeAt() : openAt()),
+          },
+          others.length ? h('span', { class: 'backups', 'aria-hidden': 'true' }, others.map((a) => h('span', { class: `backup ${overOf(a) ? 'over' : a.health}` }))) : null,
           h('span', { class: `auto-desc${descMove ? ' in' : ''}`, style: descMove, text: desc }),
+          icon('chevronDown'),
         ),
       ),
+      // Before the switch, so Tab goes from the line that opens it into it.
+      atDraft ? thresholdsPop(others, popMove) : null,
       h(
         'button',
         {
@@ -1411,7 +1564,7 @@
           style: knob,
           role: 'switch',
           'aria-checked': String(on),
-          'aria-label': 'Auto-switch when the account in use hits its usage limit',
+          'aria-label': 'Auto-switch to the next account at a threshold or a usage limit',
           'data-key': 'auto',
           onClick: (e) => {
             /** @type {HTMLElement} */ (e.currentTarget).setAttribute('aria-checked', String(!on));
@@ -1421,6 +1574,377 @@
         h('span', { class: 'knob' }),
       ),
     );
+  }
+
+  // ------------------------------------------------------------------ auto-switch thresholds
+
+  /** Some window has a threshold under 100%: auto-switch can move on before the usage limit. @param {SwitchAt} at */
+  const switchesEarly = (at) => at.five_hour < 100 || at.seven_day < 100;
+
+  /** "Switch at 5h 95% · 7d 90%", "Switch at the usage limit", or with auto-switch off, that it asks first. @param {boolean} on */
+  function atDesc(on) {
+    const at = thresholds();
+    if (!on) return 'Off · asks before switching';
+    return switchesEarly(at) ? `Switch at 5h ${at.five_hour}% · 7d ${at.seven_day}%` : 'Switch at the usage limit';
+  }
+
+  /** How far along its track a slider from 50% to 100% is (one under 50% sits at its start). @param {number} p */
+  const rangeFill = (p) => (Math.min(100, Math.max(50, p)) - 50) * 2;
+
+  /** @param {SwitchAt} at */
+  const isDefaultAt = (at) => at.five_hour === AT_DEFAULT.five_hour && at.seven_day === AT_DEFAULT.seven_day;
+
+  /** "100%", or "95% / 90%" where the windows differ. @param {SwitchAt} at */
+  const atPair = (at) => (at.five_hour === at.seven_day ? `${at.five_hour}%` : `${at.five_hour}% / ${at.seven_day}%`);
+
+  /** What a slider is called. @param {'five_hour'|'seven_day'} key */
+  const atLabel = (key) => AT_WINDOWS.find(([k]) => k === key)?.[1] || '';
+
+  /** Under the sliders: how the thresholds work, and how many other accounts could take over now. @param {Card[]} others */
+  function atNote(others) {
+    const ready = others.filter((a) => a.health === 'ready' && !overOf(a)).length;
+    const how = switchesEarly(thresholds())
+      ? 'Whichever comes first. Accounts already past a threshold are skipped. 100% waits for the usage limit.'
+      : 'At 100%, auto-switch waits for the usage limit.';
+    return `${how} ${state?.autoSwitch ? `${takeOver(ready, others.length)}.` : 'Auto-switch is off.'}`;
+  }
+
+  /** A whole percent from 1 to 100 as typed ("85", "85%"), as parseSwitchAt in core.ts reads it; undefined otherwise. @param {string} text */
+  function typedPercent(text) {
+    const m = /^(\d{1,3})\s*%?$/.exec(text.trim());
+    const p = m ? Number(m[1]) : NaN;
+    return p >= 1 && p <= 100 ? p : undefined;
+  }
+
+  /**
+   * The auto-switch thresholds, under Auto-switch: a slider for the 5-hour and one for the weekly usage, from 50% to
+   * 100% by ones, so the thumb follows the pointer. They are saved as the popup closes (Done, Escape, a click outside it).
+   * @param {Card[]} others @param {Record<string, string> | null} mv the popup pops while it opens
+   */
+  function thresholdsPop(others, mv) {
+    const at = /** @type {SwitchAt} */ (atDraft);
+    return h(
+      'div',
+      { class: `at-pop${mv ? ' in' : ''}`, style: mv, role: 'dialog', 'aria-label': 'Auto-switch thresholds', onKeydown: atKey, onFocusout: atFocusOut },
+      h('div', { class: 'at-pop-title', text: 'Switch to the next account when' }),
+      AT_WINDOWS.map(([key, label]) =>
+        h(
+          'div',
+          { class: 'at-row' },
+          h(
+            'div',
+            { class: 'at-row-head' },
+            h('label', { class: 'at-label', for: `at-${key}`, text: label }),
+            atTyping?.key === key ? atInput(key) : atValue(key, at[key]),
+          ),
+          h('input', {
+            class: 'at-range',
+            id: `at-${key}`,
+            type: 'range',
+            min: '50',
+            max: '100',
+            step: '1',
+            value: String(at[key]),
+            'data-key': `at:${key}`,
+            'aria-valuetext': `${at[key]} percent`,
+            style: { '--to': `${rangeFill(at[key])}%` },
+            onPointerdown: () => (sliding = true),
+            onInput: (/** @type {Event} */ e) => setDraft(key, Number(/** @type {HTMLInputElement} */ (e.currentTarget).value)),
+            // Let go, or moved with the keys: the hero's bars and the rows follow.
+            onChange: () => render(),
+          }),
+        ),
+      ),
+      h('div', { class: 'at-note', 'data-key': 'at-note', text: atNote(others) }),
+      h(
+        'div',
+        { class: 'at-actions' },
+        h(
+          'button',
+          { class: 'btn secondary small', 'data-key': 'at-reset', disabled: isDefaultAt(at), onClick: resetAt },
+          `Reset to ${atPair(AT_DEFAULT)}`,
+        ),
+        h('button', { class: 'btn primary small', 'data-key': 'at-done', onClick: () => closeAt() }, 'Done'),
+      ),
+    );
+  }
+
+  /**
+   * A slider moved: its figure, its track and the line under Auto-switch follow at once, in place, as a redraw would drop
+   * the slider being dragged.
+   * @param {'five_hour'|'seven_day'} key @param {number} p
+   */
+  function setDraft(key, p) {
+    if (!atDraft || !Number.isFinite(p)) return;
+    atDraft = { ...atDraft, [key]: p };
+    const value = app.querySelector(`[data-key="at-value:${key}"]`);
+    if (value?.firstChild) value.firstChild.textContent = String(p);
+    value?.setAttribute('aria-label', atValueName(key, p));
+    const range = /** @type {HTMLElement | null} */ (app.querySelector(`[data-key="at:${key}"]`));
+    range?.style.setProperty('--to', `${rangeFill(p)}%`);
+    range?.setAttribute('aria-valuetext', `${p} percent`);
+    const desc = atDesc(!!state?.autoSwitch);
+    moves.set('auto-desc', { value: desc, at: -Infinity }); // no fade-in at the next redraw: it changed under the finger
+    const line = app.querySelector('.at-pick .auto-desc');
+    if (line) line.textContent = desc;
+    app.querySelector('[data-key="at-pick"]')?.setAttribute('aria-label', `Auto-switch thresholds. ${desc}`);
+    const reset = /** @type {HTMLButtonElement | null} */ (app.querySelector('[data-key="at-reset"]'));
+    if (reset) reset.disabled = isDefaultAt(atDraft);
+    // The mark across the hero's bar follows the thumb (one that 100% took away comes back with the next redraw).
+    for (const m of /** @type {NodeListOf<HTMLElement>} */ (app.querySelectorAll(`.bar-at[data-win="${key}"]`))) {
+      m.style.setProperty('--at', `${p}%`);
+      m.title = `Auto-switch at ${p}%`;
+      m.hidden = p >= 100;
+    }
+  }
+
+  /** What a screen reader says for a slider's figure. @param {'five_hour'|'seven_day'} key @param {number} p */
+  const atValueName = (key, p) => `${atLabel(key)} ${p}%. Type a percent`;
+
+  /**
+   * A slider's figure. A click turns it into a box to type the percent in: any whole percent from 1 to 100, where the
+   * slider starts at 50%.
+   * @param {'five_hour'|'seven_day'} key @param {number} p
+   */
+  function atValue(key, p) {
+    return h(
+      'button',
+      { class: 'at-value', 'data-key': `at-value:${key}`, title: 'Click to type a percent', 'aria-label': atValueName(key, p), onClick: () => startTyping(key) },
+      String(p),
+      h('span', { class: 'at-unit', text: '%' }),
+    );
+  }
+
+  /**
+   * The box a percent is typed in, where its figure was. Enter sets it, Escape keeps the figure as it was, leaving the
+   * box sets it; something other than a whole percent from 1 to 100 is marked, and kept out.
+   * @param {'five_hour'|'seven_day'} key
+   */
+  function atInput(key) {
+    const text = atTyping?.text ?? '';
+    const bad = !!text.trim() && typedPercent(text) === undefined;
+    return h(
+      'span',
+      {
+        class: `at-value typing${bad ? ' invalid' : ''}`,
+        // A press on its % puts the caret in the box rather than taking the focus out of it.
+        onMousedown: (/** @type {MouseEvent} */ e) => {
+          const input = /** @type {HTMLElement} */ (e.currentTarget).querySelector('input');
+          if (e.target === input) return;
+          e.preventDefault();
+          input?.focus();
+        },
+      },
+      h('input', {
+        class: 'at-input',
+        type: 'text',
+        inputmode: 'numeric',
+        maxlength: '4',
+        spellcheck: 'false',
+        autocomplete: 'off',
+        value: text,
+        'data-key': `at-type:${key}`,
+        title: 'A whole percent from 1 to 100. Enter sets it, Escape cancels.',
+        'aria-label': `${atLabel(key)}, in percent from 1 to 100. Enter sets it, Escape cancels.`,
+        'aria-invalid': bad ? 'true' : undefined,
+        onInput: (/** @type {Event} */ e) => {
+          if (!atTyping) return;
+          const input = /** @type {HTMLInputElement} */ (e.currentTarget);
+          atTyping.text = input.value;
+          // Marked in place: a redraw would move the caret.
+          const wrong = !!input.value.trim() && typedPercent(input.value) === undefined;
+          input.parentElement?.classList.toggle('invalid', wrong);
+          if (wrong) input.setAttribute('aria-invalid', 'true');
+          else input.removeAttribute('aria-invalid');
+        },
+        onKeydown: (/** @type {KeyboardEvent} */ e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            endTyping(true, true);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation(); // Escape again closes the popup
+            endTyping(false, true);
+          }
+        },
+        onBlur: () => {
+          if (!rendering) endTyping(true, false);
+        },
+      }),
+      h('span', { class: 'at-unit', text: '%' }),
+    );
+  }
+
+  /** Turns a slider's figure into the box to type its percent in, holding the percent, selected. @param {'five_hour'|'seven_day'} key */
+  function startTyping(key) {
+    if (!atDraft) return;
+    atTyping = { key, text: String(atDraft[key]) };
+    render();
+    const input = /** @type {HTMLInputElement | null} */ (app.querySelector(`[data-key="at-type:${key}"]`));
+    input?.focus();
+    input?.select();
+  }
+
+  /**
+   * Ends typing a percent. save sets what is typed, if it is a whole percent from 1 to 100: Enter on something else keeps
+   * the box open, marked. refocus (Enter, Escape) redraws, with focus on the figure, as the hero's bars and the rows follow
+   * the percent. Otherwise focus is moving on: the figure comes back in place once it has left the box (the popup's
+   * focusout still learns where it went), and the click that moved it still lands.
+   * @param {boolean} save @param {boolean} refocus
+   */
+  function endTyping(save, refocus) {
+    const t = atTyping;
+    if (!t || !atDraft) return;
+    const p = typedPercent(t.text);
+    if (save && refocus && p === undefined && t.text.trim()) {
+      const input = app.querySelector(`[data-key="at-type:${t.key}"]`);
+      input?.parentElement?.classList.add('invalid');
+      input?.setAttribute('aria-invalid', 'true');
+      return;
+    }
+    atTyping = null;
+    if (save && p !== undefined) {
+      const range = /** @type {HTMLInputElement | null} */ (app.querySelector(`[data-key="at:${t.key}"]`));
+      if (range) range.value = String(p);
+      setDraft(t.key, p);
+    }
+    if (refocus) {
+      render();
+      focusKey(`at-value:${t.key}`);
+      return;
+    }
+    setTimeout(() => {
+      const box = app.querySelector(`[data-key="at-type:${t.key}"]`)?.parentElement;
+      if (box && !atTyping && atDraft) box.replaceWith(atValue(t.key, atDraft[t.key]));
+    });
+  }
+
+  function resetAt() {
+    if (!atDraft) return;
+    atTyping = null;
+    atDraft = { ...AT_DEFAULT };
+    render();
+    // Reset is disabled now: Done takes the focus.
+    if (!app.contains(document.activeElement)) focusKey('at-done');
+  }
+
+  /** Saves the thresholds the sliders have, with a percent being typed (as leaving its box would set it), if they changed. */
+  function saveAt() {
+    if (atTyping && atDraft) {
+      const p = typedPercent(atTyping.text);
+      if (p !== undefined) atDraft = { ...atDraft, [atTyping.key]: p };
+    }
+    atTyping = null;
+    const d = atDraft;
+    const s = state;
+    if (!d || !s) return;
+    const was = s.switchAt || AT_DEFAULT;
+    if (d.five_hour === was.five_hour && d.seven_day === was.seven_day) return;
+    s.switchAt = { ...d }; // shown at once; the extension confirms with the next state
+    vscode.setState(s);
+    vscode.postMessage({ type: 'switchAt', five_hour: d.five_hour, seven_day: d.seven_day });
+  }
+
+  function openAt() {
+    tgMenu = false;
+    tgAskRemove = null;
+    atTyping = null;
+    atDraft = { ...thresholds() };
+    render();
+    focusKey('at:five_hour');
+  }
+
+  /** Saves the thresholds and closes the popup. @param {boolean} [refocus] focus goes back to the line that opens it */
+  function closeAt(refocus = true) {
+    if (!atDraft) return;
+    saveAt();
+    atDraft = null;
+    render();
+    if (refocus) focusKey('at-pick');
+  }
+
+  /** Saves and closes on a press outside the popup, without a redraw that would swallow the click: the popup fades out. */
+  function dropAt() {
+    if (!atDraft) return;
+    saveAt();
+    atDraft = null;
+    sliding = false;
+    const was = pin(app.querySelector('.at-pop'));
+    if (was) {
+      was.el.remove();
+      fadeOut(was.el, was.place);
+    }
+    const pick = app.querySelector('[data-key="at-pick"]');
+    pick?.setAttribute('aria-expanded', 'false');
+    moved('at-pop', false);
+    pick?.classList.add('turn');
+    /** @type {HTMLElement | null} */ (pick)?.style.setProperty('--t', '0ms');
+  }
+
+  /** Escape closes the popup. @param {KeyboardEvent} e */
+  function atKey(e) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeAt();
+  }
+
+  /**
+   * Tab out of the popup saves and closes it. Focus leaving the view is the window's blur, and a click outside is the
+   * press handler's: each closes it there.
+   * @param {FocusEvent} e
+   */
+  function atFocusOut(e) {
+    if (rendering) return;
+    const to = /** @type {Node | null} */ (e.relatedTarget);
+    if (!to || /** @type {HTMLElement} */ (e.currentTarget).contains(to) || (to instanceof Element && to.closest('[data-key="at-pick"]'))) return;
+    dropAt();
+  }
+
+  /** A slider let go: a state that came while it was dragged is drawn now. */
+  function endSlide() {
+    if (!sliding) return;
+    sliding = false;
+    if (renderLater) {
+      renderLater = false;
+      render();
+    }
+  }
+
+  // ------------------------------------------------------------------ the last automatic switch
+
+  /**
+   * After an automatic switch: which account is in use now, and why the one before was left, until it is dismissed or
+   * another switch is made. It sits above the footer, or at the bottom of the view while the list scrolls under it.
+   * @param {SwitchNote} n @param {Record<string, string> | null} mv it rises while it comes in
+   */
+  function switchedNote(n, mv) {
+    const p = n.percent !== undefined ? Math.round(n.percent) : null;
+    const when = n.resetsAt ? ` · resets ${clock(n.resetsAt)}` : '';
+    const body = n.why === 'early' && p !== null ? `${n.from} at ${p}%${when}` : n.why === 'limit' ? `${n.from} hit its ${n.limit || 'usage limit'}${when}` : `${n.from}${when}`;
+    const title =
+      `Switched to ${n.to} at ${clock(n.at)}. ` +
+      (n.why === 'early' && p !== null
+        ? `${n.from} had used ${p}% of its ${(n.windowLabel || 'plan').toLowerCase()} usage, past its auto-switch threshold.`
+        : n.why === 'limit'
+          ? `${n.from} hit its ${n.limit || 'usage limit'}.`
+          : '');
+    return h(
+      'div',
+      { class: `switched${mv ? ' in' : ''}`, style: mv, role: 'status', title },
+      h('span', { class: 'switched-icon', 'aria-hidden': 'true' }, icon('swap')),
+      h('div', { class: 'switched-text' }, h('div', { class: 'switched-title', text: `Switched to ${n.to}` }), h('div', { class: 'switched-body', text: body })),
+      h('button', { class: 'icon-btn switched-close', 'data-key': 'switched-close', title: 'Dismiss', 'aria-label': 'Dismiss', onClick: dismissSwitched }, icon('close')),
+    );
+  }
+
+  function dismissSwitched() {
+    if (!state?.switched) return;
+    state.switched = null; // gone at once; the extension confirms with the next state
+    vscode.setState(state);
+    vscode.postMessage({ type: 'dismissSwitched' });
+    render();
+    focusKey('add');
   }
 
   /** "Accounts 5 · Drag to reorder". Refresh usage is in the view's title bar. @param {State} s */
@@ -1946,11 +2470,16 @@
     if (menu && !menu.contains(target) && !menuToggle?.contains(target)) closeMenu(null);
     // The bot menu too; the Telegram row's own buttons open and close it with their click.
     if (tgMenu && !(target instanceof Element && target.closest('.tg-menu, [data-key="tg-pick"], [data-key="tg-fix"]'))) dropTgMenu();
+    // The thresholds popup too, saving them; the line under Auto-switch opens and closes it with its click.
+    if (atDraft && !(target instanceof Element && target.closest('.at-pop, [data-key="at-pick"]'))) dropAt();
   });
   window.addEventListener('blur', () => {
     closeMenu(null);
     dropTgMenu();
+    dropAt();
   });
+  window.addEventListener('pointerup', endSlide);
+  window.addEventListener('pointercancel', endSlide);
   window.addEventListener('resize', () => closeMenu(null));
 
   // ------------------------------------------------------------------ keyboard on cards
@@ -1998,13 +2527,15 @@
     const left = {
       overlay: /** @type {HTMLElement | null} */ (app.querySelector('.overlay')),
       menu: pin(app.querySelector('.tg-menu')),
+      atPop: pin(app.querySelector('.at-pop')),
+      note: pin(app.querySelector('.switched')),
       prep: /** @type {HTMLElement | null} */ (app.querySelector('.tg-prep')),
       dialogHeight: app.querySelector('.dialog')?.getBoundingClientRect().height,
     };
     const active = document.activeElement;
     const focused = /** @type {HTMLElement | null} */ (active)?.getAttribute?.('data-key');
     // A text box being typed in keeps its caret across the redraw.
-    const caret = active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null;
+    const caret = active instanceof HTMLInputElement && active.selectionStart !== null ? [active.selectionStart, active.selectionEnd] : null; // a slider has none
     const s = state;
     if (!s) {
       app.replaceChildren();
@@ -2027,6 +2558,11 @@
       clearTimeout(tgSwitchTimer);
     }
     if (!bots.length || su) tgMenu = false;
+    // The thresholds popup goes, saved, when set-up's popup comes over the view, or the account in use goes with the list.
+    if (atDraft && (su || !s.accounts.length)) {
+      saveAt();
+      atDraft = null;
+    }
     if (!tgMenu || !bots.some((b) => b.id === tgAskRemove)) tgAskRemove = null;
     // Set-up opens in a popup over the view: what had focus gets it back when the popup closes.
     if (su && tgReturn === null) tgReturn = focused || '';
@@ -2035,7 +2571,11 @@
       parts.push(s.signIn ? signInView(s.signIn) : emptyState(), footer(s));
     } else {
       if (s.signIn) parts.push(signInBanner(s.signIn));
-      parts.push(hero(s), sectionHead(s), accountList(s), addCard(), footer(s));
+      parts.push(hero(s), sectionHead(s), accountList(s), addCard());
+      // Keyed on every redraw, so it rises when it comes after the view loaded.
+      const noteMove = moving('switched', s.switched?.at ?? null, 240);
+      if (s.switched) parts.push(switchedNote(s.switched, noteMove));
+      parts.push(footer(s));
     }
     // The popup pops as it opens; its content fades in, and its height follows, when set-up moves to another step.
     const open = moving('dialog', !!su, 260);
@@ -2078,10 +2618,12 @@
     }
     const anchor = addOpen?.key ? /** @type {HTMLElement | null} */ (document.querySelector(`[data-key="${CSS.escape(addOpen.key)}"]`)) : null;
     if (addOpen && anchor) openAddMenu(anchor, addOpen.paste, Math.max(0, addOpen.at), true);
-    // What this redraw took away fades out: the popup over the view, the bot menu where it was, the box of what this
-    // computer lacks under the Telegram row (closing up).
+    // What this redraw took away fades out: the popup over the view, the bot menu and the thresholds popup where they
+    // were, the note of the last automatic switch, the box of what this computer lacks under the Telegram row (closing up).
     if (left.overlay && !su) fadeOut(left.overlay, (x) => document.body.append(x));
     if (left.menu && !app.querySelector('.tg-menu')) fadeOut(left.menu.el, left.menu.place);
+    if (left.atPop && !app.querySelector('.at-pop')) fadeOut(left.atPop.el, left.atPop.place);
+    if (left.note && !app.querySelector('.switched')) fadeOut(left.note.el, left.note.place);
     const row = app.querySelector('.auto.tg');
     if (left.prep && row && !app.querySelector('.tg-prep')) fadeOut(left.prep, (x) => row.after(x));
     const dlg = /** @type {HTMLElement | null} */ (app.querySelector('.dialog'));
@@ -2121,7 +2663,8 @@
     if (m && m.type === 'state') {
       state = m.state;
       vscode.setState(state);
-      render();
+      if (sliding) renderLater = true;
+      else render();
     } else if (m && m.type === 'telegramPaste' && typeof m.text === 'string') {
       tgToken = m.text;
       tgBadToken = false;

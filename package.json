@@ -85,6 +85,12 @@
         "icon": "$(sync)"
       },
       {
+        "command": "claudeAccounts.setSwitchThresholds",
+        "title": "Auto-Switch Thresholds…",
+        "category": "Claude Accounts",
+        "icon": "$(dashboard)"
+      },
+      {
         "command": "claudeAccounts.pick",
         "title": "Pick Account in Use…",
         "category": "Claude Accounts",
@@ -317,12 +323,27 @@
           "default": true,
           "description": "When the account in use hits a usage limit, switch to the next enabled account that has usage left. Toggle it from the Auto-switch switch in the Accounts view or from the status bar menu."
         },
+        "claudeAccounts.switchAt5HourPercent": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 1,
+          "maximum": 100,
+          "markdownDescription": "Auto-switch threshold for the 5-hour usage: once the account in use has used this percent of it, switch to the next account whose usage, read in the last 30 minutes, is under both thresholds. `100`, the default, waits for the usage limit: no switch before it. Needs auto-switch on. Usage is read about every 10 minutes, so a usage limit can still come first: then it switches as usual. Also set from the line under **Auto-switch** in the Accounts view."
+        },
+        "claudeAccounts.switchAtWeeklyPercent": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 1,
+          "maximum": 100,
+          "markdownDescription": "Auto-switch threshold for the weekly usage, as `#claudeAccounts.switchAt5HourPercent#` is for the 5-hour usage: whichever is reached first switches. `100`, the default, waits for the usage limit."
+        },
         "claudeAccounts.switchAtPercent": {
           "type": "number",
           "default": 0,
           "minimum": 0,
           "maximum": 100,
-          "markdownDescription": "Switch before the account in use runs out: once it has used this percent of its 5-hour or weekly usage, switch to the next account whose usage, read in the last 30 minutes, is under it. `0` turns this off. Needs auto-switch on. Usage is read about every 10 minutes, so a usage limit can still come first: then it switches as usual. An account you pick yourself while it is already past this percent is kept until those windows reset."
+          "markdownDeprecationMessage": "Use `#claudeAccounts.switchAt5HourPercent#` and `#claudeAccounts.switchAtWeeklyPercent#`. While neither is set, this percent still counts for both.",
+          "markdownDescription": "Replaced by `#claudeAccounts.switchAt5HourPercent#` and `#claudeAccounts.switchAtWeeklyPercent#`: one percent of the 5-hour or weekly usage for both. Still read while neither of those is set; `0` leaves them at their defaults (the usage limit)."
         },
         "claudeAccounts.switchOnAuthError": {
           "type": "boolean",

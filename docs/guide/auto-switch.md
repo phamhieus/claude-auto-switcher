@@ -8,7 +8,7 @@ When the account in use runs out of usage, the extension moves to the next ready
 | --- | --- |
 | The account hits its 5-hour or weekly limit | `claudeAccounts.autoSwitch` |
 | Claude Code rejects the account's token | `claudeAccounts.switchOnAuthError` |
-| The account reaches a percent of its usage you choose | `claudeAccounts.switchAtPercent` (off by default) |
+| The account reaches an auto-switch threshold you set: a percent of its 5-hour or weekly usage (none by default: both at 100%) | `claudeAccounts.switchAt5HourPercent`, `claudeAccounts.switchAtWeeklyPercent` |
 
 The extension notices a limit by reading Claude Code's transcripts: when a chat reports a limit, that account is marked out of usage until its reset time. If the reset time is unknown, it stays marked for an hour (`claudeAccounts.fallbackCooldownMinutes`).
 
@@ -16,7 +16,25 @@ The extension notices a limit by reading Claude Code's transcripts: when a chat 
 
 The next **ready** account in the list, from top to bottom. It skips accounts that are out of usage, have a rejected token, or are disabled. Drag the rows to change the order.
 
-With `claudeAccounts.switchAtPercent` set, it picks the next account whose usage, read in the last 30 minutes, is under that percent.
+When the account in use reaches a threshold, it picks the next account whose usage, read in the last 30 minutes, is under both thresholds. Accounts past one are skipped; their row says **Over 95% · resets 14:00**.
+
+## Auto-switch thresholds
+
+Auto-switch can move on before the account in use hits its limit: at a percent of its 5-hour usage or of its weekly usage, whichever comes first. By default both are 100%, so it waits for the usage limit. To switch earlier:
+
+1. Under **Auto-switch** in the view, click the line that says **Switch at the usage limit**.
+2. Drag **5-hour usage reaches** and **Weekly usage reaches**, from 50% to 100%. Or click a slider's figure and type any whole percent from 1 to 100: **Enter** sets it, **Escape** cancels. 100% waits for the usage limit.
+3. Click **Done**. **Reset to 100%** puts back the defaults.
+
+While auto-switch is on, a mark across each usage bar of the account in use shows its threshold, if it is under 100%. After a switch, a note above the footer says **Switched to …** and why.
+
+You can also set them with **Auto-Switch Thresholds…** in the status bar menu or the Command Palette (any whole number from 1 to 100), or with `claudeAccounts.switchAt5HourPercent` and `claudeAccounts.switchAtWeeklyPercent` in Settings. The older `claudeAccounts.switchAtPercent` still counts for both while neither is set.
+
+Good to know:
+
+- Usage is read about every 10 minutes, so the limit can still come first. Then it switches as usual.
+- Only a focused VS Code window reads usage and switches at a threshold. While no VS Code window has focus, it waits for the limit.
+- If no other account has a recent reading under the thresholds, it stays and **Log** says so.
 
 ## Switching back
 
@@ -53,7 +71,7 @@ Prefer another way? Set `claudeAccounts.afterSwitch`:
 - Click the status bar item and pick an account.
 - `Ctrl+Alt+]` for the next account, `Ctrl+Alt+[` for the previous one.
 
-Hand switches reload open chats the same way. If you pick an account that is past `switchAtPercent`, it is kept until its usage windows reset.
+Hand switches reload open chats the same way. If you pick an account that is past an auto-switch threshold, it is kept until its usage windows reset.
 
 ## Turning it off
 

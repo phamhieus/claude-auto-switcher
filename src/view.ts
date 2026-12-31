@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
-import { Account, formatTime, health, Health, isLimited, Limit, limitLabel, limitWindowMs, loginCanMove, usageLabel, UsageWindow } from './core';
+import { Account, formatTime, health, Health, isLimited, Limit, limitLabel, limitWindowMs, loginCanMove, SwitchAt, usageLabel, UsageWindow } from './core';
 import type { TelegramView } from './telegram';
 import type { UsageVia } from './throttle';
 
@@ -38,6 +38,10 @@ export interface ViewState {
   currentId: string | undefined;
   now: number;
   autoSwitch: boolean;
+  /** The auto-switch thresholds: auto-switch moves on at this percent of the 5-hour or the weekly usage. */
+  switchAt: SwitchAt;
+  /** The last automatic switch, until it is dismissed, another switch is made, or the window it was about resets. */
+  switched?: SwitchNote;
   signIn?: SignInState;
   usage: Record<string, UsageEntry>;
   usageLoading: boolean;
@@ -62,6 +66,22 @@ export interface ViewState {
   loginPlan?: string;
   /** The Telegram bot and its Claude session. */
   telegram?: TelegramView;
+}
+
+/** An automatic switch, as the view tells of it: "Switched to Personal. Work at 96% · resets 14:00". */
+export interface SwitchNote {
+  /** The names of the account switched away from and of the one switched to. */
+  from: string;
+  to: string;
+  /** early: the account switched away from reached an auto-switch threshold; limit: it hit a usage limit. */
+  why: 'early' | 'limit';
+  /** The usage window it was on (five_hour, seven_day…), how much of it was used, and when it resets: where known. */
+  window?: string;
+  percent?: number;
+  resetsAt?: number;
+  /** The usage limit hit ("5-hour limit"), when why is limit. */
+  limit?: string;
+  at: number;
 }
 
 /** The usage windows still current: a window whose reset time has passed is back at 0%. */
@@ -165,6 +185,10 @@ export type ViewMessage =
   /** Renaming in place ended, with or without a new name. */
   | { type: 'renameEnd'; id: string }
   | { type: 'signIn'; action: 'open' | 'copy' | 'cancel' }
+  /** The thresholds set in the view's Auto-switch thresholds popup. */
+  | { type: 'switchAt'; five_hour?: number; seven_day?: number }
+  /** The note of the last automatic switch was dismissed. */
+  | { type: 'dismissSwitched' }
   /** The Telegram row, its bot menu and set-up popups: a TelegramAction, or 'paste' for the token box. */
   | { type: 'telegram'; action: string; token?: string; id?: string };
 
@@ -209,7 +233,7 @@ export class AccountsView implements vscode.WebviewViewProvider {
     private readonly extensionUri: vscode.Uri,
     private readonly state: () => ViewState,
     /** Messages that are not plain commands: reordering, renaming in place and the sign-in banner. */
-    private readonly onMessage: (m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' } | { type: 'renameEnd' }>) => void,
+    private readonly onMessage: (m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' } | { type: 'renameEnd' } | { type: 'switchAt' }>) => void,
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -275,6 +299,10 @@ export class AccountsView implements vscode.WebviewViewProvider {
     const payload = {
       accounts: s.accounts.map((a) => card(a, s)),
       autoSwitch: s.autoSwitch,
+      switchAt: s.switchAt,
+      switched: s.switched
+        ? { ...s.switched, windowLabel: s.switched.window ? usageLabel(s.switched.window) : null }
+        : null,
       signIn: s.signIn ?? null,
       usageLoading: s.usageLoading,
       using: s.using,
@@ -333,6 +361,15 @@ export class AccountsView implements vscode.WebviewViewProvider {
         return;
       case 'signIn':
         if (m.action === 'open' || m.action === 'copy' || m.action === 'cancel') this.onMessage(m);
+        return;
+      case 'switchAt': {
+        const ok = (p: unknown): p is number => typeof p === 'number' && Number.isInteger(p) && p >= 1 && p <= 100;
+        const arg = { five_hour: ok(m.five_hour) ? m.five_hour : undefined, seven_day: ok(m.seven_day) ? m.seven_day : undefined };
+        if (arg.five_hour !== undefined || arg.seven_day !== undefined) void vscode.commands.executeCommand('claudeAccounts.setSwitchThresholds', arg);
+        return;
+      }
+      case 'dismissSwitched':
+        this.onMessage(m);
         return;
       case 'telegram':
         if (typeof m.action === 'string') {

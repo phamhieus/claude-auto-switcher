@@ -29,16 +29,22 @@ import {
   normalizeToken,
   oldUsageLogins,
   overUntil,
+  overWindow,
   parseLoginInfo,
+  parseSwitchAt,
   pickBeforeLimit,
   pickNext,
-  PLAN_WINDOWS,
   readEnvVar,
   readTokenFromEnvVars,
   sameName,
   sameQuota,
   SESSIONS_SCOPE,
   StoredLogin,
+  SwitchAt,
+  SWITCH_AT_DEFAULT,
+  switchAtFrom,
+  switchAtShort,
+  switchAtWords,
   TranscriptEvent,
   usageLabel,
   withoutToken,
@@ -56,7 +62,7 @@ import { TELEGRAM_ACTIONS, TelegramAction, TelegramChannel } from './telegram';
 import { AccountMark, accountsKeyboard, accountsNamed, BotCommand, ReplyKeyboard } from './telegramSetup';
 import { TerminalToken } from './terminalEnv';
 import { fetchLoginUsage, fetchUsage, loginStatus, logout, readStoredLogin, signInWithRefreshToken, UsageResult } from './usage';
-import { AccountsView, describe, liveWindows, SignInState, UsageEntry, usageSummary, Using, ViewMessage, ViewState } from './view';
+import { AccountsView, describe, liveWindows, SignInState, SwitchNote, UsageEntry, usageSummary, Using, ViewMessage, ViewState } from './view';
 import { TranscriptWatcher } from './watcher';
 
 const CLAUDE_SECTION = 'claudeCode';
@@ -108,10 +114,20 @@ const LOGIN_TRUSTED_MS = 15 * 60 * 1000;
 /** How many usage checks run at once. Each one is a claude process for a few seconds. */
 const USAGE_PARALLEL = 4;
 /**
- * An account picked by hand while already at claudeAccounts.switchAtPercent, and until when the windows over it last:
+ * An account picked by hand while already at an auto-switch threshold, and until when the windows over it last:
  * a switch before the limit does not undo that choice before then.
  */
 const HAND_PICK_KEY = 'claudeAccounts.handPick';
+/** The settings of the auto-switch thresholds, one per plan window (see switchAtFrom). */
+const SWITCH_AT_SETTINGS: Readonly<Record<keyof SwitchAt, string>> = { five_hour: 'switchAt5HourPercent', seven_day: 'switchAtWeeklyPercent' };
+/** The single percent for both windows of 0.5.12 and before: still read while the two above are not set. */
+const SWITCH_AT_LEGACY = 'switchAtPercent';
+const SWITCH_AT_KEYS = [...Object.values(SWITCH_AT_SETTINGS), SWITCH_AT_LEGACY];
+/**
+ * The last automatic switch (SwitchNote), with toId, the account it went to (none: Claude Code's login with no account
+ * linked). Kept in globalState: by default every switch restarts the extensions, and the note must outlive that.
+ */
+const SWITCH_NOTE_KEY = 'claudeAccounts.switchNote';
 /** When a window last asked about logins saved by 0.5.3 or 0.5.4 (see askAboutOldLogins): all windows ask once a day. */
 const OLD_LOGINS_ASKED_KEY = 'claudeAccounts.oldLoginsAskedAt';
 const OLD_LOGINS_ASK_GAP_MS = 24 * 3600_000;
@@ -270,7 +286,7 @@ class Controller implements vscode.Disposable {
         }
         if (e.affectsConfiguration('claudeAccounts.projectsDir')) this.startWatcher();
         if (e.affectsConfiguration('claudeAccounts.useInTerminals')) this.syncTerminal();
-        if (e.affectsConfiguration('claudeAccounts.autoSwitch') || e.affectsConfiguration('claudeAccounts.switchAtPercent')) {
+        if (e.affectsConfiguration('claudeAccounts.autoSwitch') || SWITCH_AT_KEYS.some((k) => e.affectsConfiguration(`claudeAccounts.${k}`))) {
           this.syncAutoSwitchContext();
           this.render();
           void this.switchBeforeLimit();
@@ -322,6 +338,8 @@ class Controller implements vscode.Disposable {
       currentId: this.currentId,
       now: Date.now(),
       autoSwitch: this.autoSwitchOn(),
+      switchAt: this.switchAt(),
+      switched: this.switchNote(),
       signIn: this.signIn?.state,
       usage: this.usageEntries(),
       usageLoading: this.usageChecking.size > 0,
@@ -585,6 +603,85 @@ class Controller implements vscode.Disposable {
     this.log.info(on ? 'Auto-switch on usage limits turned on.' : 'Auto-switch on usage limits turned off.');
   }
 
+  /**
+   * Sets the auto-switch thresholds given (see SwitchAt), each where its setting is defined (workspace or user); one
+   * back at its default is taken out of the user settings rather than written there. The old single percent
+   * (claudeAccounts.switchAtPercent) is taken out too, so it no longer stands in for a threshold: while it is set, both
+   * thresholds are written as they are now. The configuration listener then redraws, and switches at once if the account
+   * in use is past a new threshold.
+   */
+  private async setSwitchAt(next: Partial<SwitchAt>): Promise<void> {
+    const cfg = this.cfg();
+    const was = this.switchAt();
+    const legacy = cfg.inspect<number>(SWITCH_AT_LEGACY);
+    const legacySet = legacy?.globalValue !== undefined || legacy?.workspaceValue !== undefined;
+    const keys = Object.keys(SWITCH_AT_SETTINGS) as (keyof SwitchAt)[];
+    const at: SwitchAt = { ...was };
+    for (const key of keys) {
+      const v = next[key];
+      if (typeof v === 'number' && Number.isFinite(v)) at[key] = Math.min(100, Math.max(1, Math.round(v)));
+    }
+    for (const key of keys) {
+      if (at[key] === was[key] && !legacySet) continue;
+      const name = SWITCH_AT_SETTINGS[key];
+      const inspect = cfg.inspect<number>(name);
+      const inWorkspace = inspect?.workspaceValue !== undefined;
+      const value = !inWorkspace && at[key] === SWITCH_AT_DEFAULT[key] ? undefined : at[key];
+      await cfg.update(name, value, inWorkspace ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+      if (inspect?.workspaceFolderValue !== undefined && inspect.workspaceFolderValue !== at[key]) {
+        void vscode.window.showWarningMessage(`A folder setting for claudeAccounts.${name} still overrides this choice.`);
+      }
+    }
+    if (legacy?.globalValue !== undefined) await cfg.update(SWITCH_AT_LEGACY, undefined, vscode.ConfigurationTarget.Global);
+    if (legacy?.workspaceValue !== undefined) await cfg.update(SWITCH_AT_LEGACY, undefined, vscode.ConfigurationTarget.Workspace);
+    if (at.five_hour !== was.five_hour || at.seven_day !== was.seven_day) {
+      const words = switchAtWords(at);
+      this.log.info(`Auto-switch thresholds: switch at ${words ? `${words}, or at a usage limit` : 'a usage limit'}.`);
+    }
+  }
+
+  /**
+   * Auto-Switch Thresholds: with { five_hour, seven_day } (the view's thresholds popup) sets them; otherwise offers each
+   * window's threshold to change, typed in, and Reset to the defaults.
+   */
+  private async cmdSwitchAt(arg?: unknown): Promise<void> {
+    const a = (arg ?? {}) as Partial<Record<keyof SwitchAt, unknown>>;
+    const keys = Object.keys(SWITCH_AT_SETTINGS) as (keyof SwitchAt)[];
+    const given: Partial<SwitchAt> = {};
+    for (const key of keys) {
+      const v = a[key];
+      if (typeof v === 'number' && Number.isFinite(v)) given[key] = v;
+    }
+    if (Object.keys(given).length) return this.setSwitchAt(given);
+    const now = this.switchAt();
+    const name: Record<keyof SwitchAt, string> = { five_hour: '5-hour usage', seven_day: 'Weekly usage' };
+    const isDefault = keys.every((k) => now[k] === SWITCH_AT_DEFAULT[k]);
+    type Item = vscode.QuickPickItem & { key?: keyof SwitchAt; reset?: boolean };
+    const items: Item[] = keys.map((key) => ({ label: `${name[key]} reaches`, description: `${now[key]}%`, key }));
+    if (!isDefault) {
+      items.push(
+        { label: '', kind: vscode.QuickPickItemKind.Separator },
+        { label: '$(discard) Reset', description: `${switchAtShort(SWITCH_AT_DEFAULT)}`, reset: true },
+      );
+    }
+    const picked = await vscode.window.showQuickPick(items, {
+      title: 'Auto-Switch Thresholds',
+      placeHolder: 'Switch to the next account when… (whichever comes first)',
+    });
+    if (!picked) return;
+    if (picked.reset) return this.setSwitchAt({ ...SWITCH_AT_DEFAULT });
+    const key = picked.key;
+    if (!key) return;
+    const typed = await vscode.window.showInputBox({
+      title: `Auto-Switch Thresholds: ${name[key]}`,
+      prompt: `Switch to the next account once the one in use has used this percent of its ${name[key].toLowerCase()}. 100 waits for the usage limit.`,
+      value: String(now[key]),
+      validateInput: (v) => (parseSwitchAt(v) === undefined ? 'A whole number from 1 to 100.' : undefined),
+    });
+    const p = typed === undefined ? undefined : parseSwitchAt(typed);
+    if (p !== undefined) await this.setSwitchAt({ [key]: p });
+  }
+
   private settingVars(): unknown {
     return vscode.workspace.getConfiguration(CLAUDE_SECTION).get<unknown>(ENV_KEY);
   }
@@ -632,9 +729,9 @@ class Controller implements vscode.Disposable {
       this.status.show();
       return;
     }
-    const at = this.switchAtPercent();
+    const at = s.switchAt;
     const autoNote = s.autoSwitch
-      ? `Auto-switch on limit: on${at ? `, and at ${at}% of the 5-hour or weekly usage` : ''}.`
+      ? `Auto-switch: on, at ${switchAtWords(at) ? `${switchAtWords(at)}, or at a usage limit` : 'a usage limit'}.`
       : 'Auto-switch on limit: OFF.';
     const autoMark = s.autoSwitch ? '' : ' $(sync-ignored)';
     const viaLogin = !current && s.using === 'login';
@@ -664,7 +761,9 @@ class Controller implements vscode.Disposable {
         if (s.loginBlock) md.appendMarkdown(`Out of usage until ${formatTime(s.loginBlock.until, s.now)} (${limitLabel(s.loginBlock.type)}).\n\n`);
       }
       if (brief) {
-        md.appendMarkdown(`${usageLabel(brief.key)}: ${Math.round(brief.percent)}% used${brief.left ? `, resets in ${brief.left}` : ''}\n\n`);
+        md.appendMarkdown(
+          `${usageLabel(brief.key)}: ${Math.round(brief.percent)}% used${brief.left && brief.resetsAt ? `, resets ${formatTime(brief.resetsAt, s.now)} (in ${brief.left})` : ''}\n\n`,
+        );
       }
       for (const a of s.accounts) {
         const usage = usageSummary(s.usage[a.id], s.now);
@@ -678,7 +777,12 @@ class Controller implements vscode.Disposable {
     this.status.show();
   }
 
-  private async onViewMessage(m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' } | { type: 'renameEnd' }>): Promise<void> {
+  private async onViewMessage(m: Exclude<ViewMessage, { type: 'ready' } | { type: 'command' } | { type: 'renameEnd' } | { type: 'switchAt' }>): Promise<void> {
+    if (m.type === 'dismissSwitched') {
+      await this.ctx.globalState.update(SWITCH_NOTE_KEY, undefined);
+      this.render();
+      return;
+    }
     if (m.type === 'move') {
       await this.store.moveTo(m.id, m.to);
       return;
@@ -1567,7 +1671,10 @@ class Controller implements vscode.Disposable {
       }
       const reason = `${who} hit its ${label} (resets ${formatTime(until, now)}). `;
       if (isCurrent && this.autoSwitchOn()) {
-        await this.forLimit(() => this.switchAway(reason));
+        if (await this.forLimit(() => this.switchAway(reason))) {
+          const from = account?.label ?? linked?.label ?? (loginSession ? "Claude Code's login" : 'The account in use');
+          await this.noteAutoSwitch(from, 'limit', { window: ev.limitType, resetsAt: until, limit: label });
+        }
       } else if (isCurrent && news) {
         // Several sessions report the same limit; say it once.
         void vscode.window.showWarningMessage(`${reason}Auto-switch is off.`, 'Switch Account', 'Turn On Auto-Switch').then((pick) => {
@@ -1651,10 +1758,17 @@ class Controller implements vscode.Disposable {
     }
   }
 
-  /** claudeAccounts.switchAtPercent: the percent of the 5-hour or weekly window to switch at, 0 when off. */
-  private switchAtPercent(): number {
-    const p = this.cfg().get<number>('switchAtPercent', 0);
-    return typeof p === 'number' && p > 0 ? Math.min(p, 100) : 0;
+  /**
+   * The auto-switch thresholds (see switchAtFrom): each window's own setting where it is set, else the old single
+   * percent, else the defaults.
+   */
+  private switchAt(): SwitchAt {
+    const cfg = this.cfg();
+    const set = (name: string) => {
+      const i = cfg.inspect<number>(name);
+      return i?.workspaceFolderValue ?? i?.workspaceValue ?? i?.globalValue;
+    };
+    return switchAtFrom(set(SWITCH_AT_SETTINGS.five_hour), set(SWITCH_AT_SETTINGS.seven_day), cfg.get<number>(SWITCH_AT_LEGACY, 0));
   }
 
   /** The account whose usage new sessions spend: the one in use, or on Claude Code's own login the account linked to it. */
@@ -1663,56 +1777,85 @@ class Controller implements vscode.Disposable {
   }
 
   /**
-   * After a switch. byHand: the user chose the account. Such a choice of an account already at switchAtPercent is kept
-   * until the windows over it reset: a switch before the limit does not undo it, a usage limit still does. Any other
-   * switch ends it.
+   * After a switch. byHand: the user chose the account. Such a choice of an account already at an auto-switch threshold
+   * is kept until the windows over it reset: a switch before the limit does not undo it, a usage limit still does. Any
+   * other switch ends it. Every switch takes away the note of the automatic switch before it (see noteAutoSwitch).
    */
   private async noteSwitch(byHand: boolean): Promise<void> {
-    const percent = this.switchAtPercent();
+    await this.ctx.globalState.update(SWITCH_NOTE_KEY, undefined);
+    const at = this.switchAt();
     const id = this.inUseId();
-    const until = byHand && percent && id ? overUntil(this.usageEntries()[id]?.windows, percent, Date.now()) : undefined;
+    const until = byHand && id ? overUntil(this.usageEntries()[id]?.windows, at, Date.now()) : undefined;
     await this.ctx.globalState.update(HAND_PICK_KEY, id && until !== undefined ? { id, until } : undefined);
     if (id && until !== undefined) {
-      this.log.info(`"${this.store.get(id)?.label}" is past ${percent}% already: kept, with no switch before the limit, until ${formatTime(until, Date.now())}.`);
+      this.log.info(`"${this.store.get(id)?.label}" is past an auto-switch threshold already: kept, with no switch before the limit, until ${formatTime(until, Date.now())}.`);
     }
   }
 
   /**
-   * Switches before the account in use runs out (claudeAccounts.switchAtPercent), from the usage readings at hand: to
-   * the next account in list order whose recent reading is under the percent (see pickBeforeLimit). Only in the focused
-   * window, with auto-switch on, not within BEFORE_LIMIT_GAP_MS of the last switch, and not away from an account picked
-   * by hand while it was past the percent already (see noteSwitch). The transcript watcher still switches on a usage
-   * limit, which a reading up to 10 minutes old can miss.
+   * After an automatic switch away from the account named from: the view says which account is in use now, and why,
+   * until the note is dismissed or another switch is made. why: early, at the auto-switch threshold of a usage window;
+   * limit, at a usage limit.
+   */
+  private async noteAutoSwitch(from: string, why: SwitchNote['why'], on: { window?: string; percent?: number; resetsAt?: number; limit?: string }): Promise<void> {
+    const toId = this.inUseId();
+    const to = (toId && this.store.get(toId)?.label) || "Claude Code's login";
+    await this.ctx.globalState.update(SWITCH_NOTE_KEY, { from, to, why, ...on, at: Date.now(), toId });
+    this.render();
+  }
+
+  /**
+   * The note of the last automatic switch, while it still holds: none once another account is in use (a switch made
+   * elsewhere), or once the window it was about has reset.
+   */
+  private switchNote(): SwitchNote | undefined {
+    const n = this.ctx.globalState.get<SwitchNote & { toId?: string }>(SWITCH_NOTE_KEY);
+    if (!n || typeof n.from !== 'string' || typeof n.to !== 'string' || typeof n.at !== 'number') return undefined;
+    if (n.toId !== this.inUseId()) return undefined;
+    if (n.resetsAt !== undefined && n.resetsAt <= Date.now()) return undefined;
+    const { toId: _toId, ...note } = n;
+    return note;
+  }
+
+  /**
+   * Switches before the account in use runs out, at its auto-switch thresholds (claudeAccounts.switchAt5HourPercent and
+   * switchAtWeeklyPercent), from the usage readings at hand: to the next account in list order whose recent reading is
+   * under them (see pickBeforeLimit). Only in the focused window, with auto-switch on, not within BEFORE_LIMIT_GAP_MS of
+   * the last switch, and not away from an account picked by hand while it was past a threshold already (see noteSwitch).
+   * The transcript watcher still switches on a usage limit, which a reading up to 10 minutes old can miss.
    */
   private async switchBeforeLimit(): Promise<void> {
-    if (!this.switchAtPercent() || !this.autoSwitchOn() || !vscode.window.state.focused) return;
+    if (!this.autoSwitchOn() || !vscode.window.state.focused) return;
     await this.queued(async () => {
-      const percent = this.switchAtPercent();
+      const at = this.switchAt();
       const now = Date.now();
       const from = this.inUseId();
-      if (!percent || !this.autoSwitchOn() || !from) return;
+      if (!this.autoSwitchOn() || !from) return;
       if (now - this.ctx.globalState.get<number>(LAST_SWITCH_KEY, 0) < BEFORE_LIMIT_GAP_MS) return;
       const kept = this.ctx.globalState.get<{ id?: unknown; until?: unknown }>(HAND_PICK_KEY);
       if (kept?.id === from && typeof kept.until === 'number' && kept.until > now) return;
       const entries = this.usageEntries();
-      const until = overUntil(entries[from]?.windows, percent, now);
-      if (until === undefined) {
+      const over = overWindow(entries[from]?.windows, at, now);
+      if (!over) {
         this.beforeLimitNote = '';
         return;
       }
-      const top = briefUsage(liveWindows(entries[from], now).filter((w) => PLAN_WINDOWS.includes(w.key)), now);
-      const who = this.currentId ? `"${this.store.get(from)?.label}"` : "Claude Code's login";
-      const reason = `${who} used ${Math.round(top?.percent ?? percent)}% of its ${usageLabel(top?.key ?? 'five_hour').toLowerCase()} usage (switch at ${percent}%). `;
-      const next = pickBeforeLimit(this.store.list(), from, entries, percent, now, BEFORE_LIMIT_MAX_AGE_MS);
+      const label = this.store.get(from)?.label;
+      const who = this.currentId ? `"${label}"` : "Claude Code's login";
+      const p = at[over.key as keyof SwitchAt];
+      const reason = `${who} used ${Math.round(over.percent)}% of its ${usageLabel(over.key).toLowerCase()} usage (switch at ${p}%). `;
+      const next = pickBeforeLimit(this.store.list(), from, entries, at, now, BEFORE_LIMIT_MAX_AGE_MS);
       if (next) {
         this.beforeLimitNote = '';
-        await this.switchTo(next, reason);
+        if (await this.switchTo(next, reason)) {
+          await this.noteAutoSwitch(label ?? "Claude Code's login", 'early', { window: over.key, percent: over.percent, resetsAt: over.resetsAt });
+        }
         return;
       }
-      const note = `${from}:${until}`;
+      const note = `${from}:${over.key}:${over.resetsAt ?? ''}`;
       if (note !== this.beforeLimitNote) {
         this.beforeLimitNote = note;
-        this.log.info(`${reason}No other account has a recent reading under ${percent}%: staying until the usage limit.`);
+        this.log.info(`${reason}No other account has a recent reading under its thresholds: staying until the usage limit.`);
       }
     });
   }
@@ -1976,6 +2119,7 @@ class Controller implements vscode.Disposable {
     reg('claudeAccounts.addWithToken', () => this.cmdAdd(['paste']));
     reg('claudeAccounts.enableAutoSwitch', () => this.setAutoSwitch(true));
     reg('claudeAccounts.disableAutoSwitch', () => this.setAutoSwitch(false));
+    reg('claudeAccounts.setSwitchThresholds', (arg) => this.cmdSwitchAt(arg));
     reg('claudeAccounts.importCurrent', () => this.cmdImportCurrent());
     reg('claudeAccounts.pick', () => this.cmdPick());
     reg('claudeAccounts.setCurrent', async (arg) => {
@@ -2433,6 +2577,10 @@ class Controller implements vscode.Disposable {
         ? { label: '$(sync-ignored) Turn Off Auto-Switch on Limit', description: 'on now', action: 'claudeAccounts.disableAutoSwitch' }
         : { label: '$(sync) Turn On Auto-Switch on Limit', description: 'off now', action: 'claudeAccounts.enableAutoSwitch' },
     );
+    if (s.autoSwitch) {
+      const at = s.switchAt;
+      items.push({ label: '$(dashboard) Auto-Switch Thresholds…', description: switchAtShort(at), action: 'claudeAccounts.setSwitchThresholds' });
+    }
     const picked = await vscode.window.showQuickPick(items, { title: 'Claude Accounts', placeHolder: 'Pick the account to use' });
     if (!picked) return;
     if (picked.action) await vscode.commands.executeCommand(picked.action);

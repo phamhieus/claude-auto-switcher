@@ -77,7 +77,8 @@ Open them with **Settings** at the bottom of the view, or search for `claudeAcco
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `claudeAccounts.autoSwitch` | `true` | Switch when the account in use hits a usage limit. |
-| `claudeAccounts.switchAtPercent` | `0` (off) | Also switch when the account reaches this percent of its 5-hour or weekly usage. For example, `90`. |
+| `claudeAccounts.switchAt5HourPercent` | `100` | Also switch when the account reaches this percent of its 5-hour usage. `100`, the default, waits for the limit. |
+| `claudeAccounts.switchAtWeeklyPercent` | `100` | Also switch when the account reaches this percent of its weekly usage. `100`, the default, waits for the limit. |
 | `claudeAccounts.switchOnAuthError` | `true` | Switch when Claude Code rejects the token in use. |
 | `claudeAccounts.switchBackWhenReset` | `true` | Switch to an account that gets its usage back while the one in use is still blocked. |
 | `claudeAccounts.fallbackCooldownMinutes` | `60` | How long an account stays blocked when its reset time is unknown. |

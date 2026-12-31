@@ -732,54 +732,120 @@ export function formatDuration(ms: number): string {
 export function briefUsage(
   windows: UsageWindow[],
   now: number,
-): { text: string; percent: number; key: string; left?: string } | undefined {
+): { text: string; percent: number; key: string; left?: string; resetsAt?: number } | undefined {
   if (!windows.length) return undefined;
   const w = windows.reduce((a, b) => (b.percent > a.percent ? b : a));
   const left = w.resetsAt !== undefined && w.resetsAt > now ? formatDuration(w.resetsAt - now) : undefined;
-  return { text: `${Math.round(w.percent)}%${left ? ` ${left}` : ''}`, percent: w.percent, key: w.key, left };
+  return { text: `${Math.round(w.percent)}%${left ? ` ${left}` : ''}`, percent: w.percent, key: w.key, left, resetsAt: left ? w.resetsAt : undefined };
 }
 
-// ---------- switching before the limit (claudeAccounts.switchAtPercent) ----------
+// ---------- switching before the limit: the auto-switch thresholds ----------
 
 /** The windows a switch before the limit looks at: the plan's 5-hour and weekly ones, not the weekly ones of one model. */
 export const PLAN_WINDOWS: readonly string[] = ['five_hour', 'seven_day'];
 const FIVE_HOURS_MS = 5 * 3600_000;
 
 /**
- * Until when a reading stays at percent or more: the latest reset of its plan windows used that much, or 5 hours from
- * now for one with no reset time. Undefined when none is. A window that has reset since the reading counts as unused.
+ * The auto-switch thresholds: auto-switch moves on once the account in use has used this percent of its 5-hour
+ * (five_hour) or weekly (seven_day) usage, whichever comes first. 100 waits for the usage limit: no switch before it.
  */
-export function overUntil(windows: UsageWindow[] | undefined, percent: number, now: number): number | undefined {
-  let until: number | undefined;
-  for (const w of windows ?? []) {
-    if (!PLAN_WINDOWS.includes(w.key) || w.percent < percent) continue;
-    if (w.resetsAt !== undefined && w.resetsAt <= now) continue;
-    const end = w.resetsAt ?? now + FIVE_HOURS_MS;
-    if (until === undefined || end > until) until = end;
-  }
-  return until;
+export interface SwitchAt {
+  five_hour: number;
+  seven_day: number;
 }
 
 /**
- * Where to go before the account in use reaches its limit: when one of its plan windows is at percent or more, the
- * first account after it in list order that is available and whose reading, at most maxAgeMs old, has its plan windows
- * under percent. Undefined when the account in use is under percent or has no reading, or when no account qualifies.
- * An account without a reading, or with an old one, is not chosen: how much it has left is not known.
+ * The thresholds out of the box (claudeAccounts.switchAt5HourPercent and switchAtWeeklyPercent), as Reset sets them:
+ * the usage limit, as before there were thresholds.
+ */
+export const SWITCH_AT_DEFAULT: Readonly<SwitchAt> = { five_hour: 100, seven_day: 100 };
+
+/** Some window has a threshold under 100%, so auto-switch can move on before the usage limit. */
+export const switchesEarly = (at: SwitchAt): boolean => at.five_hour < 100 || at.seven_day < 100;
+
+/**
+ * Where auto-switch moves on before the usage limit, in words: "95% of the 5-hour usage or 90% of the weekly usage",
+ * leaving out a window at 100%. Empty when it waits for the usage limit.
+ */
+export function switchAtWords(at: SwitchAt): string {
+  const parts: string[] = [];
+  if (at.five_hour < 100) parts.push(`${at.five_hour}% of the 5-hour usage`);
+  if (at.seven_day < 100) parts.push(`${at.seven_day}% of the weekly usage`);
+  return parts.join(' or ');
+}
+
+/** The thresholds, short: "5h 95% · 7d 90%", or "at the usage limit". */
+export const switchAtShort = (at: SwitchAt): string => (switchesEarly(at) ? `5h ${at.five_hour}% · 7d ${at.seven_day}%` : 'at the usage limit');
+
+/**
+ * The thresholds from the settings: each window's own percent where it is set, else the old claudeAccounts.switchAtPercent
+ * for both where that is above 0, else SWITCH_AT_DEFAULT. Each comes out a whole number from 1 to 100.
+ */
+export function switchAtFrom(fiveHour: unknown, weekly: unknown, legacy: unknown): SwitchAt {
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const fix = (v: unknown, d: number) => (ok(v) ? Math.min(100, Math.max(1, Math.round(v))) : d);
+  return {
+    five_hour: fix(fiveHour, fix(legacy, SWITCH_AT_DEFAULT.five_hour)),
+    seven_day: fix(weekly, fix(legacy, SWITCH_AT_DEFAULT.seven_day)),
+  };
+}
+
+/**
+ * The plan window of a reading at its threshold or over it that resets last (one with no reset time: 5 hours from now),
+ * so the account is back under its thresholds when it resets. Undefined when none is. A window that has reset since the
+ * reading counts as unused, and one whose threshold is 100% never counts: that is the usage limit, which the transcripts
+ * report.
+ */
+export function overWindow(windows: UsageWindow[] | undefined, at: SwitchAt, now: number): UsageWindow | undefined {
+  let over: UsageWindow | undefined;
+  let until = -Infinity;
+  for (const w of windows ?? []) {
+    const p = at[w.key as keyof SwitchAt];
+    if (!PLAN_WINDOWS.includes(w.key) || p >= 100 || w.percent < p) continue;
+    if (w.resetsAt !== undefined && w.resetsAt <= now) continue;
+    const end = w.resetsAt ?? now + FIVE_HOURS_MS;
+    if (end > until) {
+      over = w;
+      until = end;
+    }
+  }
+  return over;
+}
+
+/** Until when a reading stays at its thresholds or over them (see overWindow). Undefined when it is under them. */
+export function overUntil(windows: UsageWindow[] | undefined, at: SwitchAt, now: number): number | undefined {
+  const w = overWindow(windows, at, now);
+  return w ? (w.resetsAt ?? now + FIVE_HOURS_MS) : undefined;
+}
+
+/**
+ * Where to go before the account in use reaches its limit: when one of its plan windows is at its threshold or over it,
+ * the first account after it in list order that is available and whose reading, at most maxAgeMs old, has its plan
+ * windows under theirs. Undefined when the account in use is under its thresholds or has no reading, or when no account
+ * qualifies. An account without a reading, or with an old one, is not chosen: how much it has left is not known.
  */
 export function pickBeforeLimit(
   accounts: Account[],
   currentId: string,
   readings: Record<string, QuotaReading | undefined>,
-  percent: number,
+  at: SwitchAt,
   now: number,
   maxAgeMs: number,
 ): Account | undefined {
-  if (overUntil(readings[currentId]?.windows, percent, now) === undefined) return undefined;
+  if (overUntil(readings[currentId]?.windows, at, now) === undefined) return undefined;
   return pickNext(accounts, currentId, now, 1, (a) => {
     const r = readings[a.id];
     if (!r?.windows?.some((w) => PLAN_WINDOWS.includes(w.key)) || r.fetchedAt === undefined || now - r.fetchedAt > maxAgeMs) return false;
-    return overUntil(r.windows, percent, now) === undefined;
+    return overUntil(r.windows, at, now) === undefined;
   });
+}
+
+/** A threshold typed in: a whole number from 1 to 100, with or without "%". Undefined when the text is not one. */
+export function parseSwitchAt(text: string): number | undefined {
+  const m = /^(\d{1,3})\s*%?$/.exec(text.trim());
+  if (!m) return undefined;
+  const p = Number(m[1]);
+  return p >= 1 && p <= 100 ? p : undefined;
 }
 
 /** Length of the usage window a limit type belongs to, so the view can show how far along the wait is. */

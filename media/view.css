@@ -310,6 +310,16 @@ button {
   text-overflow: ellipsis;
 }
 
+/* Where the column is too narrow for the day and the time on one line, the time goes under the day. */
+.win-foot:has(.js-reset) {
+  white-space: normal;
+}
+
+.reset-day,
+.reset-time {
+  white-space: nowrap;
+}
+
 /* The window whose limit was reached: when usage comes back. */
 .win-foot.back {
   color: var(--warn);
@@ -395,21 +405,34 @@ button {
   color: var(--muted);
 }
 
-/* bars: neutral, then amber from 70%, red from 90% */
+/* bars: neutral, then amber from 70%, red from 90%; with an auto-switch threshold, amber 10 points under it, red from it */
 
 .bar {
+  position: relative;
   height: 3px;
-  overflow: hidden;
   border-radius: 3px;
   background: var(--track);
 }
 
 .bar-fill {
   width: var(--p, 0%);
+  max-width: 100%;
   height: 100%;
   border-radius: inherit;
   background: var(--lvl);
   transition: width 0.6s ease;
+}
+
+/* Where auto-switch moves on: a short upright mark across the bar. */
+.bar-at {
+  position: absolute;
+  top: 50%;
+  left: var(--at);
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--fg2);
+  translate: -1px -50%;
 }
 
 .lvl-low {
@@ -550,6 +573,11 @@ button {
   background: var(--err);
 }
 
+/* Ready, but past an auto-switch threshold: passed over until it resets. */
+.backup.over {
+  background: var(--warn);
+}
+
 .auto-desc {
   min-width: 0;
   font-size: 12px;
@@ -687,6 +715,197 @@ button {
 }
 
 .auto.tg .auto-text {
+  cursor: default;
+}
+
+/* Auto-switch: its name turns it on and off; the line under it opens the thresholds popup, as the Telegram line opens
+   the bot menu (.tg-pick). */
+.auto.at {
+  position: relative;
+}
+
+.auto.at .auto-text {
+  cursor: default;
+}
+
+.auto.at .auto-title {
+  align-self: flex-start;
+  cursor: pointer;
+}
+
+/* The thresholds popup, under the Auto-switch row: a slider for each window, a note, Reset and Done. */
+.at-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -8px;
+  right: -8px;
+  z-index: 11;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, var(--line)));
+  border-radius: 10px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--bg)));
+  color: var(--vscode-menu-foreground, var(--fg));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  transform-origin: 24px top;
+  cursor: default;
+}
+
+.at-pop.in {
+  animation: pop 0.2s var(--ease-in) var(--t, 0ms) both;
+}
+
+.at-pop.out {
+  animation: menu-out 0.14s ease-in forwards;
+  pointer-events: none;
+}
+
+.at-pop-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.at-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.at-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.at-label {
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--fg2);
+}
+
+.at-value {
+  flex: none;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A slider's figure: a click types the percent in instead. */
+button.at-value {
+  margin: -1px -4px;
+  padding: 1px 4px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  line-height: inherit;
+  cursor: text;
+  transition: background-color 0.15s ease;
+}
+
+button.at-value:hover {
+  background: var(--fill);
+}
+
+button.at-value:focus-visible {
+  outline: 1px solid var(--focus);
+}
+
+/* The box the percent is typed in: the figure and its % stay where they were, in a text box. */
+.at-value.typing {
+  display: inline-flex;
+  align-items: baseline;
+  margin: -2px -5px;
+  padding: 1px 4px;
+  color: var(--vscode-input-foreground, var(--fg));
+  background: var(--vscode-input-background, transparent);
+  border: 1px solid var(--focus);
+  border-radius: 2px;
+  cursor: text;
+}
+
+/* Not a whole percent from 1 to 100. */
+.at-value.typing.invalid {
+  border-color: var(--vscode-inputValidation-errorBorder, var(--err));
+}
+
+.at-input:focus {
+  outline: none; /* its box has the focus border */
+}
+
+.at-input {
+  box-sizing: content-box;
+  width: 3ch;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: inherit;
+  background: none;
+  border: none;
+  outline: none;
+}
+
+.at-unit {
+  margin-left: 1px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* The track in the accent up to the thumb (--to), then the plain track. */
+.at-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  margin: 6px 0;
+  border-radius: 4px;
+  background: linear-gradient(to right, var(--accent) var(--to, 0%), var(--track) var(--to, 0%));
+  cursor: pointer;
+}
+
+.at-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+/* VS Code's webview outlines a focused input, clicked too: the slider shows its focus on its thumb, from the keys only. */
+.at-range:focus {
+  outline: none;
+}
+
+.at-range:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.4),
+    0 0 0 2px var(--focus);
+}
+
+.at-note {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.at-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.at-actions .btn:disabled {
+  opacity: 0.5;
   cursor: default;
 }
 
@@ -1282,10 +1501,6 @@ button {
   text-overflow: ellipsis;
 }
 
-.row-sub.warn {
-  color: var(--warn);
-}
-
 .row-sub.err {
   color: var(--err);
 }
@@ -1293,6 +1508,30 @@ button {
 .row-sub .sep {
   margin: 0 6px;
   opacity: 0.6;
+}
+
+/* What keeps the account from taking over, after a dot in the colour of its status: amber out of usage or past an
+   auto-switch threshold, red token rejected, grey off. */
+.row-sub.dotted {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.row-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+
+.row-dot.warn {
+  background: var(--warn);
+}
+
+.row-dot.err {
+  background: var(--err);
 }
 
 /* A switch to this account under way: the loader and "Switching…" in the accent, in place of its usage. */
@@ -1573,6 +1812,96 @@ button {
 .foot-version {
   font-variant-numeric: tabular-nums;
   opacity: 0.8;
+}
+
+/* ------------------------------------------------------------ the last automatic switch */
+
+/* Above the footer; while the list is longer than the view, held at its bottom, over the list. */
+.switched {
+  position: sticky;
+  bottom: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: auto;
+  padding: 12px;
+  border: 1px solid var(--vscode-widget-border, var(--line));
+  border-radius: 10px;
+  background: var(--vscode-editorWidget-background, var(--bg));
+  color: var(--vscode-editorWidget-foreground, var(--fg));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+.switched + .foot {
+  margin-top: 0;
+}
+
+.switched.in {
+  animation: note-in 0.24s var(--ease-in) var(--t, 0ms) both;
+}
+
+.switched.out {
+  animation: fade-out 0.15s ease-in forwards;
+  pointer-events: none;
+}
+
+@keyframes note-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+.switched-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--accent);
+}
+
+.switched-icon .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.switched-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A long name ends in "…", as everywhere in the view; the note's tooltip has it whole. */
+.switched-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switched-body {
+  font-size: 12px;
+  color: var(--muted);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.switched-close {
+  width: 24px;
+  height: 24px;
+  margin: -4px -4px 0 0;
+}
+
+.switched-close .icon {
+  width: 12px;
+  height: 12px;
 }
 
 /* ------------------------------------------------------------ sign-in */
@@ -2256,6 +2585,12 @@ button {
 
   .card-end .use:hover {
     background: linear-gradient(var(--track) 0 0), linear-gradient(var(--hover) 0 0), var(--bg);
+  }
+
+  /* The thresholds popup stacks its buttons, Done on top. */
+  .at-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
   }
 }
 

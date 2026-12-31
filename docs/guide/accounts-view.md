@@ -33,17 +33,21 @@ The card at the top shows the account new chats use.
 | **Remote ready** (green) | New chats can use Remote Control. |
 | **Remote off** | New chats cannot use Remote Control. Click it to switch to your `/login` account, where it works. |
 
-**Usage.** The **5-hour** and **Weekly** figures, each with a bar and the time until it resets. Figures turn amber at 70% and red at 90%. See [Usage](usage.md).
+**Usage.** The **5-hour** and **Weekly** figures, each with a bar and the day and time it resets (**Resets today 14:00**, **Resets Sat, Jan 2, 10:29**; point at it for how long until then and the full date). While auto-switch is on with a threshold under 100%, a short mark across the bar shows it, and the figure turns amber 10 points under its threshold and red at it. Otherwise figures turn amber at 70% and red at 90%. See [Usage](usage.md).
 
 ## Auto-switch row
 
-The switch turns automatic switching on or off. The line under it says how many other accounts could take over now:
+The switch turns automatic switching on or off; clicking **Auto-switch** does the same. The line under it, after a dot for each other account (green ready, amber out of usage or past a threshold, red rejected, grey off), says when auto-switch moves on:
 
-- **3 of 4 other accounts ready to take over**: the others not ready are out of usage, rejected or turned off.
-- **No other account to switch to**: add another account first.
-- **Asks you before switching**: auto-switch is off. When the account runs out, you get a message with **Switch Account** and **Turn On Auto-Switch**.
+- **Switch at the usage limit**: the default. Auto-switch moves on when the account in use hits its 5-hour or weekly limit.
+- **Switch at 5h 95% · 7d 90%**: with thresholds set, once the account in use has used 95% of its 5-hour usage or 90% of its weekly usage, whichever comes first.
+- **Off · asks before switching**: auto-switch is off. When the account runs out, you get a message with **Switch Account** and **Turn On Auto-Switch**.
 
-See [Auto-switch](auto-switch.md).
+Click the line to change the thresholds: a slider for **5-hour usage reaches** and one for **Weekly usage reaches**, from 50% to 100%. Click a slider's figure to type any whole percent from 1 to 100 instead (**Enter** sets it, **Escape** cancels). 100% waits for the usage limit. Under them it says how many other accounts could take over now. **Reset to 100%** puts back the defaults; **Done**, **Escape** or a click outside saves. See [Auto-switch thresholds](auto-switch.md#auto-switch-thresholds).
+
+## After an automatic switch
+
+A note above the footer says which account is in use now and why, for example **Switched to Personal** · **Work at 96% · resets 14:00**, or **Work hit its 5-hour limit · resets 14:00**. Click **×** to dismiss it; it also goes at the next switch.
 
 ## Telegram row
 
@@ -56,7 +60,7 @@ Every account you added, in the order auto-switch uses them.
 **Each row shows:**
 
 - The name, and small usage figures (**5h 38% · 7d 24%**).
-- Its state when it is not ready: **5-hour limit · back in 1h 25m**, **Token rejected · update it from ⋯**, or **Off**.
+- After a dot, what keeps it from taking over: **Over 95% · resets 14:00** (past an auto-switch threshold), **5-hour limit · back in 1h 25m**, **Token rejected · update it from ⋯**, or **Off**.
 - **In use** on the account in use.
 
 **What you can do:**
